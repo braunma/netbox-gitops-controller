@@ -88,8 +88,20 @@ are about to run before applying a sync with pruning enabled.
   declares `power:` is left alone. `--power-draw=false` turns it off. Two new
   facts, `hw_psu_count` and `hw_psu_capacity_watts`, are written where
   `definitions/custom_fields/` declares them.
-- **PSUs on the bundled Dell device types** (R740, R7615, XE9680), with a
-  default rating to replace with yours.
+- **PSU bays on the bundled Dell device types** (R740, R7615, XE9680:
+  `PSU-1`, `PSU-2`, … with the slot as position). Which PSU sits in each is
+  declared per server as a module, usually from the community library's
+  `module-types/Dell/`, which brings the power port with the PSU's rating and
+  inlet.
+- **`scan` reports the PSU parts.** For a server that installs no PSU module
+  it prints the `modules:` lines to add, naming the module type when the
+  repository has one for that Dell part; a declared PSU that is a different
+  part, or in a bay the iDRAC reports empty, is a `MISMATCH` warning. Nothing
+  is written.
+- **The sync creates missing module bays.** A device that installs a module
+  in a bay its device type defines but NetBox lacks (a bay added to the type
+  after the device was created) gets the bay, untagged, as NetBox would have
+  created it.
 
 - **`format: bind_zones` for dns sources.** Reads an Ansible variables file
   with a `bind_zones` list (each zone with `hosts`: `name`, `ip`, `ipv6`) as

@@ -118,3 +118,43 @@ func TestPowerPortsPartialYAML(t *testing.T) {
 		t.Errorf("PSU1 = %v / %v, want 1400 kept and 500 set", psu1["maximum_draw"], psu1["allocated_draw"])
 	}
 }
+
+// A module bay the device type gained after the device was created is
+// created from the template, untagged, and the module goes into it. A bay
+// the type does not define is still skipped.
+func TestModuleIntoBayAddedToTheTypeLater(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, roleID, deviceTypeID := seedDeviceFoundation(t, f, c)
+	f.seed("dcim", "module-types", client.Object{"model": "7DWXY", "slug": "7dwxy"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	f.seed("dcim", "devices", client.Object{
+		"name": "srv-01", "site": siteID, "role": roleID, "device_type": deviceTypeID,
+		"status": "active", "tags": managedTags(c),
+	})
+
+	dr := NewDeviceReconciler(c)
+	dr.SetDeviceTypes([]*models.DeviceType{{Slug: testDeviceTypeSlug, ModuleBays: []models.ModuleBayTemplate{
+		{Name: "PSU-1", Position: "1"},
+	}}})
+	dev := testDevice("srv-01", withStatus("active"), withModules(
+		models.ModuleConfig{Name: "PSU-1", ModuleTypeSlug: "7dwxy"},
+		models.ModuleConfig{Name: "PSU-9", ModuleTypeSlug: "7dwxy"}, // not a bay of the type
+	))
+	if err := dr.ReconcileDevices([]*models.DeviceConfig{dev}); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+
+	bays := f.objects("dcim", "module-bays")
+	if len(bays) != 1 || bays[0]["name"] != "PSU-1" || bays[0]["position"] != "1" {
+		t.Fatalf("module bays = %v; want PSU-1 at position 1 only", bays)
+	}
+	if bays[0]["tags"] != nil {
+		t.Errorf("PSU-1 was created with tags %v; a template bay must not be prunable", bays[0]["tags"])
+	}
+	modules := f.objects("dcim", "modules")
+	if len(modules) != 1 || utils.GetIDFromObject(modules[0]["module_bay"]) != utils.GetIDFromObject(bays[0]) {
+		t.Errorf("modules = %v; want one, in the created bay", modules)
+	}
+}

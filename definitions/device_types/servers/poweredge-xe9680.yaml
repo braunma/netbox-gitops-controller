@@ -25,27 +25,14 @@
     - name: "GPU Slot 6"
     - name: "GPU Slot 7"
     - name: "GPU Slot 8"
-  # The PSUs. maximum_draw is the rating of one supply and only a default:
-  # a device whose PSUs differ says so in its own `power:` block, and
-  # `netbox-gitops scan` replaces it with the rating the iDRAC reports.
-  # allocated_draw is left to the scan (the peak it measured) or to the
-  # device's `power:` block, because it depends on how the server is built.
-  power_ports:
-    - name: "PSU1"
-      type: "iec-60320-c22" # six 2800 W supplies, three per feed
-      maximum_draw: 2800
-    - name: "PSU2"
-      type: "iec-60320-c22"
-      maximum_draw: 2800
-    - name: "PSU3"
-      type: "iec-60320-c22"
-      maximum_draw: 2800
-    - name: "PSU4"
-      type: "iec-60320-c22"
-      maximum_draw: 2800
-    - name: "PSU5"
-      type: "iec-60320-c22"
-      maximum_draw: 2800
-    - name: "PSU6"
-      type: "iec-60320-c22"
-      maximum_draw: 2800
+    # The PSU bays, three per feed. Which PSU sits in each is said per server,
+    # as a module the PSU's power port comes from. The community library has
+    # no module type for the XE9680's 2800 W PSU yet: declare one in
+    # definitions/module_types/ with the part number `netbox-gitops scan`
+    # reports, a power port 'PSU-{module}' and maximum_draw: 2800.
+    - { name: "PSU-1", position: "1" }
+    - { name: "PSU-2", position: "2" }
+    - { name: "PSU-3", position: "3" }
+    - { name: "PSU-4", position: "4" }
+    - { name: "PSU-5", position: "5" }
+    - { name: "PSU-6", position: "6" }

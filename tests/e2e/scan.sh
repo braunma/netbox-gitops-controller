@@ -14,7 +14,9 @@
 #     and do not stop the others;
 #   - a sync after a scan changes nothing: the scanned values survive it;
 #   - the draw of the power ports comes from the PSUs the BMC reports, except
-#     on a device whose YAML declares `power:`, which the sync owns.
+#     on a device whose YAML declares `power:`, which the sync owns;
+#   - the PSU part numbers are compared with the PSU modules the YAML
+#     installs, and a server that installs none is told which to add.
 #
 #   NETBOX_URL    base URL of a THROWAWAY NetBox (managed objects are pruned)
 #   NETBOX_TOKEN  API token (v1 or v2)
@@ -141,8 +143,9 @@ def tree(h):
         "/d/2": {"CapacityBytes": 960197124096},
         "/redfish/v1/Chassis/System.Embedded.1/Power":
             {"PowerControl": [{"PowerConsumedWatts": h["watts"], "PowerMetrics": {"MaxConsumedWatts": h["watts"] + 100}}],
-             "PowerSupplies": [{"PowerCapacityWatts": 1400, "Status": {"State": "Enabled"}},
-                               {"PowerCapacityWatts": 1400, "Status": {"State": "Enabled"}}]},
+             "PowerSupplies": [{"MemberId": "PSU.Slot.%d" % n, "PartNumber": "07DWXYA02", "Model": "PWR SPLY,1400W,RDNT",
+                                "SerialNumber": "%s-PS%d" % (h["serial"], n), "PowerCapacityWatts": 1400,
+                                "Status": {"State": "Enabled"}} for n in (1, 2)]},
     }
 
 class Handler(BaseHTTPRequestHandler):
@@ -188,7 +191,7 @@ done
 # The data: one site, one device type with an `idrac` port, four servers in
 # two credential groups. hw_power_peak_watts is deliberately not declared.
 # ---------------------------------------------------------------------------
-mkdir -p "${DIR}"/definitions/{sites,racks,roles,extras,prefixes,device_types,custom_fields} "${DIR}/inventory/hardware/active"
+mkdir -p "${DIR}"/definitions/{sites,racks,roles,extras,prefixes,device_types,module_types,custom_fields} "${DIR}/inventory/hardware/active"
 
 cat > "${DIR}/definitions/sites/s.yaml" <<'YAML'
 - { name: "Scan Lab", slug: "scan-lab", status: "active" }
@@ -210,9 +213,20 @@ cat > "${DIR}/definitions/device_types/dt.yaml" <<'YAML'
   u_height: 1
   interfaces:
     - { name: "idrac", type: "1000base-t", mgmt_only: true }
+  module_bays:
+    - { name: "PSU-1", position: "1" }
+    - { name: "PSU-2", position: "2" }
+YAML
+# Two PSUs as the community library writes them: the port comes with the module.
+cat > "${DIR}/definitions/module_types/psu.yaml" <<'YAML'
+- model: "7DWXY"
+  manufacturer: "Dell"
   power_ports:
-    - { name: "PSU1", type: "iec-60320-c14", maximum_draw: 1100 }
-    - { name: "PSU2", type: "iec-60320-c14", maximum_draw: 1100 }
+    - { name: "PSU-{module}", type: "iec-60320-c14", maximum_draw: 1400 }
+- model: "0CMPGMA03"
+  manufacturer: "Dell"
+  power_ports:
+    - { name: "PSU-{module}", type: "iec-60320-c14", maximum_draw: 1100 }
 YAML
 {
   echo 'defaults:'
@@ -238,12 +252,18 @@ devices:
     tags: ["grp-a"]
     serial: "SERIAL-A"
     asset_tag: "TAG-A"
+    modules:
+      - { name: "PSU-1", module_type: "7DWXY" }
+      - { name: "PSU-2", module_type: "7DWXY" }
     interfaces:
       - { name: "idrac", ip: { address: "127.0.0.1/8" } }
   - name: "srv-b"
     tags: ["grp-b"]
     serial: "TYPO-B"
     power: { maximum_draw: 1600, allocated_draw: 700 }
+    modules:
+      - { name: "PSU-1", module_type: "7DWXY" }
+      - { name: "PSU-2", module_type: "0CMPGMA03" } # not what the BMC reports
     interfaces:
       - { name: "idrac", ip: { address: "127.0.0.2/8" } }
   - name: "srv-down"
@@ -294,16 +314,16 @@ echo "Sync (creates the devices a scan will write to)..."
 if sync apply; then ok "sync"; else fail "sync" "see ${WORK}/apply.log"; tail -20 "${WORK}/apply.log"; exit 1; fi
 write_devices yes
 
-expect "PSUs come from the device type"         "$(psu srv-a PSU2 maximum_draw)" "1100"
-expect "the YAML's power block is applied"     "$(psu srv-b PSU1 allocated_draw)" "700"
+expect "PSU ports come with the modules"        "$(psu srv-a PSU-2 maximum_draw)" "1400"
+expect "the YAML's power block is applied"     "$(psu srv-b PSU-1 allocated_draw)" "700"
 
 # ---------------------------------------------------------------------------
 echo "Dry run..."
 if scan dry --dry-run; then ok "dry run exits 0"; else fail "dry run exits 0" "see ${WORK}/dry.log"; fi
 has    "dry run reports the change"            "${WORK}/dry.log" "hw_bios_version (unset) → 1.6.10"
 expect "dry run wrote nothing"                 "$(field srv-a cf.hw_cpu_count)" "None"
-has    "dry run reports the power draw"        "${WORK}/dry.log" "PSU1 allocated_draw (unset) → 520"
-expect "dry run wrote no power draw"           "$(psu srv-a PSU1 allocated_draw)" "None"
+has    "dry run reports the power draw"        "${WORK}/dry.log" "PSU-1 allocated_draw (unset) → 520"
+expect "dry run wrote no power draw"           "$(psu srv-a PSU-1 allocated_draw)" "None"
 
 # ---------------------------------------------------------------------------
 echo "Scan..."
@@ -319,11 +339,14 @@ expect "srv-a power draw"                      "$(field srv-a cf.hw_power_consum
 expect "srv-b scanned with its own credentials" "$(field srv-b cf.hw_bios_version)" "2.1.5"
 expect "srv-b power draw"                      "$(field srv-b cf.hw_power_consumed_watts)" "655"
 # Two 1400 W supplies, peak 512 W: each port can take the whole server.
-expect "srv-a PSU rating replaces the template" "$(psu srv-a PSU1 maximum_draw)" "1400"
-expect "srv-a draw per port from the peak"     "$(psu srv-a PSU2 allocated_draw)" "520"
+expect "srv-a PSU rating"                      "$(psu srv-a PSU-1 maximum_draw)" "1400"
+expect "srv-a draw per port from the peak"     "$(psu srv-a PSU-2 allocated_draw)" "520"
 # srv-b declares power: in the YAML, so the scan leaves its ports alone.
-expect "YAML-owned maximum untouched"          "$(psu srv-b PSU1 maximum_draw)" "1600"
-expect "YAML-owned allocated untouched"        "$(psu srv-b PSU2 allocated_draw)" "700"
+expect "YAML-owned maximum untouched"          "$(psu srv-b PSU-1 maximum_draw)" "1600"
+expect "YAML-owned allocated untouched"        "$(psu srv-b PSU-2 allocated_draw)" "700"
+# The PSU parts: srv-a installs the right ones, srv-b one wrong one.
+lacks  "matching PSU modules not reported"     "${WORK}/scan.log" "srv-a: PSU-1 MISMATCH"
+has    "wrong PSU module reported"             "${WORK}/scan.log" "srv-b: PSU-2 MISMATCH — the YAML installs 0CMPGMA03, the BMC reports part 07DWXYA02"
 # GPUs sit in the processor list: they are counted apart, not as sockets, and
 # a machine without one says 0 rather than nothing.
 expect "srv-b gpu count"                       "$(field srv-b cf.hw_gpu_count)" "3"
@@ -355,7 +378,7 @@ s="$(grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted' "${WORK}/resync.l
 if echo "${s}" | grep -qE '^0 created, 0 updated, 0 deleted'; then ok "sync after scan has nothing to do" "${s}"
 else fail "sync after scan has nothing to do" "${s}"; fi
 expect "scanned value survives the sync"       "$(field srv-a cf.hw_bios_version)" "1.6.10"
-expect "scanned power draw survives the sync"  "$(psu srv-a PSU1 allocated_draw)" "520"
+expect "scanned power draw survives the sync"  "$(psu srv-a PSU-1 allocated_draw)" "520"
 
 write_devices yes
 sync late || fail "sync creating srv-late" "see ${WORK}/late.log"
@@ -363,6 +386,10 @@ sync late || fail "sync creating srv-late" "see ${WORK}/late.log"
 echo "Second scan..."
 scan rescan || fail "second scan exits 0" "see ${WORK}/rescan.log"
 expect "late device is scanned once it exists" "$(field srv-late cf.hw_bios_version)" "1.6.10"
+# srv-late installs no PSU modules: the scan says which to add, and that it
+# had no power port to write the draw to.
+has    "missing PSU modules suggested"         "${WORK}/rescan.log" '- { name: "PSU-1", module_type: "7DWXY", serial: "SERIAL-L-PS1" } # 07DWXYA02, PWR SPLY,1400W,RDNT'
+has    "no power port to write to, said so"    "${WORK}/rescan.log" "srv-late: the BMC reports 2 PSU(s) but the device has no power ports in NetBox"
 # Only the timestamp moves on a machine that did not change.
 lacks  "stable facts are not rewritten"        "${WORK}/rescan.log" "srv-a: hw_bios_version"
 

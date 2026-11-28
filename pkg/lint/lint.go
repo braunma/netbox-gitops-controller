@@ -521,7 +521,7 @@ func (c *checker) checkDevicePower() {
 			continue
 		}
 		c.add(Warning, "power-without-ports", deviceRef(d.Name),
-			"declares power but device type %s has no power_ports, so there is nothing to set the draw on; add the PSUs to the device type",
+			"declares power but has no power ports to set it on: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
 			d.DeviceTypeSlug)
 	}
 }

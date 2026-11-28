@@ -49,7 +49,7 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 	}
 	if len(ports) == 0 {
 		if device.Power != nil && len(templates) == 0 {
-			dr.logger.Warning("%s declares power but has no power ports in NetBox; add the PSUs to device type %s",
+			dr.logger.Warning("%s declares power but has no power ports in NetBox; install its PSU modules or give device type %s power_ports",
 				device.Name, device.DeviceTypeSlug)
 		}
 		return nil

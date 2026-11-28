@@ -833,13 +833,24 @@ func (dr *DeviceReconciler) reconcileModules(deviceID int, device *models.Device
 			return fmt.Errorf("failed to find module bay: %w", err)
 		}
 
-		if len(bays) == 0 {
-			dr.logger.Warning("Module bay %s not found on device, skipping", module.Name)
-			dr.client.MarkReconcileIncomplete("dcim", "modules")
-			continue
+		var bayID int
+		if len(bays) > 0 {
+			bayID = utils.GetIDFromObject(bays[0])
+		} else {
+			// NetBox adds a device type's module bays only when it creates the
+			// device, so a bay added to the type later is missing on the
+			// devices that already exist. Create it from the template.
+			created, ok, err := dr.createTemplateModuleBay(deviceID, device, module.Name)
+			if err != nil {
+				return err
+			}
+			if !ok {
+				dr.logger.Warning("Module bay %s not found on device, skipping", module.Name)
+				dr.client.MarkReconcileIncomplete("dcim", "modules")
+				continue
+			}
+			bayID = created
 		}
-
-		bayID := utils.GetIDFromObject(bays[0])
 
 		// Default status to "active" if not provided
 		status := module.Status
@@ -886,6 +897,39 @@ func (dr *DeviceReconciler) reconcileModules(deviceID int, device *models.Device
 	}
 
 	return nil
+}
+
+// createTemplateModuleBay creates the module bay of that name the device type
+// defines, untagged as NetBox would have created it with the device, so a
+// prune never takes it. ok is false when the type defines no such bay. In a
+// dry run the returned id is 0.
+func (dr *DeviceReconciler) createTemplateModuleBay(deviceID int, device *models.DeviceConfig, name string) (id int, ok bool, err error) {
+	dt := dr.deviceTypes[device.DeviceTypeSlug]
+	if dt == nil {
+		return 0, false, nil
+	}
+	for _, tmpl := range dt.ModuleBays {
+		if tmpl.Name != name {
+			continue
+		}
+		payload := map[string]interface{}{"device": deviceID, "name": tmpl.Name}
+		if tmpl.Label != "" {
+			payload["label"] = tmpl.Label
+		}
+		if tmpl.Position != "" {
+			payload["position"] = tmpl.Position
+		}
+		if tmpl.Description != "" {
+			payload["description"] = tmpl.Description
+		}
+		obj, err := dr.client.Create("dcim", "module-bays", payload)
+		if err != nil {
+			return 0, false, fmt.Errorf("failed to create module bay %s: %w", name, err)
+		}
+		dr.logger.Success("  + %s: created module bay %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		return utils.GetIDFromObject(obj), true, nil
+	}
+	return 0, false, nil
 }
 
 // installDeviceIntoBay installs a device into a device bay using the bay-centric approach

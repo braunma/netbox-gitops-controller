@@ -185,6 +185,10 @@ func runScan(cmd *cobra.Command, args []string) error {
 	for _, dev := range dataset.Devices {
 		devices[dev.Name] = dev
 	}
+	psus := psuContext{catalog: newPSUCatalog(dataset.ModuleTypes), deviceTypes: map[string]*models.DeviceType{}}
+	for _, dt := range dataset.DeviceTypes {
+		psus.deviceTypes[dt.Slug] = dt
+	}
 
 	var totals scanTotals
 	var runErrs []error
@@ -201,7 +205,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 		logger.Info("Scanning %d host(s) for source %s...", len(targets), name)
 		for _, result := range scanner.Scan(cmd.Context(), targets) {
-			if err := writeScanResult(result, devices[result.Target.Device], writer, &totals, logger); err != nil {
+			if err := writeScanResult(result, devices[result.Target.Device], writer, psus, &totals, logger); err != nil {
 				runErrs = append(runErrs, err)
 			}
 		}
@@ -260,7 +264,13 @@ func loadScanDataset(logger *utils.Logger) (loader.Dataset, error) {
 
 // writeScanResult handles one host: it reports a failed scan, compares the
 // identity the BMC reported with the declared one, and writes the facts.
-func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, writer *facts.Writer, totals *scanTotals, logger *utils.Logger) error {
+// psuContext is what the PSU report needs from the dataset.
+type psuContext struct {
+	catalog     *psuCatalog
+	deviceTypes map[string]*models.DeviceType
+}
+
+func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, writer *facts.Writer, psus psuContext, totals *scanTotals, logger *utils.Logger) error {
 	target := result.Target
 	if result.Err != nil {
 		totals.unreachable++
@@ -272,6 +282,13 @@ func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, wri
 			target.Device, target.Address, strings.Join(result.Incomplete, ", "))
 	}
 	reportIdentity(dev, result, logger)
+	for _, f := range reportPSUs(dev, psus.deviceTypes[dev.DeviceTypeSlug], result.Device.PowerSupplies, psus.catalog) {
+		if f.warning {
+			logger.Warning("%s: %s", dev.Name, f.text)
+		} else {
+			logger.Info("%s: %s", dev.Name, f.text)
+		}
+	}
 
 	report, err := writer.Write(dev, ingest.HardwareFieldValues(result.Device.HW, customFieldPrefix))
 	if err != nil {
@@ -336,7 +353,7 @@ func writeScanPower(result collectors.ScanResult, dev *models.DeviceConfig, repo
 		return nil
 	}
 	if power.Ports == 0 {
-		logger.Warning("%s: the BMC reports %d PSU(s) but the device has no power ports in NetBox; add them to device type %s to record the draw",
+		logger.Warning("%s: the BMC reports %d PSU(s) but the device has no power ports in NetBox; install the PSU modules (see above) or give device type %s power_ports, then sync",
 			dev.Name, result.Device.HW.PSUCount, dev.DeviceTypeSlug)
 		return nil
 	}
