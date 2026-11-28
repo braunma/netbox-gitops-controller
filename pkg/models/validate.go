@@ -295,6 +295,9 @@ func (m *ModuleType) Validate() error {
 		if pp.Name == "" {
 			errs = append(errs, fmt.Errorf("power port %d: name is required", i+1))
 		}
+		if err := validateDraw(pp.MaximumDraw, pp.AllocatedDraw); err != nil {
+			errs = append(errs, fmt.Errorf("power port %q: %w", pp.Name, err))
+		}
 	}
 	for i, po := range m.PowerOutlets {
 		if po.Name == "" {
@@ -365,6 +368,9 @@ func (d *DeviceType) Validate() error {
 		if pp.Name == "" {
 			errs = append(errs, fmt.Errorf("power port %d: name is required", i+1))
 		}
+		if err := validateDraw(pp.MaximumDraw, pp.AllocatedDraw); err != nil {
+			errs = append(errs, fmt.Errorf("power port %q: %w", pp.Name, err))
+		}
 	}
 	for i, po := range d.PowerOutlets {
 		if po.Name == "" {
@@ -404,6 +410,13 @@ func (d *DeviceConfig) Validate() error {
 	}
 	if d.DeviceBay != "" && d.ParentDevice == "" {
 		errs = append(errs, errors.New("parent_device is required when device_bay is set"))
+	}
+	if d.Power != nil {
+		if d.Power.MaximumDraw == 0 && d.Power.AllocatedDraw == 0 {
+			errs = append(errs, errors.New("power: set maximum_draw, allocated_draw or both (in watts), or remove the block"))
+		} else if err := validateDraw(d.Power.MaximumDraw, d.Power.AllocatedDraw); err != nil {
+			errs = append(errs, fmt.Errorf("power: %w", err))
+		}
 	}
 	errs = appendNonNil(errs,
 		validateChoice("status", d.Status, DeviceStatuses),
@@ -749,6 +762,20 @@ func validateRenameVID(renameFrom string, current int) error {
 	}
 	if vid == current {
 		return fmt.Errorf("rename_from is the same as the current vid (%d); it must be the previous vid, or be removed", current)
+	}
+	return nil
+}
+
+// validateDraw checks a pair of power draws in watts. NetBox refuses an
+// allocated draw above the maximum, so that is caught here, before the apply.
+func validateDraw(maximum, allocated int) error {
+	switch {
+	case maximum < 0:
+		return fmt.Errorf("maximum_draw must be a positive number of watts (found %d)", maximum)
+	case allocated < 0:
+		return fmt.Errorf("allocated_draw must be a positive number of watts (found %d)", allocated)
+	case maximum > 0 && allocated > maximum:
+		return fmt.Errorf("allocated_draw (%d W) exceeds maximum_draw (%d W)", allocated, maximum)
 	}
 	return nil
 }

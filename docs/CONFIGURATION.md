@@ -184,7 +184,8 @@ documenting.
 ### `netbox-gitops scan`
 
 Scans the BMCs of declared devices and writes their hardware facts to NetBox as
-`hw_` custom fields — the one route that does not pass through the YAML. The
+`hw_` custom fields, and the draw of their power ports — the one route that
+does not pass through the YAML. The
 hosts are the addresses the inventory declares; see
 [`INGEST.md`](INGEST.md#hardware-facts-straight-to-netbox-scan) for what it
 writes and what it never touches.
@@ -201,6 +202,7 @@ writes and what it never touches.
 | `--source <name>` | — | every scan source | Comma-separated or repeated. Naming a source `collect` reads is an error. Sources that are not selected still take part in the overlap check. |
 | `--collectors-config <file>` | `COLLECTORS_CONFIG` | `<data-dir>/collectors.yaml` | The source configuration, shared with `collect`. |
 | `--custom-field-prefix <prefix>` | — | `hw_` | The prefix of the custom fields a scan owns. Nothing outside it is ever written. |
+| `--power-draw` | — | on | Sets `maximum_draw` and `allocated_draw` on the power ports of every scanned device whose YAML declares no `power:` block, from the PSUs the BMC reports. `--power-draw=false` leaves power ports alone. |
 | `--strict` | — | off | Exit `1` when a selected host could not be scanned or a selected device is missing in NetBox. Without it those are warnings and the run exits `0`. |
 
 Exit `1` also means: the YAML does not load, two sources select the same

@@ -343,7 +343,8 @@ func (s *IDRACScanner) readStorage(ctx context.Context, client *redfishClient, h
 	return nil
 }
 
-// readPower takes the current and the peak draw of the chassis.
+// readPower takes the current and the peak draw of the chassis, and the
+// installed power supplies with their rating.
 func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, hw *discovery.HardwareFacts) error {
 	var power redfishPower
 	if err := client.get(ctx, redfishPowerPath, &power); err != nil {
@@ -352,6 +353,19 @@ func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, hw 
 	if len(power.PowerControl) > 0 {
 		hw.PowerConsumedWatts = int(power.PowerControl[0].PowerConsumedWatts)
 		hw.PowerPeakWatts = int(power.PowerControl[0].PowerMetrics.MaxConsumedWatts)
+	}
+	for _, psu := range power.PowerSupplies {
+		// An empty bay is listed too. A supply that is installed but failed
+		// or unplugged still counts: it is in the chassis and has a feed.
+		if psu.Status.State == "Absent" {
+			continue
+		}
+		hw.PSUCount++
+		// Mixed ratings in one chassis are not supported by Dell; the
+		// largest is taken so a single misreported bay cannot lower it.
+		if c := int(psu.PowerCapacityWatts); c > hw.PSUCapacityWatts {
+			hw.PSUCapacityWatts = c
+		}
 	}
 	return nil
 }

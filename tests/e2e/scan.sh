@@ -12,7 +12,9 @@
 #   - only declared hw_ custom fields are written; serial and asset_tag never;
 #   - a host that is down, and a device NetBox does not hold yet, are reported
 #     and do not stop the others;
-#   - a sync after a scan changes nothing: the scanned values survive it.
+#   - a sync after a scan changes nothing: the scanned values survive it;
+#   - the draw of the power ports comes from the PSUs the BMC reports, except
+#     on a device whose YAML declares `power:`, which the sync owns.
 #
 #   NETBOX_URL    base URL of a THROWAWAY NetBox (managed objects are pruned)
 #   NETBOX_TOKEN  API token (v1 or v2)
@@ -52,6 +54,14 @@ r = json.load(sys.stdin)["results"]
 if len(r) == 1:
     d = r[0]
     print(d["custom_fields"].get(key[3:]) if key.startswith("cf.") else d.get(key))' "$2"
+}
+
+# psu <device> <port> <field> -> a field of one power port, "" when missing.
+psu() {
+  api "dcim/power-ports/?device=$1&name=$2" | python3 -c '
+import json, sys
+r = json.load(sys.stdin)["results"]
+print(r[0].get(sys.argv[1]) if len(r) == 1 else "")' "$3"
 }
 
 # expect <label> <actual> <wanted>
@@ -130,7 +140,9 @@ def tree(h):
         "/d/1": {"CapacityBytes": 960197124096},
         "/d/2": {"CapacityBytes": 960197124096},
         "/redfish/v1/Chassis/System.Embedded.1/Power":
-            {"PowerControl": [{"PowerConsumedWatts": h["watts"], "PowerMetrics": {"MaxConsumedWatts": h["watts"] + 100}}]},
+            {"PowerControl": [{"PowerConsumedWatts": h["watts"], "PowerMetrics": {"MaxConsumedWatts": h["watts"] + 100}}],
+             "PowerSupplies": [{"PowerCapacityWatts": 1400, "Status": {"State": "Enabled"}},
+                               {"PowerCapacityWatts": 1400, "Status": {"State": "Enabled"}}]},
     }
 
 class Handler(BaseHTTPRequestHandler):
@@ -198,6 +210,9 @@ cat > "${DIR}/definitions/device_types/dt.yaml" <<'YAML'
   u_height: 1
   interfaces:
     - { name: "idrac", type: "1000base-t", mgmt_only: true }
+  power_ports:
+    - { name: "PSU1", type: "iec-60320-c14", maximum_draw: 1100 }
+    - { name: "PSU2", type: "iec-60320-c14", maximum_draw: 1100 }
 YAML
 {
   echo 'defaults:'
@@ -228,6 +243,7 @@ devices:
   - name: "srv-b"
     tags: ["grp-b"]
     serial: "TYPO-B"
+    power: { maximum_draw: 1600, allocated_draw: 700 }
     interfaces:
       - { name: "idrac", ip: { address: "127.0.0.2/8" } }
   - name: "srv-down"
@@ -278,11 +294,16 @@ echo "Sync (creates the devices a scan will write to)..."
 if sync apply; then ok "sync"; else fail "sync" "see ${WORK}/apply.log"; tail -20 "${WORK}/apply.log"; exit 1; fi
 write_devices yes
 
+expect "PSUs come from the device type"         "$(psu srv-a PSU2 maximum_draw)" "1100"
+expect "the YAML's power block is applied"     "$(psu srv-b PSU1 allocated_draw)" "700"
+
 # ---------------------------------------------------------------------------
 echo "Dry run..."
 if scan dry --dry-run; then ok "dry run exits 0"; else fail "dry run exits 0" "see ${WORK}/dry.log"; fi
 has    "dry run reports the change"            "${WORK}/dry.log" "hw_bios_version (unset) → 1.6.10"
 expect "dry run wrote nothing"                 "$(field srv-a cf.hw_cpu_count)" "None"
+has    "dry run reports the power draw"        "${WORK}/dry.log" "PSU1 allocated_draw (unset) → 520"
+expect "dry run wrote no power draw"           "$(psu srv-a PSU1 allocated_draw)" "None"
 
 # ---------------------------------------------------------------------------
 echo "Scan..."
@@ -297,6 +318,12 @@ expect "srv-a power draw"                      "$(field srv-a cf.hw_power_consum
 # srv-b answers only to the second source's password, and has its own values.
 expect "srv-b scanned with its own credentials" "$(field srv-b cf.hw_bios_version)" "2.1.5"
 expect "srv-b power draw"                      "$(field srv-b cf.hw_power_consumed_watts)" "655"
+# Two 1400 W supplies, peak 512 W: each port can take the whole server.
+expect "srv-a PSU rating replaces the template" "$(psu srv-a PSU1 maximum_draw)" "1400"
+expect "srv-a draw per port from the peak"     "$(psu srv-a PSU2 allocated_draw)" "520"
+# srv-b declares power: in the YAML, so the scan leaves its ports alone.
+expect "YAML-owned maximum untouched"          "$(psu srv-b PSU1 maximum_draw)" "1600"
+expect "YAML-owned allocated untouched"        "$(psu srv-b PSU2 allocated_draw)" "700"
 # GPUs sit in the processor list: they are counted apart, not as sockets, and
 # a machine without one says 0 rather than nothing.
 expect "srv-b gpu count"                       "$(field srv-b cf.hw_gpu_count)" "3"
@@ -328,6 +355,7 @@ s="$(grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted' "${WORK}/resync.l
 if echo "${s}" | grep -qE '^0 created, 0 updated, 0 deleted'; then ok "sync after scan has nothing to do" "${s}"
 else fail "sync after scan has nothing to do" "${s}"; fi
 expect "scanned value survives the sync"       "$(field srv-a cf.hw_bios_version)" "1.6.10"
+expect "scanned power draw survives the sync"  "$(psu srv-a PSU1 allocated_draw)" "520"
 
 write_devices yes
 sync late || fail "sync creating srv-late" "see ${WORK}/late.log"

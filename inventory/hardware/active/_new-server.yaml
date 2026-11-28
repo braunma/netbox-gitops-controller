@@ -37,6 +37,10 @@ devices:
     position: 1 # lowest rack unit the chassis occupies (front-mounted unless face: "rear")
     serial: "CHANGEME"
     asset_tag: "CHANGEME"
+    # Power draw per PSU, in watts. Usually left out: the device type gives the
+    # PSU rating and `netbox-gitops scan` fills in the measured draw. Declare
+    # it only to set the values yourself; then the scan leaves them alone.
+    # power: { maximum_draw: 1100, allocated_draw: 450 }
 
     interfaces:
       # Only interfaces that carry device-specific data are listed. The ports

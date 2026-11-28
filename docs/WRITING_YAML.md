@@ -438,6 +438,42 @@ path to the key, and a suggestion where one is obvious, instead of being
 dropped without a word as it was before. `custom_fields` is free-form and not
 checked.
 
+### Power draw
+
+A server's PSUs are `power_ports` on its device type, with the rating of one
+supply as `maximum_draw`:
+
+```yaml
+  power_ports:
+    - { name: "PSU1", type: "iec-60320-c14", maximum_draw: 1100 }
+    - { name: "PSU2", type: "iec-60320-c14", maximum_draw: 1100 }
+```
+
+That is usually all the YAML says about power. The sync gives every device of
+that type these ports, including devices created before the type had them
+(NetBox itself copies templates only when it creates a device), and fills a
+draw NetBox holds no value for. `netbox-gitops scan` then sets the real PSU
+rating and the measured draw on each port; see
+[INGEST.md](INGEST.md#power-draw-on-the-power-ports).
+
+To set the values yourself, declare them on the device. They apply to every
+power port of the device, and once declared the YAML owns them, so the scan
+leaves them alone:
+
+```yaml
+  - name: "srv-gpu-01"
+    position: 20
+    power: { maximum_draw: 2800, allocated_draw: 1200 }   # watts, per PSU
+```
+
+Both are **per port**, as NetBox adds them up. With one PSU on feed A and one
+on feed B, each port declares the whole server: when one feed fails, the other
+carries all of it, and that is the load each feed has to be planned for. A
+field you leave out is not touched; `allocated_draw` may not exceed
+`maximum_draw`, and `yamlcheck` says so before NetBox would. A `power:` block
+on a device whose type has no `power_ports` is a `power-without-ports`
+warning.
+
 ## Step 3: Configure Switch Ports & VLANs
 
 File: `inventory/hardware/active/switches.yaml`

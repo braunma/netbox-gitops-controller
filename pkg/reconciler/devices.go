@@ -494,6 +494,11 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		return fmt.Errorf("failed to reconcile modules: %w", err)
 	}
 
+	// After the modules: a PSU installed as a module brings its own port.
+	if err := dr.reconcilePowerPorts(deviceID, device); err != nil {
+		return fmt.Errorf("failed to reconcile power ports: %w", err)
+	}
+
 	// After the interfaces, so the addresses a service names exist.
 	if err := reconcileServices(dr.client, deviceServiceParent(deviceID, device), device.Services); err != nil {
 		return fmt.Errorf("failed to reconcile services: %w", err)

@@ -20,3 +20,15 @@
       type: "100gbase-x-qsfp28"
     - name: "NIC.Slot.3-2-1" 
       type: "100gbase-x-qsfp28"
+  # The PSUs. maximum_draw is the rating of one supply and only a default:
+  # a device whose PSUs differ says so in its own `power:` block, and
+  # `netbox-gitops scan` replaces it with the rating the iDRAC reports.
+  # allocated_draw is left to the scan (the peak it measured) or to the
+  # device's `power:` block, because it depends on how the server is built.
+  power_ports:
+    - name: "PSU1"
+      type: "iec-60320-c14"
+      maximum_draw: 1400 # change to your PSU: 700, 800, 1100, 1400 W (1800 W and up: C20)
+    - name: "PSU2"
+      type: "iec-60320-c14"
+      maximum_draw: 1400

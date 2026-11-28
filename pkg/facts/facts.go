@@ -7,16 +7,19 @@
 // through the YAML, and it is deliberately narrow so that it cannot collide
 // with the reconciler:
 //
-//   - it writes custom fields only, and only those under the scan's prefix
+//   - it writes custom fields, and only those under the scan's prefix
 //     (`hw_`) that this repository declares for devices. Declaring a field is
 //     what switches it on; a fact with no declared field is left out and named;
+//   - besides those, only the draw of the device's existing power ports
+//     (WritePowerDraw), and only where the YAML declares no `power:` block;
 //   - it never creates a device, and never touches a name, a serial, an asset
 //     tag or anything else the YAML declares;
 //   - a custom field the YAML sets on a device belongs to the YAML. It is left
 //     alone and named, because the next sync would write the YAML value back.
 //
 // The reconciler, for its part, only enforces the custom fields the YAML sets,
-// so what is written here survives every sync.
+// and fills a power port's draw only where NetBox holds none, so what is
+// written here survives every sync.
 package facts
 
 import (
@@ -69,6 +72,8 @@ type Report struct {
 	// YAMLOwned lists scanned fields that were not written because the YAML
 	// sets them on this device.
 	YAMLOwned []string
+	// DeviceID is the device's NetBox id; 0 when it is Missing.
+	DeviceID int
 }
 
 // Writer writes facts to NetBox.
@@ -149,6 +154,7 @@ func (w *Writer) Write(dev *models.DeviceConfig, fields map[string]interface{}) 
 		return report, fmt.Errorf("device %s: NetBox holds %d devices of that name in site %s", dev.Name, len(found), dev.SiteSlug)
 	}
 
+	report.DeviceID, _ = objectID(found[0])
 	existing, _ := found[0]["custom_fields"].(map[string]interface{})
 	payload := make(map[string]interface{})
 	for _, name := range sortedKeys(desired) {

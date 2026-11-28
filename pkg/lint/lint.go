@@ -122,6 +122,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkDuplicateDeviceNames()
 	c.checkDeviceReferences()
 	c.checkDeviceCustomFields()
+	c.checkDevicePower()
 	c.checkInterfaces()
 	c.checkPorts()
 	c.checkModules()
@@ -503,6 +504,25 @@ func (c *checker) checkDeviceCustomFields() {
 					strings.Join(objectTypes, ", "), deviceType)
 			}
 		}
+	}
+}
+
+// checkDevicePower reports a device that declares `power:` on a device type
+// without power ports. The values go onto the device's power ports, so with
+// none there is nothing to set them on, and the block would do nothing. A
+// device with modules is left alone: a PSU may be a module with its own port.
+func (c *checker) checkDevicePower() {
+	for _, d := range c.ds.Devices {
+		if d.Power == nil || len(d.Modules) > 0 {
+			continue
+		}
+		dt := c.deviceTypes[d.DeviceTypeSlug]
+		if dt == nil || len(dt.PowerPorts) > 0 {
+			continue
+		}
+		c.add(Warning, "power-without-ports", deviceRef(d.Name),
+			"declares power but device type %s has no power_ports, so there is nothing to set the draw on; add the PSUs to the device type",
+			d.DeviceTypeSlug)
 	}
 }
 

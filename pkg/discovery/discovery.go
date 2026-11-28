@@ -150,6 +150,10 @@ type HardwareFacts struct {
 	PowerState         string `json:"power_state,omitempty"`
 	PowerConsumedWatts int    `json:"power_consumed_watts,omitempty"`
 	PowerPeakWatts     int    `json:"power_peak_watts,omitempty"`
+	// PSUCount is the number of installed power supplies, and
+	// PSUCapacityWatts the rating of one of them.
+	PSUCount         int `json:"psu_count,omitempty"`
+	PSUCapacityWatts int `json:"psu_capacity_watts,omitempty"`
 
 	// LastInventory is when this hardware inventory was taken. The zero time
 	// means the source did not say.

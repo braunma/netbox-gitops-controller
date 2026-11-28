@@ -74,6 +74,22 @@ are about to run before applying a sync with pruning enabled.
   exports `DNS_SOURCE_FILE`; the merge request's commit names the source
   commit. `path:` in `collectors.yaml` now expands `$VAR`/`${VAR}`, and an
   unset variable is an error naming it.
+- **Power draw per device.** A device may declare
+  `power: { maximum_draw: 1100, allocated_draw: 450 }` (watts, per PSU); the
+  sync sets it on every power port of the device. Without the block, the sync
+  creates the device type's power ports on devices that lack them (NetBox
+  copies templates only at creation) and fills a draw NetBox holds no value
+  for from the template. `yamlcheck` refuses an `allocated_draw` above
+  `maximum_draw` and warns about `power:` on a type without power ports
+  (`power-without-ports`).
+- **`scan` sets the draw of the power ports** from the PSUs the iDRAC
+  reports: `maximum_draw` is the rating of one supply, `allocated_draw` the
+  recorded peak divided over the supplies of one feed. A device whose YAML
+  declares `power:` is left alone. `--power-draw=false` turns it off. Two new
+  facts, `hw_psu_count` and `hw_psu_capacity_watts`, are written where
+  `definitions/custom_fields/` declares them.
+- **PSUs on the bundled Dell device types** (R740, R7615, XE9680), with a
+  default rating to replace with yours.
 
 - **`format: bind_zones` for dns sources.** Reads an Ansible variables file
   with a `bind_zones` list (each zone with `hosts`: `name`, `ip`, `ipv6`) as

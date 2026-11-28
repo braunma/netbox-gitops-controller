@@ -306,6 +306,27 @@ type ModuleConfig struct {
 	Tags           []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
+// PowerDraw is the draw of a device's power ports, in watts. It applies to
+// every power port the device has: on a server those are the PSUs, and each
+// one gets the same values.
+//
+// The values are per port, as NetBox measures them. With redundant supplies
+// (one PSU on feed A, one on feed B) each port declares the whole server,
+// because either one carries all of it when the other feed fails; that is
+// the load NetBox then adds up per feed.
+//
+// Declaring the block makes the YAML the owner of these two fields: the sync
+// sets them on every power port of the device, and `scan` leaves them alone.
+// A field left out is not touched.
+type PowerDraw struct {
+	// MaximumDraw is the most the port can draw (NetBox maximum_draw): the
+	// PSU rating, or a power cap.
+	MaximumDraw int `yaml:"maximum_draw,omitempty" json:"maximum_draw,omitempty"`
+	// AllocatedDraw is what the port is expected to draw (NetBox
+	// allocated_draw). It may not exceed MaximumDraw.
+	AllocatedDraw int `yaml:"allocated_draw,omitempty" json:"allocated_draw,omitempty"`
+}
+
 // DeviceConfig represents a device configuration (concrete device)
 //
 // In YAML the references are usually written by their short names (site, role,
@@ -339,12 +360,15 @@ type DeviceConfig struct {
 	// CableDefaults, on a patch panel, are the cable type and colour the
 	// segments of a `link.via` path get at this panel unless the path says
 	// otherwise; see CableDefaults.
-	CableDefaults *CableDefaults    `yaml:"cable_defaults,omitempty" json:"cable_defaults,omitempty"`
-	Tags          []string          `yaml:"tags,omitempty" json:"tags,omitempty"`
-	Modules       []ModuleConfig    `yaml:"modules,omitempty" json:"modules,omitempty"`
-	Interfaces    []InterfaceConfig `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
-	FrontPorts    []FrontPortConfig `yaml:"front_ports,omitempty" json:"front_ports,omitempty"`
-	RearPorts     []RearPortConfig  `yaml:"rear_ports,omitempty" json:"rear_ports,omitempty"`
+	CableDefaults *CableDefaults `yaml:"cable_defaults,omitempty" json:"cable_defaults,omitempty"`
+	// Power sets the draw of the device's power ports (its PSUs). It is the
+	// per-device answer to the device type's template values; see PowerDraw.
+	Power      *PowerDraw        `yaml:"power,omitempty" json:"power,omitempty"`
+	Tags       []string          `yaml:"tags,omitempty" json:"tags,omitempty"`
+	Modules    []ModuleConfig    `yaml:"modules,omitempty" json:"modules,omitempty"`
+	Interfaces []InterfaceConfig `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
+	FrontPorts []FrontPortConfig `yaml:"front_ports,omitempty" json:"front_ports,omitempty"`
+	RearPorts  []RearPortConfig  `yaml:"rear_ports,omitempty" json:"rear_ports,omitempty"`
 	// Services are the network services the device offers (ssh, https, a
 	// database port).
 	Services []ServiceConfig `yaml:"services,omitempty" json:"services,omitempty"`

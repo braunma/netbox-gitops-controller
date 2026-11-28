@@ -23,6 +23,8 @@ var (
 	scanDryRun  bool
 	scanSources []string
 	scanStrict  bool
+	// scanPowerDraw switches on writing the derived draw to power ports.
+	scanPowerDraw bool
 )
 
 // newScanCommand builds the `scan` subcommand.
@@ -48,6 +50,12 @@ YAML, and it is narrow on purpose:
   - serial and asset_tag are never written. Where the BMC reports a different
     value than the YAML declares, the run says so, and a human decides.
 
+One thing besides custom fields is written: the draw of the device's power
+ports (maximum_draw and allocated_draw), derived from the installed PSUs and
+the peak draw the BMC recorded. A device whose YAML declares a power: block
+is left alone, because the YAML owns those values. --power-draw=false turns
+this off.
+
 A device NetBox does not hold yet is skipped: the sync creates devices, a scan
 does not. A BMC that does not answer is reported by name and does not stop the
 others.
@@ -66,6 +74,8 @@ host could not be scanned or is missing in NetBox.`,
 		"Restrict the run to named scan sources (comma-separated or repeated); default is every scan source")
 	cmd.Flags().StringVar(&customFieldPrefix, "custom-field-prefix", ingest.DefaultCustomFieldPrefix,
 		"Prefix of the custom fields a scan owns; nothing outside it is ever written")
+	cmd.Flags().BoolVar(&scanPowerDraw, "power-draw", true,
+		"Set maximum_draw and allocated_draw on the power ports of devices whose YAML declares no power: block")
 	cmd.Flags().BoolVar(&scanStrict, "strict", false,
 		"Exit with code 1 when a selected host could not be scanned or is missing in NetBox")
 	return cmd
@@ -273,6 +283,14 @@ func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, wri
 			target.Device, strings.Join(report.YAMLOwned, ", "))
 	}
 
+	powerChanges := writeScanPower(result, dev, report, writer, logger)
+	if len(powerChanges) > 0 {
+		report.Changes = append(report.Changes, powerChanges...)
+		if report.Outcome == facts.Unchanged {
+			report.Outcome = facts.Updated
+		}
+	}
+
 	switch report.Outcome {
 	case facts.Missing:
 		totals.missing++
@@ -293,6 +311,44 @@ func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, wri
 		}
 	}
 	return nil
+}
+
+// writeScanPower sets the draw of the device's power ports from the scanned
+// PSUs, unless the YAML owns it. It returns the fields written. A failure is
+// reported and does not fail the device: the custom fields are already in.
+func writeScanPower(result collectors.ScanResult, dev *models.DeviceConfig, report facts.Report, writer *facts.Writer, logger *utils.Logger) []facts.Change {
+	if !scanPowerDraw || report.Outcome == facts.Missing {
+		return nil
+	}
+	maximum, allocated := result.Device.HW.PortDraw()
+	if maximum == 0 && allocated == 0 {
+		return nil
+	}
+	if dev.Power != nil {
+		logger.Debug("%s: the YAML declares power, which owns the power port draw; the scanned %d W / %d W were not written",
+			dev.Name, maximum, allocated)
+		return nil
+	}
+
+	power, err := writer.WritePowerDraw(report.DeviceID, maximum, allocated)
+	if err != nil {
+		logger.Warning("%s: power port draw not written: %v", dev.Name, err)
+		return nil
+	}
+	if power.Ports == 0 {
+		logger.Warning("%s: the BMC reports %d PSU(s) but the device has no power ports in NetBox; add them to device type %s to record the draw",
+			dev.Name, result.Device.HW.PSUCount, dev.DeviceTypeSlug)
+		return nil
+	}
+	if psus := result.Device.HW.PSUCount; psus > 0 && psus != power.Ports {
+		logger.Warning("%s: the BMC reports %d PSU(s), the device has %d power port(s) in NetBox; every port got the same draw, so check the device type",
+			dev.Name, psus, power.Ports)
+	}
+	if len(power.Refused) > 0 {
+		logger.Warning("%s: %s not changed: the allocated draw would exceed the maximum draw NetBox holds",
+			dev.Name, strings.Join(power.Refused, ", "))
+	}
+	return power.Changes
 }
 
 // reportIdentity compares the serial and the service tag the BMC reported
