@@ -38,6 +38,8 @@ ENDPOINTS = [
     "virtualization/cluster-types", "virtualization/cluster-groups", "virtualization/clusters",
     "dcim/devices", "dcim/interfaces", "dcim/front-ports", "dcim/rear-ports",
     "dcim/module-bays", "dcim/modules", "dcim/cables", "ipam/ip-addresses",
+    "ipam/rirs", "ipam/aggregates", "ipam/asns", "ipam/route-targets", "ipam/roles",
+    "ipam/ip-ranges", "ipam/services",
     "dcim/mac-addresses", "dcim/device-bays", "dcim/power-ports", "dcim/power-outlets",
     "dcim/console-ports", "dcim/console-server-ports",
     "virtualization/virtual-machines", "virtualization/interfaces",
@@ -105,6 +107,7 @@ def one(ep, query):
 # Every endpoint cleanup() deletes from, in reverse dependency order.
 # require_empty() checks the same list.
 CLEANUP_ORDER = [
+    "ipam/services",
     "dcim/cables",
     "dcim/power-ports",
     "dcim/console-ports",
@@ -119,10 +122,16 @@ CLEANUP_ORDER = [
     "virtualization/cluster-types",
     "dcim/module-types",
     "dcim/device-types",
+    "ipam/ip-ranges",
     "ipam/prefixes",
+    "ipam/aggregates",
+    "ipam/asns",
+    "ipam/roles",
     "ipam/vlans",
     "ipam/vlan-groups",
     "ipam/vrfs",
+    "ipam/route-targets",
+    "ipam/rirs",
     "dcim/racks",
     "dcim/sites",
     "tenancy/tenants",
@@ -226,9 +235,10 @@ def seed():
     ip = post("ipam/ip-addresses", address="10.0.0.10/24", vrf=vrf["id"], dns_name="srv-01.example.net",
               assigned_object_type="dcim.interface", assigned_object_id=e0["id"])
     patch("dcim/devices", srv["id"], primary_ip4=ip["id"])
-    # A second address on the same interface: only one can be declared.
-    post("ipam/ip-addresses", address="10.0.0.11/24", vrf=vrf["id"], status="reserved",
-         assigned_object_type="dcim.interface", assigned_object_id=e0["id"])
+    # A second address on the same interface, in another role: it is
+    # exported with the first as an `ips` list.
+    ip2 = post("ipam/ip-addresses", address="10.0.0.11/24", vrf=vrf["id"], status="reserved", role="secondary",
+               assigned_object_type="dcim.interface", assigned_object_id=e0["id"])
     # In the global table, inside the VRF's prefix: must not be declared.
     post("ipam/ip-addresses", address="10.0.0.20/24",
          assigned_object_type="dcim.interface", assigned_object_id=iface(swd, "Eth1/3")["id"])
@@ -261,7 +271,36 @@ def seed():
     vip = post("ipam/ip-addresses", address="10.0.1.5/24", assigned_object_type="virtualization.vminterface",
                assigned_object_id=vif["id"])
     patch("virtualization/virtual-machines", vm["id"], primary_ip4=vip["id"])
+    # Dual stack: an IPv6 address on the same interface, primary for IPv6.
+    vip6 = post("ipam/ip-addresses", address="2001:db8:1::5/64", assigned_object_type="virtualization.vminterface",
+                assigned_object_id=vif["id"], dns_name="web-01.example.net", role="anycast")
+    patch("virtualization/virtual-machines", vm["id"], primary_ip6=vip6["id"])
     post("virtualization/virtual-machines", name="standalone", site=lab["id"], status="staged")
+
+    # The rest of IPAM.
+    rir = post("ipam/rirs", name="RFC 1918", slug="rfc1918", is_private=True, description="private")
+    post("ipam/aggregates", prefix="10.0.0.0/8", rir=rir["id"], date_added="2024-01-15", tenant=tenant["id"],
+         tags=[prod["id"]])
+    post("ipam/asns", asn=4200000001, rir=rir["id"], sites=[site["id"]], description="fabric")
+    rt1 = post("ipam/route-targets", name="65000:1", tenant=tenant["id"])
+    rt2 = post("ipam/route-targets", name="65000:2")
+    patch("ipam/vrfs", vrf["id"], import_targets=[rt1["id"], rt2["id"]], export_targets=[rt1["id"]])
+    pools = post("ipam/roles", name="Pools", slug="pools")
+    post("ipam/ip-ranges", start_address="10.0.0.100/24", end_address="10.0.0.150/24", vrf=vrf["id"],
+         role=pools["id"], status="reserved", mark_utilized=True, description="DHCP")
+    post("ipam/ip-addresses", address="10.0.0.5/24", vrf=vrf["id"], role="vip", dns_name="vip.example.net",
+         tenant=tenant["id"], description="keepalived")
+    version = tuple(int(x) for x in call("GET", "status/")["netbox-version"].split(".")[:2])
+    def service(parent_type, legacy, parent_id, **body):
+        if version >= (4, 3):
+            body.update(parent_object_type=parent_type, parent_object_id=parent_id)
+        else:
+            body[legacy] = parent_id
+        post("ipam/services", **body)
+    service("dcim.device", "device", srv["id"], name="ssh", protocol="tcp", ports=[22],
+            ipaddresses=[ip["id"], ip2["id"]], description="admin")
+    service("virtualization.virtualmachine", "virtual_machine", vm["id"], name="https", protocol="tcp",
+            ports=[443, 8443])
     print("seeded")
 
 
@@ -427,6 +466,18 @@ def tag_slugs(o):
     return sorted(t["slug"] for t in o.get("tags") or [])
 
 
+def stable(value):
+    """A value with the VOLATILE fields taken out at every depth: NetBox
+    embeds whole objects in some fields (a VRF's route targets), and an
+    embedded object's own tag and timestamp change when that object is
+    adopted, not when the one embedding it is."""
+    if isinstance(value, dict):
+        return {k: stable(v) for k, v in value.items() if k not in VOLATILE}
+    if isinstance(value, list):
+        return [stable(v) for v in value]
+    return value
+
+
 def compare(before_path, after_path):
     before, after = json.load(open(before_path)), json.load(open(after_path))
     problems, adopted = [], 0
@@ -444,7 +495,7 @@ def compare(before_path, after_path):
             for k in sorted(set(ob) | set(oa)):
                 if k in VOLATILE:
                     continue
-                if ob.get(k) != oa.get(k):
+                if stable(ob.get(k)) != stable(oa.get(k)):
                     problems.append(f"{ep} {oid} ({ob.get('display')}): {k}: {json.dumps(ob.get(k))[:120]} -> {json.dumps(oa.get(k))[:120]}")
             if "tags" in ob:
                 tb, ta = tag_slugs(ob), tag_slugs(oa)
