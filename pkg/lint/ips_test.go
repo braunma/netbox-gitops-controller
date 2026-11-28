@@ -111,3 +111,32 @@ func TestVMPrimaryIPChecks(t *testing.T) {
 		t.Errorf("message %q does not name both claims", got[0].Message)
 	}
 }
+
+func TestStandaloneIPAddressChecks(t *testing.T) {
+	cases := []struct {
+		name  string
+		addr  models.IPAddress
+		check string
+		want  int
+	}{
+		{"an address also on an interface", models.IPAddress{Address: "10.0.20.1/24"}, "duplicate-ip", 1},
+		{"the same address in another VRF is fine", models.IPAddress{Address: "10.0.20.1/24", VRF: "Other"}, "duplicate-ip", 0},
+		{"an unknown VRF", models.IPAddress{Address: "10.0.20.9/24", VRF: "Other"}, "unknown-vrf", 1},
+		{"a network address", models.IPAddress{Address: "10.0.20.0/24"}, "network-address", 1},
+		{"an unknown tenant", models.IPAddress{Address: "10.0.20.9/24", Tenant: "nobody"}, "unknown-tenant", 1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ds := baseDataset()
+			srv := server("srv-01", 10)
+			srv.Interfaces = []models.InterfaceConfig{{Name: "eth0", IP: &models.IPConfig{Address: "10.0.20.1/24"}}}
+			ds.Devices = []*models.DeviceConfig{srv}
+			// A tenant reference is only checked in a repository that
+			// declares tenants at all.
+			ds.Tenants = []*models.Tenant{{Name: "Platform", Slug: "platform"}}
+			addr := tc.addr
+			ds.IPAddresses = []*models.IPAddress{&addr}
+			assertCheck(t, Check(ds, Options{}), tc.check, tc.want)
+		})
+	}
+}

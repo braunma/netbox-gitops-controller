@@ -272,6 +272,9 @@ func (c *checker) locate() {
 	for _, p := range c.ds.Prefixes {
 		labels["prefix "+p.Prefix] = p
 	}
+	for _, a := range c.ds.IPAddresses {
+		labels["IP address "+a.Address] = a
+	}
 	for _, dt := range c.ds.DeviceTypes {
 		labels["device type "+dt.Slug] = dt
 	}
@@ -904,6 +907,14 @@ func (c *checker) checkIPAddresses() {
 		}
 	}
 
+	// Addresses on no interface share the uniqueness, prefix and VRF rules:
+	// one declared both here and on an interface is a duplicate-ip.
+	for _, a := range c.ds.IPAddresses {
+		ref := "IP address " + a.Address
+		record(ref, a.AsIPConfig())
+		c.checkAddressVRFs(ref, []*models.IPConfig{a.AsIPConfig()})
+	}
+
 	for _, vm := range c.ds.VMs {
 		primaries := primaryTracker{c: c, object: "virtual machine " + vm.Name, seen: map[int]string{}}
 		for _, iface := range vm.Interfaces {
@@ -1270,6 +1281,9 @@ func (c *checker) checkTenants() {
 	for _, p := range c.ds.Prefixes {
 		check("prefix "+p.Prefix, p.Tenant)
 	}
+	for _, a := range c.ds.IPAddresses {
+		check("IP address "+a.Address, a.Tenant)
+	}
 	for _, d := range c.ds.Devices {
 		check(deviceRef(d.Name), d.Tenant)
 	}
@@ -1309,6 +1323,9 @@ func (c *checker) checkTags() {
 	}
 	for _, p := range c.ds.Prefixes {
 		check("prefix "+p.Prefix, p.Tags)
+	}
+	for _, a := range c.ds.IPAddresses {
+		check("IP address "+a.Address, a.Tags)
 	}
 	for _, dt := range c.ds.DeviceTypes {
 		check("device type "+dt.Slug, dt.Tags)

@@ -336,3 +336,51 @@ func TestGeneratedVMWritesEveryAddress(t *testing.T) {
 		t.Errorf("want both addresses named, got:\n%s", got)
 	}
 }
+
+// An address on no interface (a VIP) gets its name as a key of its own
+// block, inserted or rewritten in place.
+func TestDNSNamesOnStandaloneAddresses(t *testing.T) {
+	const file = "definitions/ip_addresses/vips.yaml"
+	const content = `# VIPs
+- address: "10.0.200.10/24"
+  role: "vip" # keepalived
+
+- address: "10.0.200.11/24"
+  role: "vip"
+  dns_name: "old.example.com" # renamed soon
+`
+	root := repo(t, map[string]string{file: content})
+	plan := run(t, root, dnsSnapshot(
+		a("web.example.com", "10.0.200.10"),
+		a("api.example.com", "10.0.200.11"),
+	), true)
+
+	want := `# VIPs
+- address: "10.0.200.10/24"
+  role: "vip" # keepalived
+  dns_name: "web.example.com"
+
+- address: "10.0.200.11/24"
+  role: "vip"
+  dns_name: "api.example.com" # renamed soon
+`
+	if got := read(t, root, file); got != want {
+		t.Errorf("file after ingest:\n%s\nwant:\n%s", got, want)
+	}
+	if plan.Summary.FactsUpdated != 2 || plan.Summary.DNSNamesUnmatched != 0 {
+		t.Errorf("summary = %+v, want both VIPs named", plan.Summary)
+	}
+}
+
+// An address declared on an interface and again on no interface is the
+// duplicate the lint reports; DNS leaves both alone.
+func TestDNSNameSkipsAddressDeclaredOnInterfaceAndStandalone(t *testing.T) {
+	root := repo(t, map[string]string{
+		vmFile:                               vms,
+		"definitions/ip_addresses/vips.yaml": "- address: \"10.0.100.21/24\"\n  role: \"vip\"\n",
+	})
+	plan := run(t, root, dnsSnapshot(a("web-01.example.com", "10.0.100.21")), true)
+	if plan.Summary.DNSNamesSkipped != 1 || !strings.Contains(plan.DNSSkipped[0], "declared 2 times") {
+		t.Errorf("skipped = %v, want the double declaration named", plan.DNSSkipped)
+	}
+}

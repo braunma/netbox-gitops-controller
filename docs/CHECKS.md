@@ -52,7 +52,7 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 | Check | What it catches |
 |---|---|
 | `duplicate-device`, `duplicate-vm`, `duplicate-interface` | the same name declared twice, where the second declaration silently overwrites the first |
-| `duplicate-ip` | one address on two interfaces in the same VRF (the global table counts as one) |
+| `duplicate-ip` | one address declared twice in the same VRF — on two interfaces, or on an interface and in `definitions/ip_addresses` (the global table counts as one) |
 | `duplicate-primary-ip` | two interfaces, or two addresses of one interface's `ips`, claiming the primary IP for one address family, where NetBox keeps only the one written last (devices and VMs) |
 | `ambiguous-primary-ip` | an interface marked `address_role: primary` with several addresses of one family and none of them marked, so which one becomes primary is not written down |
 | `rack-collision` | two devices occupying the same rack unit, computed from each device type's `u_height` |

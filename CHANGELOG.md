@@ -14,6 +14,19 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **Addresses on no interface: `definitions/ip_addresses/`.** VIPs, gateways
+  and reservations are declared with `address`, `vrf`, `status`, `role`,
+  `dns_name`, `description`, `tenant` and `tags`, reconciled in the network
+  phase, pruned, exported (from the addresses NetBox has unassigned), checked
+  by yamlcheck (`duplicate-ip` against interface addresses, VRF, prefix,
+  tenant, tags) and validate, and counted in change-based syncs as part of the
+  network group. The VRF is derived from the prefix when not given. A `dns`
+  source names them too. See docs/WRITING_YAML.md#addresses-on-no-interface.
+- **IP `role` on every address** (`loopback`, `secondary`, `anycast`, `vip`,
+  `vrrp`, `hsrp`, `glbp`, `carp`), on `ip`, `ips` entries and addresses on no
+  interface; synced and exported. An address's `status` and `role` are now
+  checked against NetBox's choices before anything is written.
+
 - **An interface can carry several IP addresses.** `ips:` lists them, each
   entry a string or a mapping like `ip:`, on device and VM interfaces alike;
   an interface sets `ip` or `ips`, not both, and `ip:` keeps working
@@ -47,6 +60,12 @@ are about to run before applying a sync with pruning enabled.
   unset variable is an error naming it.
 
 ### Changed
+
+- **IP addresses are pruned only when the `devices`, `virtualization` and
+  `network` phases all ran.** Before, `--only devices --prune` (or `--only
+  virtualization --prune`) pruned the ip-addresses endpoint too, and so deleted
+  the managed addresses of the phase that did not run: every VM's addresses,
+  or every device's. A full sync prunes as before.
 
 - **`export` adds to an earlier export instead of colliding with it.** A file
   that already exists is kept and the new export is written next to it

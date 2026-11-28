@@ -249,6 +249,13 @@ whether or not it carries the tag.
 ./netbox-gitops --only network --prune
 ```
 
+IP addresses are declared in three phases — on device interfaces, on VM
+interfaces and, for addresses on no interface, in the network phase — so they
+are pruned only when all three of `devices`, `virtualization` and `network`
+run. `--only devices --prune` prunes devices, interfaces and cables but no IP
+address, because a run that did not reconcile the VMs cannot tell their
+addresses from orphans.
+
 Only a full sync prunes. A [change-based sync](#what-a-sync-looks-at) given
 `--prune` lists what is no longer declared and leaves it in NetBox: it has
 reconciled only what changed, and pruning deletes whatever a run did not

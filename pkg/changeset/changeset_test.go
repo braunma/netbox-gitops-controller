@@ -549,3 +549,30 @@ func TestRenamedScopesDoNotMakeTheirContentsLookRemoved(t *testing.T) {
 		}
 	}
 }
+
+// An address on no interface is a network-group object: a change to one runs
+// that group and selects no device.
+func TestChangedStandaloneIPAddressSelectsTheNetworkGroup(t *testing.T) {
+	base, head := dataset(), dataset()
+	base.IPAddresses = []*models.IPAddress{{Address: "10.0.0.50/24", Role: "vip"}}
+	head.IPAddresses = []*models.IPAddress{{Address: "10.0.0.50/24", Role: "anycast"}, {Address: "10.0.0.51/24"}}
+
+	res := Compare(base, head, nil)
+	if !reflect.DeepEqual(res.Groups, map[string]bool{GroupNetwork: true}) {
+		t.Errorf("groups = %v, want the network group", res.Groups)
+	}
+	if len(res.Devices) != 0 {
+		t.Errorf("devices selected for an address change: %v", names(res.Devices))
+	}
+	if got := why(res, "IP address", "10.0.0.50/24"); got != "changed: role" {
+		t.Errorf("10.0.0.50/24: %q", got)
+	}
+	if got := why(res, "IP address", "10.0.0.51/24"); got != "new" {
+		t.Errorf("10.0.0.51/24: %q", got)
+	}
+
+	gone := Compare(head, base, nil)
+	if !strings.Contains(strings.Join(gone.Removed, "\n"), "IP address 10.0.0.51/24") {
+		t.Errorf("removed = %v, want the dropped address listed", gone.Removed)
+	}
+}

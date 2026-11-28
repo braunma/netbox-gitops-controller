@@ -67,6 +67,12 @@ func (Prefix) YAMLAliases() map[string]string {
 	}
 }
 
+// YAMLAliases implements FieldAliases. `vrf_name` is how a prefix spells it,
+// so a block copied over from a prefix file still loads.
+func (IPAddress) YAMLAliases() map[string]string {
+	return map[string]string{"vrf_name": "vrf"}
+}
+
 // YAMLAliases implements FieldAliases.
 func (Cluster) YAMLAliases() map[string]string {
 	return map[string]string{

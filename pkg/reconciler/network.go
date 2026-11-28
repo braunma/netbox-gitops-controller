@@ -286,3 +286,49 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 
 	return nil
 }
+
+// ReconcileIPAddresses reconciles the addresses that sit on no interface
+// (definitions/ip_addresses): VIPs, gateways, reservations. An address is
+// found by its address within its VRF. Its assignment is never touched, so
+// an address NetBox has on an interface keeps it; the lint rejects declaring
+// one address both here and on an interface.
+func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
+	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
+
+	for _, a := range addresses {
+		payload := map[string]interface{}{
+			"address": a.Address,
+			"status":  defaultStatus(a.Status),
+		}
+		lookup := map[string]interface{}{"address": a.Address}
+		if a.VRF != "" {
+			// A VRF only planned in a --dry-run has id 0, which NetBox
+			// rejects both as a value and as a filter.
+			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok && vrfID != 0 {
+				payload["vrf"] = vrfID
+				lookup["vrf_id"] = vrfID
+			}
+		}
+		if a.Role != "" {
+			payload["role"] = a.Role
+		}
+		if a.DNSName != "" {
+			payload["dns_name"] = a.DNSName
+		}
+		if a.Description != "" {
+			payload["description"] = a.Description
+		}
+		setTenant(nr.client, payload, a.Tenant, "IP address", a.Address)
+
+		if _, err := ensure(nr.client, "ipam", "ip-addresses", ensureSpec{
+			kind:    "IP address",
+			name:    a.Address,
+			lookup:  lookup,
+			payload: payload,
+			tags:    a.Tags,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}

@@ -406,7 +406,8 @@ func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logg
 	return nil
 }
 
-// runNetwork reconciles VRFs, VLAN groups, VLANs and prefixes.
+// runNetwork reconciles VRFs, VLAN groups, VLANs, prefixes and the IP
+// addresses that sit on no interface.
 func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
 	networkReconciler := reconciler.NewNetworkReconciler(c)
 
@@ -427,6 +428,11 @@ func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 
 	if err := networkReconciler.ReconcilePrefixes(ds.Prefixes); err != nil {
 		logger.Error("Failed to reconcile prefixes", err)
+		return err
+	}
+
+	if err := networkReconciler.ReconcileIPAddresses(ds.IPAddresses); err != nil {
+		logger.Error("Failed to reconcile IP addresses", err)
 		return err
 	}
 
@@ -762,10 +768,12 @@ func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	unterminated := map[string]interface{}{"unterminated": "true"}
 	const shell = "has no terminations left (its port or device was deleted)"
 
-	// IP addresses reference both device interfaces and VM interfaces, so they
-	// are pruned once up front (before any interface is removed) whenever
-	// either owning phase ran.
-	if phases["devices"] || phases["virtualization"] {
+	// IP addresses are declared in three phases: on device interfaces, on
+	// VM interfaces, and on no interface (network). An address is only known
+	// to be undeclared when all three ran, so the endpoint is pruned only
+	// then — once, up front, before any interface is removed. Pruning it
+	// after `--only devices` would delete every VM's addresses.
+	if phases["devices"] && phases["virtualization"] && phases["network"] {
 		targets = append(targets, client.PruneTarget{App: "ipam", Endpoint: "ip-addresses"})
 	}
 

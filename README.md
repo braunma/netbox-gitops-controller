@@ -179,7 +179,7 @@ YAML declares. See [Fact ingestion](docs/INGEST.md) and
 
 ```text
 .
-├── definitions/     # Sites, roles, device types, VLANs, prefixes, tenants, ...
+├── definitions/     # Sites, roles, device types, VLANs, prefixes, IP addresses, tenants, ...
 ├── inventory/
 │   ├── hardware/    # active/ (servers, switches) and passive/ (patch panels, PDUs)
 │   ├── virtual/     # Virtual machines
@@ -215,7 +215,8 @@ tests and as a format reference. It covers two sites (Berlin DC, Test Lab) and a
 few objects of each supported type:
 
 - 2 sites, 5 device roles, 2 platforms, 1 tenant (+ group)
-- 2 VRFs, 2 VLAN groups, 3 VLANs, 3 prefixes, 3 racks
+- 2 VRFs, 2 VLAN groups, 3 VLANs, 3 prefixes, 3 addresses on no interface
+  (a VIP, a gateway, a reservation), 3 racks
 - 6 device types (native format) + 1 in the community library format,
   2 module types + 2 in the library format, 22 custom fields (2 for VMs:
   `vmid`, `vm_template_id`; 20 `hw_*` hardware facts)

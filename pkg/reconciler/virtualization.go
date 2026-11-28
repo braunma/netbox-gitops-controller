@@ -440,6 +440,9 @@ func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *m
 	if ipConfig.Description != "" {
 		payload["description"] = ipConfig.Description
 	}
+	if ipConfig.Role != "" {
+		payload["role"] = ipConfig.Role
+	}
 	if ipConfig.VRF != "" {
 		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
 			payload["vrf"] = vrfID

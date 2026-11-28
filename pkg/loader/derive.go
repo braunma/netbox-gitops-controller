@@ -169,6 +169,11 @@ func (d *deriver) addresses() {
 			d.addressVRFs(fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name), iface.Addresses())
 		}
 	}
+	for _, a := range d.ds.IPAddresses {
+		ip := a.AsIPConfig()
+		d.addressVRFs("IP address "+a.Address, []*models.IPConfig{ip})
+		a.VRF = ip.VRF
+	}
 }
 
 // addressVRFs fills the VRF of each address that declares none from the

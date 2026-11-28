@@ -143,7 +143,7 @@ about itself:
 |---|---|
 | Device | `serial`, `asset_tag`, and `custom_fields:` entries with the `hw_` prefix |
 | Virtual machine | `vcpus`, `memory`, `disk`, `status`, `vmid` |
-| IP address on a declared interface (device or VM) | `dns_name`, written by a `dns` source only |
+| IP address on a declared interface (device or VM), or in `definitions/ip_addresses` | `dns_name`, written by a `dns` source only |
 
 The `hw_` custom fields, in the order they are written:
 
@@ -488,9 +488,10 @@ A name is written onto a declared address and nowhere else:
 
 - **Matched by address.** `10.0.100.21` in DNS matches an interface declaring
   `10.0.100.21/24` under `ip` or as one of its `ips`, on a device or a VM, in
-  a hand-written, generated or parked file. A dual-stack interface gets each
-  address its own name, from its A and AAAA records. The prefix length and the
-  VRF are not compared; DNS has neither.
+  a hand-written, generated or parked file, or an address on no interface in
+  `definitions/ip_addresses` (a VIP gets its name there). A dual-stack
+  interface gets each address its own name, from its A and AAAA records. The
+  prefix length and the VRF are not compared; DNS has neither.
 - **Undeclared addresses are reported, never created.** A name says nothing
   about which machine holds the address or where it stands. The run lists them
   (all of them with `--output json`).

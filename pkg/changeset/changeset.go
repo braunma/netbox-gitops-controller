@@ -183,6 +183,11 @@ var definitionKinds = []kind{
 		return each(ds.Prefixes, func(p *models.Prefix) string { return scoped(f.vrf(p.VRFName), p.Prefix) },
 			func(p *models.Prefix) string { return renamed(p.VRFName, p.RenameFrom) })
 	}, true},
+	{"IP address", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		// NetBox identity: the address within its VRF. There is no rename.
+		return each(ds.IPAddresses, func(a *models.IPAddress) string { return scoped(f.vrf(a.VRF), a.Address) },
+			func(a *models.IPAddress) string { return "" })
+	}, true},
 
 	{"module type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ModuleTypes, moduleTypeKey,

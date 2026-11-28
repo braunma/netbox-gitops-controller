@@ -194,6 +194,13 @@ func seedHandMadeInstance(f *fakeNetBox) {
 		"dns_name": "web-01.example.net", "description": "", "assigned_object_type": "virtualization.vminterface",
 		"assigned_object_id": vmIf["id"], "family": map[string]interface{}{"value": 6.0}, "tags": tagRefs()})
 	vm["primary_ip6"] = ref(vmIP6)
+	vmIP6["role"] = val("anycast")
+
+	// An address on no interface: a VIP in a VRF. It is exported to
+	// definitions/ip_addresses and must come back unchanged.
+	f.seed("ipam", "ip-addresses", client.Object{"address": "10.0.0.50/24", "vrf": ref(vrf), "status": val("active"),
+		"role": val("vip"), "dns_name": "vip.example.net", "description": "web VIP", "tenant": ref(tenant),
+		"assigned_object_type": nil, "assigned_object_id": nil, "family": val("4"), "tags": tagRefs(prod)})
 }
 
 // The promise `export` makes: merge what it writes, sync, and NetBox is
@@ -237,10 +244,12 @@ func TestExportedYAMLAdoptsTheInstanceUnchanged(t *testing.T) {
 		"sites": len(ds.Sites), "racks": len(ds.Racks), "vlans": len(ds.VLANs), "prefixes": len(ds.Prefixes),
 		"device types": len(ds.DeviceTypes), "module types": len(ds.ModuleTypes),
 		"devices": len(ds.Devices), "clusters": len(ds.Clusters), "vms": len(ds.VMs),
+		"ip addresses": len(ds.IPAddresses),
 	}
 	want := map[string]int{
 		"tags": 2, "roles": 3, "custom fields": 2, "sites": 1, "racks": 1, "vlans": 2, "prefixes": 1,
 		"device types": 3, "module types": 1, "devices": 3, "clusters": 1, "vms": 1,
+		"ip addresses": 1,
 	}
 	for k, n := range want {
 		if counts[k] != n {
@@ -253,7 +262,7 @@ func TestExportedYAMLAdoptsTheInstanceUnchanged(t *testing.T) {
 	if eth0 := ds.VMs[0].Interfaces[0]; eth0.IP != nil || len(eth0.IPs) != 2 ||
 		eth0.IPs[0].Address != "10.0.1.5/24" || eth0.IPs[0].AddressRole != "primary" ||
 		eth0.IPs[1].Address != "2001:db8::5/64" || eth0.IPs[1].AddressRole != "primary" ||
-		eth0.IPs[1].DNSName != "web-01.example.net" {
+		eth0.IPs[1].DNSName != "web-01.example.net" || eth0.IPs[1].Role != "anycast" {
 		dumpFiles(t, res)
 		t.Errorf("web-01 eth0 = ip %+v ips %+v, want both addresses under ips, each marked primary", eth0.IP, eth0.IPs)
 	}
@@ -429,6 +438,7 @@ func syncDataset(t *testing.T, c *client.NetBoxClient, ds loader.Dataset) {
 	must("vlan groups", nr.ReconcileVLANGroups(ds.VLANGroups))
 	must("vlans", nr.ReconcileVLANs(ds.VLANs))
 	must("prefixes", nr.ReconcilePrefixes(ds.Prefixes))
+	must("ip addresses", nr.ReconcileIPAddresses(ds.IPAddresses))
 	dtr := NewDeviceTypeReconciler(c)
 	must("module types", dtr.ReconcileModuleTypes(ds.ModuleTypes))
 	must("device types", dtr.ReconcileDeviceTypes(ds.DeviceTypes))

@@ -210,6 +210,10 @@ func (v *validator) collectValueChecks() []valueCheck {
 		add("ipam", "prefixes", "status", prefix.Status, "prefix "+prefix.Prefix)
 	}
 
+	for _, a := range v.ds.IPAddresses {
+		v.addIPChecks(add, a.AsIPConfig(), "IP address "+a.Address)
+	}
+
 	for _, device := range v.ds.Devices {
 		ref := "device " + device.Name
 		add("dcim", "devices", "status", device.Status, ref)
@@ -276,6 +280,7 @@ func (v *validator) addIPChecks(add addFunc, ip *models.IPConfig, object string)
 		return
 	}
 	add("ipam", "ip-addresses", "status", ip.Status, object)
+	add("ipam", "ip-addresses", "role", ip.Role, object)
 	add("ipam", "ip-addresses", "dns_name", ip.DNSName, object)
 }
 
@@ -395,6 +400,10 @@ func (v *validator) collectReferences() map[string]reference {
 	}
 	for _, prefix := range v.ds.Prefixes {
 		need("tenant", prefix.Tenant, "tenancy", "tenants", "slug")
+	}
+	for _, a := range v.ds.IPAddresses {
+		need("tenant", a.Tenant, "tenancy", "tenants", "slug")
+		need("VRF", a.VRF, "ipam", "vrfs", "name")
 	}
 	for _, cluster := range v.ds.Clusters {
 		need("tenant", cluster.Tenant, "tenancy", "tenants", "slug")

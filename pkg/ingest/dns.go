@@ -35,12 +35,15 @@ type ipNameEdit struct {
 type declaredAddress struct {
 	label   string
 	prov    loader.Provenance
-	iface   string
+	iface   string // empty for an address on no interface
 	address string
 	dnsName string
 }
 
 func (d declaredAddress) describe() string {
+	if d.iface == "" {
+		return fmt.Sprintf("%s (%s)", d.label, d.prov.File)
+	}
 	return fmt.Sprintf("%s interface %q (%s)", d.label, d.iface, d.prov.File)
 }
 
@@ -147,9 +150,13 @@ func planDNSNames(records []discovery.DNSRecord, inv loader.Inventory) dnsPlan {
 			plan.unchanged++
 			continue
 		}
-		if err := checkIPLocatable(site.prov, site.iface, site.address); err != nil {
-			plan.skipped = append(plan.skipped, fmt.Sprintf("%s (%s) on %s: %v", addr, name, site.describe(), err))
-			continue
+		// An address on no interface is a block of its own, so dns_name is a
+		// top-level key of it like any other fact; nothing to locate.
+		if site.iface != "" {
+			if err := checkIPLocatable(site.prov, site.iface, site.address); err != nil {
+				plan.skipped = append(plan.skipped, fmt.Sprintf("%s (%s) on %s: %v", addr, name, site.describe(), err))
+				continue
+			}
 		}
 
 		key := objectKey{site.prov.File, site.prov.Index}
@@ -159,7 +166,11 @@ func planDNSNames(records []discovery.DNSRecord, inv loader.Inventory) dnsPlan {
 			editByObject[key] = edit
 			order = append(order, key)
 		}
-		edit.IPNames = append(edit.IPNames, ipNameEdit{Interface: site.iface, Address: site.address, DNSName: name})
+		if site.iface == "" {
+			edit.Scalars = append(edit.Scalars, keyValue{Key: KeyIPDNSName, Value: name})
+		} else {
+			edit.IPNames = append(edit.IPNames, ipNameEdit{Interface: site.iface, Address: site.address, DNSName: name})
+		}
 	}
 
 	for _, key := range order {
@@ -212,6 +223,9 @@ func declaredAddresses(inv loader.Inventory) map[netip.Addr][]declaredAddress {
 		for _, iface := range v.Object.Interfaces {
 			add(fmt.Sprintf("virtual machine %q", v.Object.Name), v.Prov, iface.Name, iface.Addresses())
 		}
+	}
+	for _, a := range inv.IPAddresses {
+		add(fmt.Sprintf("IP address %q", a.Object.Address), a.Prov, "", []*models.IPConfig{a.Object.AsIPConfig()})
 	}
 	return out
 }

@@ -57,7 +57,28 @@
         "dns_name": {
           "type": "string"
         },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp. Not address_role, which picks the primary IP.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
         "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
           "type": "string"
         },
         "tags": {
@@ -92,7 +113,28 @@
         "dns_name": {
           "type": "string"
         },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp. Not address_role, which picks the primary IP.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
         "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
           "type": "string"
         },
         "tags": {

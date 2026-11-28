@@ -339,7 +339,7 @@ func (e *exporter) interfaceIPs(objType string, ifaceID int, owner client.Object
 		cfg := &models.IPConfig{
 			Address: str(ip, "address"), DNSName: str(ip, "dns_name"),
 			Description: str(ip, "description"), Status: choice(ip, "status"),
-			VRF: nestedStr(ip, "vrf", "name"), Tags: e.tags(ip),
+			VRF: nestedStr(ip, "vrf", "name"), Role: choice(ip, "role"), Tags: e.tags(ip),
 		}
 		if cfg.Status == "active" {
 			cfg.Status = ""

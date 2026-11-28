@@ -704,6 +704,9 @@ func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, ipConfig *
 	if ipConfig.Description != "" {
 		payload["description"] = ipConfig.Description
 	}
+	if ipConfig.Role != "" {
+		payload["role"] = ipConfig.Role
+	}
 
 	if ipConfig.VRF != "" {
 		vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF)

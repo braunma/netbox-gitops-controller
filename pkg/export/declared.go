@@ -82,6 +82,9 @@ func indexDeclared(ds *loader.Dataset, all bool) declaredIndex {
 	for _, o := range ds.Prefixes {
 		add(kindPrefix, o.Prefix)
 	}
+	for _, o := range ds.IPAddresses {
+		add(kindIPAddress, o.VRF+"/"+o.Address)
+	}
 	for _, o := range ds.DeviceTypes {
 		add(kindDeviceType, o.Slug)
 	}
@@ -122,6 +125,7 @@ const (
 	kindVLANGroup    = "VLAN group"
 	kindVLAN         = "VLAN"
 	kindPrefix       = "prefix"
+	kindIPAddress    = "IP address"
 	kindDeviceType   = "device type"
 	kindModuleType   = "module type"
 	kindClusterType  = "cluster type"
@@ -134,7 +138,7 @@ const (
 // Kinds lists every kind in the order a summary should print them.
 var Kinds = []string{
 	kindTag, kindCustomField, kindRole, kindPlatform, kindTenantGroup, kindTenant,
-	kindSite, kindRack, kindVRF, kindVLANGroup, kindVLAN, kindPrefix,
+	kindSite, kindRack, kindVRF, kindVLANGroup, kindVLAN, kindPrefix, kindIPAddress,
 	kindModuleType, kindDeviceType, kindClusterType, kindClusterGroup, kindCluster,
 	kindDevice, kindVM,
 }

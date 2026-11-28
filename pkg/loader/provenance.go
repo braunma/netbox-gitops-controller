@@ -83,6 +83,9 @@ type Declared[T any] struct {
 type Inventory struct {
 	Devices []Declared[*models.DeviceConfig]
 	VMs     []Declared[*models.VMConfig]
+	// IPAddresses are the addresses that sit on no interface. Ingest writes
+	// a DNS name onto them like onto an interface's address.
+	IPAddresses []Declared[*models.IPAddress]
 }
 
 // LoadInventoryWithProvenance loads the device and VM inventory, recording for
@@ -115,6 +118,12 @@ func (dl *DataLoader) LoadInventoryWithProvenance() (Inventory, error) {
 		}
 		inv.VMs = append(inv.VMs, vms...)
 	}
+
+	addresses, err := loadDeclared[*models.IPAddress](dl, IPAddressFolder)
+	if err != nil {
+		errs = append(errs, err)
+	}
+	inv.IPAddresses = addresses
 
 	if err := errors.Join(errs...); err != nil {
 		return Inventory{}, err

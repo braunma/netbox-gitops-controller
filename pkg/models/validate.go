@@ -126,6 +126,16 @@ func (p *Prefix) Validate() error {
 	return wrap("prefix", p.Prefix, errs)
 }
 
+// Validate checks an address that sits on no interface.
+func (a *IPAddress) Validate() error {
+	errs := requireFields(map[string]string{"address": a.Address})
+	errs = appendNonNil(errs,
+		validateChoice("status", a.Status, IPAddressStatuses),
+		validateChoice("role", a.Role, IPAddressRoles),
+	)
+	return wrap("IP address", a.Address, errs)
+}
+
 // Validate checks required fields of a ModuleType. Slug is optional:
 // existing data identifies module types by model name.
 func (m *ModuleType) Validate() error {
@@ -476,6 +486,14 @@ func validateInterfaceAddresses(name string, ip *IPConfig, ips []IPConfig) []err
 			errs = append(errs, fmt.Errorf("interface %q: ips entry %d: address is required", name, k+1))
 		}
 	}
+	for _, addr := range interfaceAddresses(ip, ips) {
+		for _, err := range appendNonNil(nil,
+			validateChoice("status", addr.Status, IPAddressStatuses),
+			validateChoice("role", addr.Role, IPAddressRoles),
+		) {
+			errs = append(errs, fmt.Errorf("interface %q: address %s: %w", name, addr.Address, err))
+		}
+	}
 	return errs
 }
 
@@ -548,6 +566,8 @@ func KindOf(v Validator) string {
 		return "vrf"
 	case *Prefix:
 		return "prefix"
+	case *IPAddress:
+		return "IP address"
 	case *ModuleType:
 		return "module type"
 	case *DeviceType:

@@ -16,13 +16,16 @@ import (
 // repository does not manage that kind", not "this repository is full of
 // broken references" — the checkers rely on that distinction.
 type Dataset struct {
-	Sites         []*models.Site
-	Racks         []*models.Rack
-	Roles         []*models.Role
-	VRFs          []*models.VRF
-	VLANGroups    []*models.VLANGroup
-	VLANs         []*models.VLAN
-	Prefixes      []*models.Prefix
+	Sites      []*models.Site
+	Racks      []*models.Rack
+	Roles      []*models.Role
+	VRFs       []*models.VRF
+	VLANGroups []*models.VLANGroup
+	VLANs      []*models.VLAN
+	Prefixes   []*models.Prefix
+	// IPAddresses are the addresses that sit on no interface (VIPs,
+	// gateways, reservations), from definitions/ip_addresses.
+	IPAddresses   []*models.IPAddress
 	DeviceTypes   []*models.DeviceType
 	ModuleTypes   []*models.ModuleType
 	Platforms     []*models.Platform
@@ -124,6 +127,7 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 	load(PhaseNetwork, func() (e error) { ds.VLANGroups, e = dl.LoadVLANGroups("definitions/vlan_groups"); return })
 	load(PhaseNetwork, func() (e error) { ds.VLANs, e = dl.LoadVLANs("definitions/vlans"); return })
 	load(PhaseNetwork, func() (e error) { ds.Prefixes, e = dl.LoadPrefixes("definitions/prefixes"); return })
+	load(PhaseNetwork, func() (e error) { ds.IPAddresses, e = dl.LoadIPAddresses(IPAddressFolder); return })
 
 	var nativeModuleTypes, libraryModuleTypes []*models.ModuleType
 	load(PhaseDeviceTypes, func() (e error) { nativeModuleTypes, e = dl.LoadModuleTypes("definitions/module_types"); return })

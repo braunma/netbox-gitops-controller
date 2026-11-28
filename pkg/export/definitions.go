@@ -12,6 +12,42 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
+// exportIPAddresses exports the addresses NetBox has on no interface (VIPs,
+// gateways, reservations) into definitions/ip_addresses. Addresses on an
+// interface are exported with the interface. An address has no site, so a
+// site-filtered export leaves these out, as it does prefixes without one.
+func (e *exporter) exportIPAddresses() {
+	var out []*models.IPAddress
+	for _, o := range e.data["ipam/ip-addresses"] {
+		if str(o, "assigned_object_type") != "" && utils.GetIDFromObject(o["assigned_object_id"]) != 0 {
+			continue
+		}
+		if e.sites != nil {
+			continue
+		}
+		address, vrf := str(o, "address"), nestedStr(o, "vrf", "name")
+		if e.declared.has(kindIPAddress, vrf+"/"+address) {
+			e.skipDeclared(kindIPAddress)
+			continue
+		}
+		if vrf == "" {
+			if prefixVRF := e.globalIPInVRFPrefix(address); prefixVRF != "" {
+				e.warn("IP address %s is in the global table but inside a prefix of VRF %s; the controller would look it up in that VRF and create a second copy, so it is not declared (it stays in NetBox, unmanaged)",
+					address, prefixVRF)
+				continue
+			}
+		}
+		a := &models.IPAddress{
+			Address: address, VRF: vrf, Status: status(o), Role: choice(o, "role"),
+			DNSName: str(o, "dns_name"), Description: str(o, "description"),
+			Tenant: nestedStr(o, "tenant", "slug"), Tags: e.tags(o),
+		}
+		out = append(out, a)
+	}
+	sortBy(out, func(a *models.IPAddress) string { return a.VRF + "/" + a.Address })
+	e.addFile(defsPath("ip_addresses"), kindIPAddress, out, len(out), "")
+}
+
 // exportDefinitions exports everything under definitions/.
 func (e *exporter) exportDefinitions() {
 	e.exportTags()
@@ -25,6 +61,7 @@ func (e *exporter) exportDefinitions() {
 	e.exportVLANGroups()
 	e.exportVLANs()
 	e.exportPrefixes()
+	e.exportIPAddresses()
 	e.exportModuleTypes()
 	e.exportDeviceTypes()
 	e.exportClusterDefinitions()

@@ -85,3 +85,29 @@ func TestDeriveVRFForEachAddress(t *testing.T) {
 		t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
 	}
 }
+
+func TestLoadStandaloneIPAddresses(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, IPAddressFolder, "vips.yaml", `
+defaults:
+  role: "vip"
+items:
+  - address: "10.0.200.10/24"
+    vrf_name: "Production"
+    dns_name: "web.example.com"
+  - { address: "10.0.200.1/24", role: "vrrp" }
+`)
+	got, err := NewDataLoader(dir, utils.NewLogger(false)).LoadIPAddresses(IPAddressFolder)
+	if err != nil {
+		t.Fatalf("LoadIPAddresses() error = %v", err)
+	}
+	if len(got) != 2 || got[0].VRF != "Production" || got[0].Role != "vip" || got[1].Role != "vrrp" {
+		t.Errorf("loaded %+v, want the vrf_name alias read and the default role overridden by the item", got)
+	}
+
+	writeFile(t, dir, IPAddressFolder, "bad.yaml", `- { address: "10.0.200.2/24", role: "primary" }`)
+	if _, err := NewDataLoader(dir, utils.NewLogger(false)).LoadIPAddresses(IPAddressFolder); err == nil ||
+		!strings.Contains(err.Error(), "role") {
+		t.Errorf("want a role choice error, got %v", err)
+	}
+}

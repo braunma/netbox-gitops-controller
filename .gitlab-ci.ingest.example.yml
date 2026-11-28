@@ -151,6 +151,10 @@ variables:
       echo "📝 The scan changed the repository; opening a merge request."
       git checkout -B "${INGEST_BRANCH}"
       git add -A inventory/
+      # A dns source also writes dns_name onto existing addresses in
+      # definitions/ip_addresses. -u stages changes to tracked files only, so
+      # it neither picks up anything new nor trips over an ignored folder.
+      git add -u definitions/
       DNS_NOTE=""
       if [ -n "${DNS_SOURCE_COMMIT:-}" ]; then
         DNS_NOTE="DNS names from ${DNS_REPO_URL} at ${DNS_SOURCE_COMMIT} (${DNS_REPO_PATH})."

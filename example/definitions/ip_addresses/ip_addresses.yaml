@@ -1,0 +1,20 @@
+# yaml-language-server: $schema=../../../schema/ip-address.json
+# Addresses that sit on no interface: a cluster's virtual IP, a gateway, a
+# reservation. An address on an interface is declared on that interface
+# (ip, ips) instead; declaring one in both places is a duplicate-ip.
+#
+# The VRF is derived from the enclosing prefix when it is not given.
+
+- address: "10.0.200.10/24"
+  role: "vip"
+  dns_name: "web.berlin.example.com"
+  description: "keepalived VIP in front of the web servers"
+  tags: ["production"]
+
+- address: "10.0.200.1/24"
+  role: "vrrp"
+  description: "default gateway of the production network"
+
+- address: "10.0.200.250/24"
+  status: "reserved"
+  description: "kept free for the next load balancer"

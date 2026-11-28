@@ -93,7 +93,11 @@ type IPConfig struct {
 	Status      string   `yaml:"status,omitempty" json:"status,omitempty"`
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 	VRF         string   `yaml:"vrf,omitempty" json:"vrf,omitempty"`
-	AddressRole string   `yaml:"address_role,omitempty" json:"address_role,omitempty"`
+	// Role is NetBox's IP address role (vip, anycast, loopback, ...). It is
+	// not address_role, which says whether the address is the object's
+	// primary IP.
+	Role        string `yaml:"role,omitempty" json:"role,omitempty"`
+	AddressRole string `yaml:"address_role,omitempty" json:"address_role,omitempty"`
 }
 
 // UnmarshalYAML accepts either the full mapping form or a plain CIDR string

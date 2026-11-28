@@ -91,3 +91,70 @@ func TestReconcileVMsPrimaryMarkedOnAddress(t *testing.T) {
 		t.Errorf("primary_ip6 = %v, want none", stored["primary_ip6"])
 	}
 }
+
+// Addresses on no interface are created in their VRF with their role, left
+// alone on a second run, and updated in place when a field changes.
+func TestReconcileStandaloneIPAddresses(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	vrf := f.seed("ipam", "vrfs", client.Object{"name": "Production"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	nr := NewNetworkReconciler(c)
+	addresses := []*models.IPAddress{
+		{Address: "10.0.200.10/24", VRF: "Production", Role: "vip", DNSName: "web.example.com"},
+		{Address: "10.0.200.250/24", Status: "reserved"},
+	}
+	if err := nr.ReconcileIPAddresses(addresses); err != nil {
+		t.Fatalf("ReconcileIPAddresses() error = %v", err)
+	}
+
+	ips := f.objects("ipam", "ip-addresses")
+	if len(ips) != 2 {
+		t.Fatalf("expected 2 IP addresses, got %d", len(ips))
+	}
+	vip := ips[0]
+	if vip["role"] != "vip" || vip["dns_name"] != "web.example.com" || vip["status"] != "active" ||
+		utils.GetIDFromObject(vip["vrf"]) != utils.GetIDFromObject(vrf) {
+		t.Errorf("VIP = %v, want role vip, its name, status active and VRF Production", vip)
+	}
+	if _, assigned := vip["assigned_object_id"]; assigned {
+		t.Errorf("VIP = %v: an address on no interface is not assigned", vip)
+	}
+	if ips[1]["status"] != "reserved" {
+		t.Errorf("reservation = %v, want status reserved", ips[1])
+	}
+
+	f.resetMutations()
+	if err := nr.ReconcileIPAddresses(addresses); err != nil {
+		t.Fatalf("second run error = %v", err)
+	}
+	f.requireMutationCount(t, 0)
+
+	addresses[0].Role = "anycast"
+	if err := nr.ReconcileIPAddresses(addresses); err != nil {
+		t.Fatalf("third run error = %v", err)
+	}
+	muts := f.requireMutationCount(t, 1)
+	if muts[0].method != "PATCH" || muts[0].body["role"] != "anycast" {
+		t.Errorf("expected one PATCH of the role, got %s %v", muts[0].method, muts[0].body)
+	}
+}
+
+// The role of an address on an interface reaches NetBox too.
+func TestReconcileInterfaceIPRole(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	seedDeviceFoundation(t, f, c)
+	iface := testInterface("lo0", "virtual")
+	iface.IPs = []models.IPConfig{{Address: "10.255.0.1/32", Role: "loopback"}, {Address: "10.255.1.1/32", Role: "anycast"}}
+	if err := NewDeviceReconciler(c).ReconcileDevices([]*models.DeviceConfig{testDevice("sw-01", withInterfaces(iface))}); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+	roles := map[string]interface{}{}
+	for _, ip := range f.objects("ipam", "ip-addresses") {
+		roles[ip["address"].(string)] = ip["role"]
+	}
+	if roles["10.255.0.1/32"] != "loopback" || roles["10.255.1.1/32"] != "anycast" {
+		t.Errorf("roles = %v, want loopback and anycast", roles)
+	}
+}

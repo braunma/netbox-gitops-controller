@@ -242,6 +242,59 @@ spelling `ip:` takes:
   * `export` writes an interface with several addresses in NetBox as `ips`,
     each primary one marked on the address.
 
+### IP roles
+
+Every address — `ip`, an `ips` entry, or one on no interface (below) — takes
+NetBox's IP `role`: `loopback`, `secondary`, `anycast`, `vip`, `vrrp`, `hsrp`,
+`glbp` or `carp`.
+
+```yaml
+      - name: "lo0"
+        type: "virtual"
+        ips:
+          - { address: "10.255.0.1/32", role: "loopback" }
+          - { address: "10.255.1.1/32", role: "anycast" }
+```
+
+`role` is not `address_role`: `address_role: primary` says an address is the
+object's primary IP, `role` says what kind of address it is. `status` takes
+`active` (the default), `reserved`, `deprecated`, `dhcp` or `slaac`.
+
+### Addresses on no interface
+
+A virtual IP that moves between cluster members, a gateway, an address kept
+free for later — an address that belongs to no single interface is declared in
+`definitions/ip_addresses/`:
+
+```yaml
+# definitions/ip_addresses/ip_addresses.yaml
+- address: "10.0.200.10/24"
+  role: "vip"
+  dns_name: "web.berlin.example.com"
+  description: "keepalived VIP in front of the web servers"
+
+- address: "10.0.200.1/24"
+  role: "vrrp"
+  description: "default gateway of the production network"
+
+- address: "10.0.200.250/24"
+  status: "reserved"
+```
+
+  * Keys: `address` (required), `vrf`, `status`, `role`, `dns_name`,
+    `description`, `tenant`, `tags`. `defaults:` works as in every other file.
+  * The VRF is derived from the enclosing prefix when not given, like an
+    interface address's.
+  * An address is identified by its address within its VRF. Declaring one
+    both here and on an interface is `duplicate-ip`; an address that an
+    interface uses belongs on that interface.
+  * The sync never changes an address's assignment: one NetBox already has on
+    an interface stays there.
+  * Removing an entry deletes the address on a full sync with `--prune`.
+  * `export` writes the addresses NetBox has on no interface here (not in a
+    site-filtered export, since an address has no site).
+  * A [`dns` source](INGEST.md#dns-names) writes `dns_name` onto these too.
+
 ### Interface defaults
 
 Under `defaults`, `interfaces` is a mapping from an interface **name** to the

@@ -107,6 +107,23 @@ func TestPruneTargetsReverseDependencyOrder(t *testing.T) {
 	}
 }
 
+// IP addresses are pruned only when every phase that declares them ran.
+func TestPruneTargetsIPAddressesNeedEveryOwningPhase(t *testing.T) {
+	for _, phases := range []map[string]bool{
+		{"devices": true},
+		{"network": true},
+		{"devices": true, "virtualization": true},
+		{"devices": true, "network": true},
+	} {
+		if i := indexOf(keys(phases), "ipam", "ip-addresses"); i != -1 {
+			t.Errorf("phases %v prune ip-addresses; they must not", phases)
+		}
+	}
+	if i := indexOf(keys(map[string]bool{"devices": true, "virtualization": true, "network": true}), "ipam", "ip-addresses"); i != 0 {
+		t.Errorf("devices+virtualization+network: ip-addresses index = %d, want 0", i)
+	}
+}
+
 // TestPruneTargetsExcludesCables guards the deliberate decision not to prune
 // cables (they are never tagged, and NetBox cascade-deletes them).
 // Cables are pruned before the ports they join, and swept once more at the
@@ -213,14 +230,16 @@ func TestPruneTargetsVirtualizationOrder(t *testing.T) {
 	}
 }
 
-// TestPruneTargetsVirtualizationOnly verifies a virtualization-only prune still
-// removes VM-interface IP orphans (the shared ip-addresses entry) without
-// touching foundation/network endpoints.
+// TestPruneTargetsVirtualizationOnly verifies a virtualization-only prune
+// removes VM orphans without touching foundation/network endpoints — and
+// without touching IP addresses, which devices and the network phase declare
+// too: a run that did not reconcile those cannot tell their addresses from
+// orphans.
 func TestPruneTargetsVirtualizationOnly(t *testing.T) {
 	only := keys(map[string]bool{"virtualization": true})
 
-	if indexOf(only, "ipam", "ip-addresses") != 0 {
-		t.Errorf("--only virtualization must prune ip-addresses first, got %v", only)
+	if indexOf(only, "ipam", "ip-addresses") != -1 {
+		t.Errorf("--only virtualization must not prune ip-addresses (device and standalone addresses were not reconciled), got %v", only)
 	}
 	if indexOf(only, "virtualization", "virtual-machines") == -1 {
 		t.Errorf("--only virtualization must prune virtual-machines, got %v", only)

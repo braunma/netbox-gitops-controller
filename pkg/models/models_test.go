@@ -316,3 +316,22 @@ func TestValidateIPAndIPs(t *testing.T) {
 		t.Errorf("Validate() = %v, want both problems reported", err)
 	}
 }
+
+func TestIPRoleAndStatusChoices(t *testing.T) {
+	if err := (&IPAddress{Address: "10.0.0.1/24", Role: "vip", Status: "reserved"}).Validate(); err != nil {
+		t.Errorf("valid address rejected: %v", err)
+	}
+	err := (&IPAddress{Role: "primary", Status: "up"}).Validate()
+	for _, want := range []string{"address", `role`, `status`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate() = %v, want it to mention %s", err, want)
+		}
+	}
+
+	vm := &VMConfig{Name: "vm", SiteSlug: "s", Interfaces: []VMInterfaceConfig{{
+		Name: "eth0", IPs: []IPConfig{{Address: "10.0.0.1/24", Role: "loopback"}, {Address: "10.0.0.2/24", Role: "primary"}},
+	}}}
+	if err := vm.Validate(); err == nil || !strings.Contains(err.Error(), "address 10.0.0.2/24") {
+		t.Errorf("Validate() = %v, want the bad role on 10.0.0.2/24 named (address_role is the primary flag)", err)
+	}
+}
