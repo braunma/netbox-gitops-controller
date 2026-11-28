@@ -249,7 +249,7 @@ sources:
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `path` | yes | — | The file to read. A relative path is relative to the directory of `collectors.yaml`, so the file reads the same whichever directory the command runs from. |
+| `path` | yes | — | The file to read. A relative path is relative to the directory of `collectors.yaml`, so the file reads the same whichever directory the command runs from. `$VAR` and `${VAR}` are replaced from the environment, so a file in another repository can sit in a different place on a CI runner and on your machine (`path: ${DNS_SOURCE_FILE}`); a variable that is empty or unset is an error naming it. |
 | `format` | no | `records` | The layout of the file. `records` is the only one so far: zones, each with a list of `name`/`type`/`value` records. |
 
 A source of type `idrac` takes `name`, `type`, `verify_tls` and

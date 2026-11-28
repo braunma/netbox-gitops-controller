@@ -126,3 +126,21 @@ func TestDNSSourceValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestDNSSourcePathFromEnvironment(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("DNS_SOURCE_FILE", filepath.Join(dir, "checkout", "zones.yml"))
+	cfg, err := LoadConfig(writeConfig(t, "sources:\n  - name: dns\n    type: dns\n    path: ${DNS_SOURCE_FILE}\n"))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if got := cfg.Sources[0].Path; got != filepath.Join(dir, "checkout", "zones.yml") {
+		t.Errorf("path = %q, want the variable's value", got)
+	}
+
+	t.Setenv("DNS_SOURCE_FILE", "")
+	_, err = LoadConfig(writeConfig(t, "sources:\n  - name: dns\n    type: dns\n    path: $DNS_SOURCE_FILE\n"))
+	if err == nil || !strings.Contains(err.Error(), "DNS_SOURCE_FILE") {
+		t.Errorf("want an error naming the unset variable, got %v", err)
+	}
+}

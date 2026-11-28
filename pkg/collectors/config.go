@@ -217,11 +217,45 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
+	if err := cfg.expandPaths(); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	cfg.resolvePaths(filepath.Dir(path))
 	return &cfg, nil
+}
+
+// expandPaths replaces $VAR and ${VAR} in source paths with the environment's
+// values, so one committed configuration can name a file that lives in a
+// different place on a CI runner and on a laptop:
+//
+//	path: ${DNS_SOURCE_FILE}
+//
+// A variable that is unset or empty is an error naming it. Expanding it to
+// nothing would read the wrong file, or none, and say something less useful.
+func (c *Config) expandPaths() error {
+	var errs []error
+	for i := range c.Sources {
+		src := &c.Sources[i]
+		if !strings.Contains(src.Path, "$") {
+			continue
+		}
+		var missing []string
+		src.Path = os.Expand(src.Path, func(name string) string {
+			value := os.Getenv(name)
+			if value == "" {
+				missing = append(missing, name)
+			}
+			return value
+		})
+		if len(missing) > 0 {
+			errs = append(errs, fmt.Errorf("source %q: path names environment variable(s) %s, which are empty or unset",
+				src.Name, strings.Join(missing, ", ")))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // resolvePaths makes every relative source path relative to dir, the

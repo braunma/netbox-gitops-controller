@@ -54,6 +54,10 @@ bin/
 # committed; an ignored file would make every scan produce an empty diff.
 !/inventory/discovered/
 
+# The checkout a CI ingest job makes of the repository that holds the DNS
+# records (.gitlab-ci.ingest.example.yml → .fetch_dns_source)
+/.dns-source/
+
 # Test coverage output (make test / CI)
 coverage.out
 __pycache__/

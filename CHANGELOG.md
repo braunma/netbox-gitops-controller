@@ -23,6 +23,12 @@ are about to run before applying a sync with pruning enabled.
   created, an address with several names and no PTR record is skipped, and a
   missing record removes nothing. The short `ip: "10.0.0.5/24"` form is
   expanded where a name is added. See docs/INGEST.md#dns-names.
+- **The example ingest jobs fetch DNS records from another repository.** With
+  `DNS_REPO_URL` and `DNS_REPO_PATH` set, `.gitlab-ci.ingest.example.yml`
+  sparse-clones that one file (read token in a header, never in the URL) and
+  exports `DNS_SOURCE_FILE`; the merge request's commit names the source
+  commit. `path:` in `collectors.yaml` now expands `$VAR`/`${VAR}`, and an
+  unset variable is an error naming it.
 
 ### Changed
 

@@ -614,6 +614,24 @@ Commented, runnable examples for both are in
 not enabled by default: a job that opens merge requests on a schedule should be
 switched on deliberately.
 
+**DNS records from another repository.** When the zone data lives in a
+different GitLab project (the Ansible repository that feeds BIND), the example
+jobs fetch it themselves: set `DNS_REPO_URL`, `DNS_REPO_PATH` and a read token
+(`DNS_REPO_TOKEN`, or the job's own `CI_JOB_TOKEN` if that project allows this
+one), and `.fetch_dns_source` makes a shallow, sparse clone of that one file
+before `collect` runs. It exports the file's location as `DNS_SOURCE_FILE`,
+which the source names:
+
+```yaml
+  - name: dns-ansible
+    type: dns
+    path: ${DNS_SOURCE_FILE}
+```
+
+The commit that opens the merge request records which commit of that
+repository the names came from. On your own machine, set `DNS_SOURCE_FILE` to
+the file in your checkout.
+
 The credentials involved are read-only ones for the scanned systems. The
 ingestion jobs need **no** `NETBOX_TOKEN` — they never talk to NetBox.
 
