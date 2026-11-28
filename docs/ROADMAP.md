@@ -47,16 +47,6 @@ Letting a collector propose cables would need a different review affordance
 than "the diff is the gate" — a wrong cable reads as plausibly as a right one.
 Effort: M each, L for the cabling question.
 
-## Extended IPAM coverage
-
-RIRs, aggregates, ASNs, route targets, VRFs, VLAN groups, VLANs, prefixes,
-IP ranges, addresses on interfaces (`ip`, `ips`) and on none, and services are
-managed.
-
-**Wanted:** IPAM roles (`ipam/roles`), which prefixes and IP ranges reference
-but this repository cannot yet declare, ASN ranges, and FHRP groups. Effort: S
-each.
-
 ## Release and packaging
 
 There is a `Makefile`, a multi-stage `Dockerfile`, an Apache-2.0 `LICENSE`,
