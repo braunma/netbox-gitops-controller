@@ -1,0 +1,13 @@
+# yaml-language-server: $schema=../../../schema/rir.json
+# Registries the aggregates and ASNs are allocated from. RFC 1918 and the
+# private ASN range are registries of their own, marked private.
+
+- name: "RFC 1918"
+  slug: "rfc1918"
+  is_private: true
+  description: "Private IPv4 space"
+
+- name: "RFC 6996"
+  slug: "rfc6996"
+  is_private: true
+  description: "Private ASNs"

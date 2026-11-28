@@ -111,3 +111,31 @@ items:
 		t.Errorf("want a role choice error, got %v", err)
 	}
 }
+
+// Each IPAM kind loads from its own folder, with the short spellings the
+// models accept, and a range's VRF comes from its prefix.
+func TestLoadIPAMDefinitions(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "definitions/rirs", "rirs.yaml", `- { name: "RFC 1918", slug: "rfc1918", is_private: true }`)
+	writeFile(t, dir, "definitions/aggregates", "a.yaml", `- { prefix: "10.0.0.0/8", rir: "rfc1918" }`)
+	writeFile(t, dir, "definitions/asns", "a.yaml", `- { asn: 4200000001, rir: "rfc1918" }`)
+	writeFile(t, dir, "definitions/route_targets", "a.yaml", `- { name: "65000:100" }`)
+	writeFile(t, dir, "definitions/vrfs", "a.yaml", `- { name: "Prod", import_targets: ["65000:100"] }`)
+	writeFile(t, dir, "definitions/prefixes", "a.yaml", `- { prefix: "10.0.10.0/24", vrf: "Prod" }`)
+	writeFile(t, dir, "definitions/ip_ranges", "a.yaml", `- { start: "10.0.10.100/24", end: "10.0.10.150/24", role: "pools" }`)
+
+	ds, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{})
+	if err != nil {
+		t.Fatalf("LoadDataset() error = %v", err)
+	}
+	if len(ds.RIRs) != 1 || len(ds.Aggregates) != 1 || len(ds.ASNs) != 1 || len(ds.RouteTargets) != 1 || len(ds.IPRanges) != 1 {
+		t.Fatalf("loaded RIRs %d, aggregates %d, ASNs %d, route targets %d, ranges %d; want one each",
+			len(ds.RIRs), len(ds.Aggregates), len(ds.ASNs), len(ds.RouteTargets), len(ds.IPRanges))
+	}
+	if ds.ASNs[0].ASN != 4200000001 || !ds.RIRs[0].IsPrivate || ds.VRFs[0].ImportTargets[0] != "65000:100" {
+		t.Errorf("loaded %+v %+v %+v", ds.ASNs[0], ds.RIRs[0], ds.VRFs[0])
+	}
+	if r := ds.IPRanges[0]; r.StartAddress != "10.0.10.100/24" || r.VRF != "Prod" {
+		t.Errorf("range = %+v, want the start/end aliases read and VRF Prod derived from its prefix", r)
+	}
+}

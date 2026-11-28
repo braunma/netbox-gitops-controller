@@ -335,3 +335,52 @@ func TestIPRoleAndStatusChoices(t *testing.T) {
 		t.Errorf("Validate() = %v, want the bad role on 10.0.0.2/24 named (address_role is the primary flag)", err)
 	}
 }
+
+func TestIPAMDefinitionValidation(t *testing.T) {
+	cases := []struct {
+		name string
+		v    Validator
+		want string // substring of the error; empty means valid
+	}{
+		{"aggregate", &Aggregate{Prefix: "10.0.0.0/8", RIR: "rfc1918", DateAdded: "2024-01-15"}, ""},
+		{"aggregate with host bits", &Aggregate{Prefix: "10.0.0.1/8", RIR: "r"}, "host bits"},
+		{"aggregate without RIR", &Aggregate{Prefix: "10.0.0.0/8"}, "rir"},
+		{"aggregate with a bad date", &Aggregate{Prefix: "10.0.0.0/8", RIR: "r", DateAdded: "15.01.2024"}, "YYYY-MM-DD"},
+		{"ASN", &ASN{ASN: 4200000001, RIR: "r"}, ""},
+		{"ASN zero", &ASN{ASN: 0, RIR: "r"}, "outside"},
+		{"ASN too large", &ASN{ASN: 4294967295, RIR: "r"}, "outside"},
+		{"route target too long", &RouteTarget{Name: "65000:1234567890123456789"}, "name"},
+		{"IP range", &IPRange{StartAddress: "10.0.0.100/24", EndAddress: "10.0.0.150/24"}, ""},
+		{"IP range backwards", &IPRange{StartAddress: "10.0.0.150/24", EndAddress: "10.0.0.100/24"}, "before"},
+		{"IP range of two lengths", &IPRange{StartAddress: "10.0.0.100/24", EndAddress: "10.0.0.150/25"}, "prefix lengths"},
+		{"IP range of two families", &IPRange{StartAddress: "10.0.0.100/24", EndAddress: "2001:db8::1/64"}, "families"},
+		{"IP range without length", &IPRange{StartAddress: "10.0.0.100", EndAddress: "10.0.0.150"}, "prefix length"},
+		{"RIR", &RIR{Name: "RFC 1918", Slug: "rfc1918"}, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.v.Validate()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Validate() = %v, want valid", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("Validate() = %v, want an error about %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestServiceValidation(t *testing.T) {
+	d := &DeviceConfig{Name: "srv", Services: []ServiceConfig{
+		{Name: "ssh", Protocol: "tcp", Ports: []int{22}},
+		{Name: "ssh", Protocol: "tcp", Ports: []int{2222}},
+		{Name: "x", Protocol: "icmp", Ports: []int{0}},
+		{Name: "y", Protocol: "udp"},
+	}}
+	err := d.Validate()
+	for _, want := range []string{"declared twice", `"icmp"`, "port 0", `service "y": ports is required`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("Validate() = %v, want it to mention %s", err, want)
+		}
+	}
+}

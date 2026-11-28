@@ -24,6 +24,8 @@ var (
 	PrefixStatuses     = []string{"container", "active", "reserved", "deprecated"}
 	IPAddressStatuses  = []string{"active", "reserved", "deprecated", "dhcp", "slaac"}
 	IPAddressRoles     = []string{"loopback", "secondary", "anycast", "vip", "vrrp", "hsrp", "glbp", "carp"}
+	IPRangeStatuses    = []string{"active", "reserved", "deprecated"}
+	ServiceProtocols   = []string{"tcp", "udp", "sctp"}
 	VMStatuses         = []string{"offline", "active", "planned", "staged", "failed", "decommissioning"}
 	DeviceFaces        = []string{"front", "rear"}
 	SubdeviceRoles     = []string{"parent", "child"}

@@ -5,8 +5,10 @@ package models
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Validator is implemented by all YAML models so the loader can reject
@@ -124,6 +126,104 @@ func (p *Prefix) Validate() error {
 		validateRename("prefix", p.RenameFrom, p.Prefix),
 	)
 	return wrap("prefix", p.Prefix, errs)
+}
+
+// Validate checks a regional Internet registry.
+func (r *RIR) Validate() error {
+	errs := requireFields(map[string]string{"name": r.Name, "slug": r.Slug})
+	errs = appendNonNil(errs, validateRename("slug", r.RenameFrom, r.Slug))
+	return wrap("RIR", r.Slug, errs)
+}
+
+// Validate checks an aggregate.
+func (a *Aggregate) Validate() error {
+	errs := requireFields(map[string]string{"prefix": a.Prefix, "rir": a.RIR})
+	if a.Prefix != "" {
+		if p, err := netip.ParsePrefix(a.Prefix); err != nil {
+			errs = append(errs, fmt.Errorf("prefix %q is not a CIDR such as 10.0.0.0/8", a.Prefix))
+		} else if p.Masked() != p {
+			errs = append(errs, fmt.Errorf("prefix %q has host bits set; the network is %s", a.Prefix, p.Masked()))
+		}
+	}
+	if a.DateAdded != "" {
+		if _, err := time.Parse("2006-01-02", a.DateAdded); err != nil {
+			errs = append(errs, fmt.Errorf("date_added %q is not a date in the form YYYY-MM-DD", a.DateAdded))
+		}
+	}
+	return wrap("aggregate", a.Prefix, errs)
+}
+
+// Validate checks an autonomous system number. 0 and 4294967295 are
+// reserved (RFC 7607, RFC 7300) and NetBox accepts 1 to 4294967294.
+func (a *ASN) Validate() error {
+	var errs []error
+	if a.ASN < 1 || a.ASN > 4294967294 {
+		errs = append(errs, fmt.Errorf("asn %d is outside 1 to 4294967294", a.ASN))
+	}
+	if a.RIR == "" {
+		errs = append(errs, errors.New("rir is required"))
+	}
+	return wrap("ASN", strconv.FormatInt(a.ASN, 10), errs)
+}
+
+// Validate checks a route target.
+func (r *RouteTarget) Validate() error {
+	errs := requireFields(map[string]string{"name": r.Name})
+	errs = appendNonNil(errs, validateLength("name", r.Name, 21))
+	return wrap("route target", r.Name, errs)
+}
+
+// Validate checks an IP range: two ends of one family, with one prefix
+// length, in order.
+func (r *IPRange) Validate() error {
+	errs := requireFields(map[string]string{"start_address": r.StartAddress, "end_address": r.EndAddress})
+	errs = appendNonNil(errs, validateChoice("status", r.Status, IPRangeStatuses))
+	if r.StartAddress != "" && r.EndAddress != "" {
+		start, end, ok := r.Bounds()
+		switch {
+		case !ok:
+			errs = append(errs, fmt.Errorf("start_address and end_address must be addresses with a prefix length, e.g. 10.0.0.100/24"))
+		case start.Addr().Is4() != end.Addr().Is4():
+			errs = append(errs, errors.New("start_address and end_address are of different address families"))
+		case start.Bits() != end.Bits():
+			errs = append(errs, fmt.Errorf("start_address and end_address have different prefix lengths (/%d, /%d)", start.Bits(), end.Bits()))
+		case end.Addr().Less(start.Addr()):
+			errs = append(errs, errors.New("end_address comes before start_address"))
+		}
+	}
+	return wrap("IP range", r.StartAddress+"-"+r.EndAddress, errs)
+}
+
+// validateServices checks the services of a device or VM.
+func validateServices(services []ServiceConfig) []error {
+	var errs []error
+	seen := map[string]bool{}
+	for i, s := range services {
+		where := fmt.Sprintf("service %d", i+1)
+		if s.Name != "" {
+			where = fmt.Sprintf("service %q", s.Name)
+		}
+		if s.Name == "" {
+			errs = append(errs, fmt.Errorf("%s: name is required", where))
+		} else if seen[s.Name] {
+			errs = append(errs, fmt.Errorf("%s: declared twice; a service is identified by its name on its object", where))
+		}
+		seen[s.Name] = true
+		if s.Protocol == "" {
+			errs = append(errs, fmt.Errorf("%s: protocol is required (one of %s)", where, strings.Join(ServiceProtocols, ", ")))
+		} else if err := validateChoice("protocol", s.Protocol, ServiceProtocols); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", where, err))
+		}
+		if len(s.Ports) == 0 {
+			errs = append(errs, fmt.Errorf("%s: ports is required", where))
+		}
+		for _, port := range s.Ports {
+			if port < 1 || port > 65535 {
+				errs = append(errs, fmt.Errorf("%s: port %d is outside 1 to 65535", where, port))
+			}
+		}
+	}
+	return errs
 }
 
 // Validate checks an address that sits on no interface.
@@ -358,6 +458,7 @@ func (d *DeviceConfig) Validate() error {
 		}
 	}
 
+	errs = append(errs, validateServices(d.Services)...)
 	return wrap("device", d.Name, errs)
 }
 
@@ -468,6 +569,7 @@ func (v *VMConfig) Validate() error {
 		}
 	}
 
+	errs = append(errs, validateServices(v.Services)...)
 	return wrap("virtual machine", v.Name, errs)
 }
 
@@ -568,6 +670,16 @@ func KindOf(v Validator) string {
 		return "prefix"
 	case *IPAddress:
 		return "IP address"
+	case *RIR:
+		return "RIR"
+	case *Aggregate:
+		return "aggregate"
+	case *ASN:
+		return "ASN"
+	case *RouteTarget:
+		return "route target"
+	case *IPRange:
+		return "IP range"
 	case *ModuleType:
 		return "module type"
 	case *DeviceType:

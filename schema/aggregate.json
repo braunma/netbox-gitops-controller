@@ -1,0 +1,135 @@
+{
+  "$id": "https://github.com/braunma/netbox-gitops-controller/schema/aggregate.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "A list of aggregates.",
+      "items": {
+        "$ref": "#/definitions/Aggregate"
+      },
+      "type": "array"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Grouped form: shared fields under defaults, the objects under items (or devices).",
+      "properties": {
+        "defaults": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/AggregateDefaults"
+            }
+          ],
+          "description": "Fields merged into every entry below. Entry values win; tags are combined."
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/definitions/AggregateEntry"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/definitions/AggregateEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    {
+      "$ref": "#/definitions/Aggregate"
+    }
+  ],
+  "definitions": {
+    "Aggregate": {
+      "additionalProperties": false,
+      "properties": {
+        "date_added": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the block was allocated from.",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "prefix",
+        "rir"
+      ],
+      "type": "object"
+    },
+    "AggregateDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "date_added": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the block was allocated from.",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "AggregateEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "date_added": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "prefix": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the block was allocated from.",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "netbox-gitops: a file under definitions/aggregates. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
+  "title": "aggregate file"
+}

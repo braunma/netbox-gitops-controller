@@ -57,10 +57,15 @@ func (e *exporter) exportDefinitions() {
 	e.exportTenancy()
 	e.exportSites()
 	e.exportRacks()
+	e.exportRIRs()
+	e.exportRouteTargets()
 	e.exportVRFs()
 	e.exportVLANGroups()
 	e.exportVLANs()
+	e.exportAggregates()
 	e.exportPrefixes()
+	e.exportASNs()
+	e.exportIPRanges()
 	e.exportIPAddresses()
 	e.exportModuleTypes()
 	e.exportDeviceTypes()
@@ -286,6 +291,8 @@ func (e *exporter) exportVRFs() {
 			Name: name, RD: str(o, "rd"), Description: str(o, "description"),
 			EnforceUnique: boolean(o, "enforce_unique"),
 			Tenant:        nestedStr(o, "tenant", "slug"), Tags: e.tags(o),
+			ImportTargets: vrfTargets(o, "import_targets"),
+			ExportTargets: vrfTargets(o, "export_targets"),
 		})
 	}
 	sortBy(out, func(v *models.VRF) string { return v.Name })

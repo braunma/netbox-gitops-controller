@@ -49,12 +49,13 @@ Effort: M each, L for the cabling question.
 
 ## Extended IPAM coverage
 
-VRFs, VLAN groups, VLANs, prefixes and addresses on no interface (VIPs,
-gateways, reservations) are managed; interfaces carry any number of addresses
-(`ips:`, dual stack), and every address takes an IP `role`.
+RIRs, aggregates, ASNs, route targets, VRFs, VLAN groups, VLANs, prefixes,
+IP ranges, addresses on interfaces (`ip`, `ips`) and on none, and services are
+managed.
 
-**Wanted:** aggregates, RIRs, IP ranges, route targets, ASNs and services —
-each is a straightforward "ensure" loop. Effort: S–M.
+**Wanted:** IPAM roles (`ipam/roles`), which prefixes and IP ranges reference
+but this repository cannot yet declare, ASN ranges, and FHRP groups. Effort: S
+each.
 
 ## Release and packaging
 

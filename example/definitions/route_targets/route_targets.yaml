@@ -1,0 +1,5 @@
+# yaml-language-server: $schema=../../../schema/route-target.json
+# Named by their value. VRFs list them under import_targets and export_targets.
+
+- name: "65000:100"
+  description: "Production"

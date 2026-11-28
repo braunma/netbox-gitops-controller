@@ -213,6 +213,21 @@ func (v *validator) collectValueChecks() []valueCheck {
 	for _, a := range v.ds.IPAddresses {
 		v.addIPChecks(add, a.AsIPConfig(), "IP address "+a.Address)
 	}
+	for _, r := range v.ds.IPRanges {
+		add("ipam", "ip-ranges", "status", r.Status, "IP range "+r.StartAddress+"-"+r.EndAddress)
+	}
+	for _, d := range v.ds.Devices {
+		for _, s := range d.Services {
+			add("ipam", "services", "protocol", s.Protocol, "device "+d.Name+" service "+s.Name)
+			add("ipam", "services", "name", s.Name, "device "+d.Name+" service "+s.Name)
+		}
+	}
+	for _, vm := range v.ds.VMs {
+		for _, s := range vm.Services {
+			add("ipam", "services", "protocol", s.Protocol, "virtual machine "+vm.Name+" service "+s.Name)
+			add("ipam", "services", "name", s.Name, "virtual machine "+vm.Name+" service "+s.Name)
+		}
+	}
 
 	for _, device := range v.ds.Devices {
 		ref := "device " + device.Name
@@ -405,6 +420,31 @@ func (v *validator) collectReferences() map[string]reference {
 		need("tenant", a.Tenant, "tenancy", "tenants", "slug")
 		need("VRF", a.VRF, "ipam", "vrfs", "name")
 	}
+	for _, a := range v.ds.Aggregates {
+		need("RIR", a.RIR, "ipam", "rirs", "slug")
+		need("tenant", a.Tenant, "tenancy", "tenants", "slug")
+	}
+	for _, a := range v.ds.ASNs {
+		need("RIR", a.RIR, "ipam", "rirs", "slug")
+		need("tenant", a.Tenant, "tenancy", "tenants", "slug")
+		for _, site := range a.Sites {
+			need("site", site, "dcim", "sites", "slug")
+		}
+	}
+	for _, rt := range v.ds.RouteTargets {
+		need("tenant", rt.Tenant, "tenancy", "tenants", "slug")
+	}
+	for _, vrf := range v.ds.VRFs {
+		for _, name := range append(append([]string(nil), vrf.ImportTargets...), vrf.ExportTargets...) {
+			need("route target", name, "ipam", "route-targets", "name")
+		}
+	}
+	for _, r := range v.ds.IPRanges {
+		need("VRF", r.VRF, "ipam", "vrfs", "name")
+		need("tenant", r.Tenant, "tenancy", "tenants", "slug")
+		// An IPAM role is never declared here; it must exist in NetBox.
+		need("IPAM role", r.Role, "ipam", "roles", "slug")
+	}
 	for _, cluster := range v.ds.Clusters {
 		need("tenant", cluster.Tenant, "tenancy", "tenants", "slug")
 	}
@@ -418,6 +458,13 @@ func (v *validator) declaredIdentifiers() map[string]map[string]bool {
 	declared := map[string]map[string]bool{
 		"site": {}, "device role": {}, "device type": {}, "rack": {},
 		"device": {}, "VRF": {}, "cluster": {}, "platform": {}, "tenant": {},
+		"RIR": {}, "route target": {},
+	}
+	for _, r := range v.ds.RIRs {
+		declared["RIR"][r.Slug] = true
+	}
+	for _, rt := range v.ds.RouteTargets {
+		declared["route target"][rt.Name] = true
 	}
 	for _, s := range v.ds.Sites {
 		declared["site"][s.Slug] = true

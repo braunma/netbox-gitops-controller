@@ -174,6 +174,12 @@ func (d *deriver) addresses() {
 		d.addressVRFs("IP address "+a.Address, []*models.IPConfig{ip})
 		a.VRF = ip.VRF
 	}
+	// An IP range lies inside one prefix; its start address says which.
+	for _, r := range d.ds.IPRanges {
+		ip := &models.IPConfig{Address: r.StartAddress, VRF: r.VRF}
+		d.addressVRFs("IP range "+r.StartAddress+"-"+r.EndAddress, []*models.IPConfig{ip})
+		r.VRF = ip.VRF
+	}
 }
 
 // addressVRFs fills the VRF of each address that declares none from the

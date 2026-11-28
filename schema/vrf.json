@@ -50,6 +50,20 @@
         "enforce_unique": {
           "type": "boolean"
         },
+        "export_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF exports, by value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "import_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF imports, by value, e.g. \"65000:100\".",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -83,6 +97,20 @@
         "enforce_unique": {
           "type": "boolean"
         },
+        "export_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF exports, by value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "import_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF imports, by value, e.g. \"65000:100\".",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "name": {
           "type": "string"
         },
@@ -112,6 +140,20 @@
         },
         "enforce_unique": {
           "type": "boolean"
+        },
+        "export_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF exports, by value.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "import_targets": {
+          "description": "Route targets (definitions/route_targets) this VRF imports, by value, e.g. \"65000:100\".",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "name": {
           "type": "string"

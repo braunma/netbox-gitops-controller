@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../../schema/aggregate.json
+# The blocks the prefixes are carved from. NetBox allows no aggregate inside
+# another; the lint reports it as aggregate-overlap.
+
+- prefix: "10.0.0.0/8"
+  rir: "rfc1918"
+  date_added: "2024-01-15"
+  description: "Data center address space"

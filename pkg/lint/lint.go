@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -126,6 +127,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkModules()
 	c.checkRackPositions()
 	c.checkIPAddresses()
+	c.checkIPAM()
 	c.checkCables()
 	c.checkVMs()
 	c.checkTenants()
@@ -274,6 +276,21 @@ func (c *checker) locate() {
 	}
 	for _, a := range c.ds.IPAddresses {
 		labels["IP address "+a.Address] = a
+	}
+	for _, r := range c.ds.RIRs {
+		labels["RIR "+r.Slug] = r
+	}
+	for _, a := range c.ds.Aggregates {
+		labels["aggregate "+a.Prefix] = a
+	}
+	for _, a := range c.ds.ASNs {
+		labels["ASN "+strconv.FormatInt(a.ASN, 10)] = a
+	}
+	for _, rt := range c.ds.RouteTargets {
+		labels["route target "+rt.Name] = rt
+	}
+	for _, r := range c.ds.IPRanges {
+		labels["IP range "+r.StartAddress+"-"+r.EndAddress] = r
 	}
 	for _, dt := range c.ds.DeviceTypes {
 		labels["device type "+dt.Slug] = dt
@@ -1284,6 +1301,18 @@ func (c *checker) checkTenants() {
 	for _, a := range c.ds.IPAddresses {
 		check("IP address "+a.Address, a.Tenant)
 	}
+	for _, a := range c.ds.Aggregates {
+		check("aggregate "+a.Prefix, a.Tenant)
+	}
+	for _, a := range c.ds.ASNs {
+		check("ASN "+strconv.FormatInt(a.ASN, 10), a.Tenant)
+	}
+	for _, rt := range c.ds.RouteTargets {
+		check("route target "+rt.Name, rt.Tenant)
+	}
+	for _, r := range c.ds.IPRanges {
+		check("IP range "+r.StartAddress+"-"+r.EndAddress, r.Tenant)
+	}
 	for _, d := range c.ds.Devices {
 		check(deviceRef(d.Name), d.Tenant)
 	}
@@ -1326,6 +1355,31 @@ func (c *checker) checkTags() {
 	}
 	for _, a := range c.ds.IPAddresses {
 		check("IP address "+a.Address, a.Tags)
+	}
+	for _, r := range c.ds.RIRs {
+		check("RIR "+r.Slug, r.Tags)
+	}
+	for _, a := range c.ds.Aggregates {
+		check("aggregate "+a.Prefix, a.Tags)
+	}
+	for _, a := range c.ds.ASNs {
+		check("ASN "+strconv.FormatInt(a.ASN, 10), a.Tags)
+	}
+	for _, rt := range c.ds.RouteTargets {
+		check("route target "+rt.Name, rt.Tags)
+	}
+	for _, r := range c.ds.IPRanges {
+		check("IP range "+r.StartAddress+"-"+r.EndAddress, r.Tags)
+	}
+	for _, d := range c.ds.Devices {
+		for _, s := range d.Services {
+			check(fmt.Sprintf("%s service %s", deviceRef(d.Name), s.Name), s.Tags)
+		}
+	}
+	for _, vm := range c.ds.VMs {
+		for _, s := range vm.Services {
+			check(fmt.Sprintf("virtual machine %s service %s", vm.Name, s.Name), s.Tags)
+		}
 	}
 	for _, dt := range c.ds.DeviceTypes {
 		check("device type "+dt.Slug, dt.Tags)

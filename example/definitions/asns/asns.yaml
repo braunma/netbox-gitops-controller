@@ -1,0 +1,6 @@
+# yaml-language-server: $schema=../../../schema/asn.json
+
+- asn: 4200000001
+  rir: "rfc6996"
+  sites: ["berlin-dc"]
+  description: "Berlin DC fabric"

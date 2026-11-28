@@ -147,6 +147,8 @@ type VMConfig struct {
 	Disk       int                 `yaml:"disk,omitempty" json:"disk,omitempty"`
 	Tags       []string            `yaml:"tags,omitempty" json:"tags,omitempty"`
 	Interfaces []VMInterfaceConfig `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
+	// Services are the network services the VM offers.
+	Services []ServiceConfig `yaml:"services,omitempty" json:"services,omitempty"`
 }
 
 // Slug generates a slug from the virtual machine name.

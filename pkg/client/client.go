@@ -615,6 +615,11 @@ var referenceFieldEndpoints = map[string]string{
 	"virtual_machine": "virtualization/virtual-machines",
 	"lag":             "dcim/interfaces",
 	"rear_port":       "dcim/rear-ports",
+	"rir":             "ipam/rirs",
+	"import_targets":  "ipam/route-targets",
+	"export_targets":  "ipam/route-targets",
+	"sites":           "dcim/sites",
+	"ipaddresses":     "ipam/ip-addresses",
 }
 
 // markReferenced records every object reference carried by an outgoing

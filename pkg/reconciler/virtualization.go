@@ -273,6 +273,9 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		if err := vr.reconcileVMInterfaces(vmID, effectiveSiteID, vm); err != nil {
 			return fmt.Errorf("failed to reconcile interfaces for VM %s: %w", vm.Name, err)
 		}
+		if err := reconcileServices(vr.client, vmServiceParent(vmID, vm), vm.Services); err != nil {
+			return fmt.Errorf("failed to reconcile services for VM %s: %w", vm.Name, err)
+		}
 	}
 
 	return nil

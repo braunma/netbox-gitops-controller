@@ -164,6 +164,7 @@ func (e *exporter) exportDevices() map[int]*exportedDev {
 			rearNm: map[int]string{},
 		}
 		x.file = path.Join("inventory/hardware", folderFor(role), FileStem+"-"+fileName(site)+".yaml")
+		cfg.Services = e.servicesOf("dcim.device", "device", id)
 
 		// Interfaces, in a stable order.
 		ifaces := ifacesBy[id]

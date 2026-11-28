@@ -301,6 +301,12 @@
         "serial": {
           "type": "string"
         },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfig"
+          },
+          "type": "array"
+        },
         "site": {
           "description": "Short for site_slug.",
           "type": "string"
@@ -455,6 +461,12 @@
         },
         "serial": {
           "type": "string"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfigEntry"
+          },
+          "type": "array"
         },
         "site": {
           "description": "Short for site_slug.",
@@ -628,6 +640,12 @@
         },
         "serial": {
           "type": "string"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfigEntry"
+          },
+          "type": "array"
         },
         "site": {
           "description": "Short for site_slug.",
@@ -1391,6 +1409,91 @@
         },
         "type": {
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ServiceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ip_addresses": {
+          "description": "Addresses this object declares on its interfaces that the service listens on; omit for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "description": "Port numbers, e.g. [80, 443].",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "tcp",
+            "udp",
+            "sctp"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "ports",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "ServiceConfigEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ip_addresses": {
+          "description": "Addresses this object declares on its interfaces that the service listens on; omit for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "description": "Port numbers, e.g. [80, 443].",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "tcp",
+            "udp",
+            "sctp"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"

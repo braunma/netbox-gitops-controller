@@ -207,7 +207,13 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 		}
 
 		if val, ok := obj[k]; ok {
-			if fmt.Sprintf("%v", val) != want {
+			got := fmt.Sprintf("%v", val)
+			// Numbers come back from JSON as float64; a large one would
+			// otherwise print as 4.2e+09 and never match its filter.
+			if f, isFloat := val.(float64); isFloat {
+				got = strconv.FormatFloat(f, 'f', -1, 64)
+			}
+			if got != want {
 				return false
 			}
 			continue

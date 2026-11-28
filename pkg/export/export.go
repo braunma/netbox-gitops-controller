@@ -94,6 +94,7 @@ var endpoints = []string{
 	"virtualization/cluster-types", "virtualization/cluster-groups", "virtualization/clusters",
 	"dcim/devices", "dcim/interfaces", "dcim/front-ports", "dcim/rear-ports", "dcim/modules",
 	"dcim/cables", "ipam/ip-addresses",
+	"ipam/rirs", "ipam/route-targets", "ipam/aggregates", "ipam/asns", "ipam/ip-ranges", "ipam/services",
 	"virtualization/virtual-machines", "virtualization/interfaces",
 }
 

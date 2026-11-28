@@ -28,3 +28,6 @@
         dns_name: "web-01.berlin.example.com"
         vrf: "Management"            # the VRF of its prefix 10.0.100.0/24
       address_role: "primary"      # promotes this IP to the VM's primary_ip4
+  services:                        # what the VM offers; ip_addresses narrows it to some of its own
+    - { name: "ssh", protocol: "tcp", ports: [22], ip_addresses: ["10.0.100.21/24"] }
+    - { name: "https", protocol: "tcp", ports: [443] }

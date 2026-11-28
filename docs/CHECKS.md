@@ -66,6 +66,12 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 | `unknown-tag` | a `tags:` entry that names no tag in `definitions/extras` (the managed `gitops` tag is always accepted; silent when the repository defines no tags at all) |
 | `unknown-custom-field`, `custom-field-wrong-type` | a device setting a custom field this repository does not declare, or declares for another content type — the mistake a repository makes when it ingests `hw_*` facts without copying the definitions in |
 | `invalid-ip`, `network-address`, `broadcast-address` | an address that is not a host address (a /31 point-to-point link is not flagged) |
+| `duplicate-rir`, `duplicate-route-target`, `duplicate-asn` | the same RIR slug, route target or ASN declared twice |
+| `aggregate-overlap` | two aggregates where one contains the other, which NetBox refuses |
+| `unknown-rir`, `unknown-route-target` | an aggregate or ASN naming an RIR, or a VRF a route target, that is not declared (silent when the repository declares none of that kind); an ASN's `sites` are checked as `unknown-site` |
+| `ip-range-overlap` | two IP ranges in one VRF that share an address, which NetBox refuses |
+| `ip-range-outside-prefix` (warning) | an IP range that lies in no single declared prefix |
+| `unknown-service-ip` | a service whose `ip_addresses` names an address its device or VM does not declare on an interface |
 | `ip-vrf-mismatch` | an address whose VRF differs from the VRF of the most specific declared prefix it falls into (an address with no VRF gets its prefix's VRF, see [What the controller fills in](WRITING_YAML.md#what-the-controller-fills-in)) |
 
 **Warnings** — legitimate in some repositories, so they only fail under

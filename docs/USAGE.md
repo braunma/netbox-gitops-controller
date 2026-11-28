@@ -86,7 +86,9 @@ How the selection is made:
     reformatted picks nothing.
   * **Definitions run by group.** A changed tag, role, custom field, platform,
     tenant group, tenant, site or rack runs the whole foundation phase; a
-    changed VRF, VLAN group, VLAN or prefix the whole network phase. Of device
+    changed object of IPAM (RIR, route target, VRF, VLAN group, VLAN,
+    aggregate, prefix, ASN, IP range, address on no interface) the whole
+    network phase. Of device
     and module types only the changed ones are reconciled. The cluster
     definitions (cluster types, groups, clusters) run when one of them changed
     or a VM was picked. A group with no change is skipped, as with `--only`.
@@ -200,7 +202,7 @@ targeted hotfixes:
 # tenants, sites, racks)
 ./netbox-gitops --only foundation
 
-# Only network (VRFs, VLAN groups, VLANs, prefixes) and device types
+# Only network (all of IPAM but interface addresses and services) and device types
 ./netbox-gitops --only network,device-types
 
 # Only devices of one site
@@ -245,7 +247,8 @@ whether or not it carries the tag.
 # Apply, deleting orphaned managed objects
 ./netbox-gitops --full --prune
 
-# Prune only the network phase's orphans (VRFs, VLAN groups, VLANs, prefixes)
+# Prune only the network phase's orphans (RIRs, route targets, VRFs, VLAN
+# groups, VLANs, aggregates, prefixes, ASNs, IP ranges)
 ./netbox-gitops --only network --prune
 ```
 
@@ -254,7 +257,8 @@ interfaces and, for addresses on no interface, in the network phase — so they
 are pruned only when all three of `devices`, `virtualization` and `network`
 run. `--only devices --prune` prunes devices, interfaces and cables but no IP
 address, because a run that did not reconcile the VMs cannot tell their
-addresses from orphans.
+addresses from orphans. Services, which devices and VMs both declare, are
+pruned only when `devices` and `virtualization` both run.
 
 Only a full sync prunes. A [change-based sync](#what-a-sync-looks-at) given
 `--prune` lists what is no longer declared and leaves it in NetBox: it has

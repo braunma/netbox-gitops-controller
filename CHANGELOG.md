@@ -14,6 +14,22 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **The rest of IPAM.** RIRs (`definitions/rirs`), aggregates
+  (`definitions/aggregates`), ASNs (`definitions/asns`), route targets
+  (`definitions/route_targets`, with `import_targets`/`export_targets` on
+  VRFs) and IP ranges (`definitions/ip_ranges`) are declared, reconciled in
+  the network phase in dependency order, pruned, exported, and checked:
+  `aggregate-overlap`, `ip-range-overlap`, `ip-range-outside-prefix`,
+  `unknown-rir`, `unknown-route-target`, and duplicate RIRs, route targets and
+  ASNs. An IP range's VRF is derived from its prefix.
+- **Services on devices and VMs** (`services:` with `name`, `protocol`,
+  `ports`, `ip_addresses`, `description`, `tags`). They are written with the
+  parent fields the connected NetBox expects (`parent_object_*` from 4.3,
+  `device`/`virtual_machine` before), exported in both shapes, pruned when the
+  devices and virtualization phases both ran, and an address a service names
+  must be the object's own (`unknown-service-ip`). See
+  docs/WRITING_YAML.md#services.
+
 - **Addresses on no interface: `definitions/ip_addresses/`.** VIPs, gateways
   and reservations are declared with `address`, `vrf`, `status`, `role`,
   `dns_name`, `description`, `tenant` and `tags`, reconciled in the network

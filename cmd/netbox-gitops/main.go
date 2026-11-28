@@ -411,6 +411,17 @@ func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logg
 func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
 	networkReconciler := reconciler.NewNetworkReconciler(c)
 
+	// Registries and route targets first: aggregates and ASNs are allocated
+	// from an RIR, and VRFs import and export route targets.
+	if err := networkReconciler.ReconcileRIRs(ds.RIRs); err != nil {
+		logger.Error("Failed to reconcile RIRs", err)
+		return err
+	}
+	if err := networkReconciler.ReconcileRouteTargets(ds.RouteTargets); err != nil {
+		logger.Error("Failed to reconcile route targets", err)
+		return err
+	}
+
 	if err := networkReconciler.ReconcileVRFs(ds.VRFs); err != nil {
 		logger.Error("Failed to reconcile VRFs", err)
 		return err
@@ -426,8 +437,23 @@ func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 		return err
 	}
 
+	if err := networkReconciler.ReconcileAggregates(ds.Aggregates); err != nil {
+		logger.Error("Failed to reconcile aggregates", err)
+		return err
+	}
+
 	if err := networkReconciler.ReconcilePrefixes(ds.Prefixes); err != nil {
 		logger.Error("Failed to reconcile prefixes", err)
+		return err
+	}
+
+	if err := networkReconciler.ReconcileASNs(ds.ASNs); err != nil {
+		logger.Error("Failed to reconcile ASNs", err)
+		return err
+	}
+
+	if err := networkReconciler.ReconcileIPRanges(ds.IPRanges); err != nil {
+		logger.Error("Failed to reconcile IP ranges", err)
 		return err
 	}
 
@@ -776,6 +802,12 @@ func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	if phases["devices"] && phases["virtualization"] && phases["network"] {
 		targets = append(targets, client.PruneTarget{App: "ipam", Endpoint: "ip-addresses"})
 	}
+	// Services belong to devices and to VMs; like addresses, they are only
+	// known to be undeclared when both phases ran. Before the objects they
+	// hang off.
+	if phases["devices"] && phases["virtualization"] {
+		targets = append(targets, client.PruneTarget{App: "ipam", Endpoint: "services"})
+	}
 
 	if phases["devices"] {
 		// Cables before the ports they join; then device children (reverse
@@ -815,10 +847,17 @@ func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	}
 	if phases["network"] {
 		targets = append(targets,
+			client.PruneTarget{App: "ipam", Endpoint: "ip-ranges"},
 			client.PruneTarget{App: "ipam", Endpoint: "prefixes"},
+			client.PruneTarget{App: "ipam", Endpoint: "aggregates"},
+			client.PruneTarget{App: "ipam", Endpoint: "asns"},
 			client.PruneTarget{App: "ipam", Endpoint: "vlans"},
 			client.PruneTarget{App: "ipam", Endpoint: "vlan-groups"},
 			client.PruneTarget{App: "ipam", Endpoint: "vrfs"},
+			// VRFs reference route targets, aggregates and ASNs reference
+			// RIRs: each after what points at it.
+			client.PruneTarget{App: "ipam", Endpoint: "route-targets"},
+			client.PruneTarget{App: "ipam", Endpoint: "rirs"},
 		)
 	}
 	if phases["foundation"] {

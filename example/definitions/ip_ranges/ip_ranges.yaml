@@ -1,0 +1,8 @@
+# yaml-language-server: $schema=../../../schema/ip-range.json
+# Runs of addresses handed out by something else. Both ends carry the prefix
+# length; the VRF comes from the prefix the range starts in.
+
+- start_address: "10.0.200.100/24"
+  end_address: "10.0.200.199/24"
+  description: "DHCP pool for the production network"
+  mark_utilized: true

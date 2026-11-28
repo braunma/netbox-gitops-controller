@@ -345,6 +345,9 @@ type DeviceConfig struct {
 	Interfaces    []InterfaceConfig `yaml:"interfaces,omitempty" json:"interfaces,omitempty"`
 	FrontPorts    []FrontPortConfig `yaml:"front_ports,omitempty" json:"front_ports,omitempty"`
 	RearPorts     []RearPortConfig  `yaml:"rear_ports,omitempty" json:"rear_ports,omitempty"`
+	// Services are the network services the device offers (ssh, https, a
+	// database port).
+	Services []ServiceConfig `yaml:"services,omitempty" json:"services,omitempty"`
 }
 
 // EffectiveFace is the rack face sent to NetBox: the declared one, or "front"

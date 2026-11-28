@@ -76,6 +76,7 @@ func (e *exporter) exportVMs() []exportedVM {
 		for _, i := range ifaces {
 			cfg.Interfaces = append(cfg.Interfaces, e.vmInterfaceConfig(v, i, effSite))
 		}
+		cfg.Services = e.servicesOf("virtualization.virtualmachine", "virtual_machine", idOf(v))
 
 		group := cluster
 		if group == "" {

@@ -25,7 +25,14 @@ type Dataset struct {
 	Prefixes   []*models.Prefix
 	// IPAddresses are the addresses that sit on no interface (VIPs,
 	// gateways, reservations), from definitions/ip_addresses.
-	IPAddresses   []*models.IPAddress
+	IPAddresses []*models.IPAddress
+	// RIRs, Aggregates, ASNs, RouteTargets and IPRanges are the rest of
+	// IPAM, each from its own folder under definitions/.
+	RIRs          []*models.RIR
+	Aggregates    []*models.Aggregate
+	ASNs          []*models.ASN
+	RouteTargets  []*models.RouteTarget
+	IPRanges      []*models.IPRange
 	DeviceTypes   []*models.DeviceType
 	ModuleTypes   []*models.ModuleType
 	Platforms     []*models.Platform
@@ -128,6 +135,20 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 	load(PhaseNetwork, func() (e error) { ds.VLANs, e = dl.LoadVLANs("definitions/vlans"); return })
 	load(PhaseNetwork, func() (e error) { ds.Prefixes, e = dl.LoadPrefixes("definitions/prefixes"); return })
 	load(PhaseNetwork, func() (e error) { ds.IPAddresses, e = dl.LoadIPAddresses(IPAddressFolder); return })
+	load(PhaseNetwork, func() (e error) { ds.RIRs, e = loadDefinitions[*models.RIR](dl, "definitions/rirs"); return })
+	load(PhaseNetwork, func() (e error) {
+		ds.Aggregates, e = loadDefinitions[*models.Aggregate](dl, "definitions/aggregates")
+		return
+	})
+	load(PhaseNetwork, func() (e error) { ds.ASNs, e = loadDefinitions[*models.ASN](dl, "definitions/asns"); return })
+	load(PhaseNetwork, func() (e error) {
+		ds.RouteTargets, e = loadDefinitions[*models.RouteTarget](dl, "definitions/route_targets")
+		return
+	})
+	load(PhaseNetwork, func() (e error) {
+		ds.IPRanges, e = loadDefinitions[*models.IPRange](dl, "definitions/ip_ranges")
+		return
+	})
 
 	var nativeModuleTypes, libraryModuleTypes []*models.ModuleType
 	load(PhaseDeviceTypes, func() (e error) { nativeModuleTypes, e = dl.LoadModuleTypes("definitions/module_types"); return })

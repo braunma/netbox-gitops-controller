@@ -130,9 +130,13 @@ func TestPruneTargetsIPAddressesNeedEveryOwningPhase(t *testing.T) {
 // very end for the shells the run's own deletions leave behind.
 func TestPruneTargetsCablesFirstAndSweptLast(t *testing.T) {
 	targets := pruneTargets(allPhases())
+	// IP addresses and services come before the device phase's own targets.
 	first := targets[0]
-	if first.Endpoint == "ip-addresses" {
-		first = targets[1]
+	for _, t := range targets {
+		if t.Endpoint != "ip-addresses" && t.Endpoint != "services" {
+			first = t
+			break
+		}
 	}
 	if first.Endpoint != "cables" || first.OnlyAlso || first.Also["unterminated"] != "true" {
 		t.Errorf("first device-phase target = %+v, want the managed-cable pass with the unterminated filter", first)
