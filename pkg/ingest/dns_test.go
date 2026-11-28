@@ -234,7 +234,7 @@ func TestDNSNameCrossSourceConflict(t *testing.T) {
 	}
 	planWith("dns-a", "web-01.example.com")
 	second := planWith("dns-b", "web-01.other.example.com")
-	if len(second.Conflicts) != 1 || second.Conflicts[0].Key != "interfaces[eth0].ip.dns_name" {
+	if len(second.Conflicts) != 1 || second.Conflicts[0].Key != "interfaces[eth0].ip[10.0.100.21/24].dns_name" {
 		t.Errorf("conflicts = %+v, want one on eth0's dns_name", second.Conflicts)
 	}
 }
@@ -246,4 +246,93 @@ func loadInventory(t *testing.T, root string) loader.Inventory {
 		t.Fatalf("load: %v", err)
 	}
 	return inv
+}
+
+// A dual-stack interface written with ips gets each name on its own entry,
+// the short form of an entry expanded where a name is added.
+func TestDNSNamesOnIPsEntries(t *testing.T) {
+	const content = `- name: "web-01"
+  cluster: "berlin-prod-cluster"
+  interfaces:
+    - name: "eth0"
+      ips:
+        - "10.0.100.21/24" # v4
+        - address: "2001:db8::21/64"
+          vrf: "Prod"
+        - "10.0.100.99/24"
+`
+	root := repo(t, map[string]string{vmFile: content})
+	plan := run(t, root, dnsSnapshot(
+		a("web-01.example.com", "10.0.100.21"),
+		discovery.DNSRecord{Name: "web-01.example.com", Type: discovery.DNSTypeAAAA, Address: "2001:db8::21"},
+	), true)
+
+	want := `- name: "web-01"
+  cluster: "berlin-prod-cluster"
+  interfaces:
+    - name: "eth0"
+      ips:
+        - address: "10.0.100.21/24" # v4
+          dns_name: "web-01.example.com"
+        - address: "2001:db8::21/64"
+          vrf: "Prod"
+          dns_name: "web-01.example.com"
+        - "10.0.100.99/24"
+`
+	if got := read(t, root, vmFile); got != want {
+		t.Errorf("file after ingest:\n%s\nwant:\n%s", got, want)
+	}
+	if plan.Summary.FactsUpdated != 1 {
+		t.Errorf("FactsUpdated = %d, want 1", plan.Summary.FactsUpdated)
+	}
+	if again := run(t, root, dnsSnapshot(a("web-01.example.com", "10.0.100.21")), false); again.Summary.HasChanges() {
+		t.Errorf("re-run summary = %+v, want no changes", again.Summary)
+	}
+}
+
+func TestDNSNameSkipsFlowStyleIPs(t *testing.T) {
+	const content = `- name: "web-01"
+  cluster: "berlin-prod-cluster"
+  interfaces:
+    - name: "eth0"
+      ips: ["10.0.100.21/24", "2001:db8::21/64"]
+`
+	root := repo(t, map[string]string{vmFile: content})
+	plan := run(t, root, dnsSnapshot(a("web-01.example.com", "10.0.100.21")), true)
+	if got := read(t, root, vmFile); got != content {
+		t.Errorf("file was rewritten:\n%s", got)
+	}
+	if plan.Summary.DNSNamesSkipped != 1 || !strings.Contains(plan.DNSSkipped[0], "not a plain block list") {
+		t.Errorf("skipped = %v, want the flow list named", plan.DNSSkipped)
+	}
+}
+
+// A guest Proxmox reports with several addresses on one NIC is generated with
+// all of them, as ips.
+func TestGeneratedVMWritesEveryAddress(t *testing.T) {
+	root := repo(t, map[string]string{vmFile: vms})
+	snap := &discovery.Snapshot{Source: "pve-prod", VMs: []discovery.VM{{
+		Name: "app-01", Cluster: "berlin-prod-cluster", VMID: 105,
+		Interfaces: []discovery.NIC{{Name: "eth0", Enabled: true, IPs: []string{"10.0.100.55/24", "2001:db8::55/64"}}},
+	}}}
+	plan := run(t, root, snap, true)
+	if plan.Summary.NewVMs != 1 {
+		t.Fatalf("summary = %+v, want one new VM", plan.Summary)
+	}
+	got := read(t, root, "inventory/discovered/virtual/pve-prod/berlin-prod-cluster.yaml")
+	if !strings.Contains(got, "      ips:\n        - address: \"10.0.100.55/24\"\n        - address: \"2001:db8::55/64\"\n") {
+		t.Errorf("want both addresses under ips, got:\n%s", got)
+	}
+
+	// The generated file loads, and a DNS source names both addresses in it.
+	named := run(t, root, dnsSnapshot(
+		a("app-01.example.com", "10.0.100.55"),
+		discovery.DNSRecord{Name: "app-01.example.com", Type: discovery.DNSTypeAAAA, Address: "2001:db8::55"},
+	), true)
+	if named.Summary.FactsUpdated != 1 {
+		t.Errorf("summary = %+v, want the generated VM named", named.Summary)
+	}
+	if got := read(t, root, "inventory/discovered/virtual/pve-prod/berlin-prod-cluster.yaml"); strings.Count(got, `dns_name: "app-01.example.com"`) != 2 {
+		t.Errorf("want both addresses named, got:\n%s", got)
+	}
 }

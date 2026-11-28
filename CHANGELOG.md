@@ -14,6 +14,22 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **An interface can carry several IP addresses.** `ips:` lists them, each
+  entry a string or a mapping like `ip:`, on device and VM interfaces alike;
+  an interface sets `ip` or `ips`, not both, and `ip:` keeps working
+  unchanged. Every address is synced, pruned, exported, validated and linted
+  (duplicates, VRFs, prefixes, tags). `address_role: primary` on a dual-stack
+  interface sets both `primary_ip4` and `primary_ip6`; `address_role: primary`
+  on one address picks it within its family. The new `ambiguous-primary-ip`
+  check reports a primary interface with two addresses of one family and
+  neither marked, and `duplicate-primary-ip` now also covers VMs.
+  `ip:` defaults under `defaults.interfaces` apply to every `ips` entry.
+  `export` writes an interface with several addresses in NetBox as `ips`
+  instead of declaring the primary one and warning about the rest; generated
+  Proxmox VMs list every address of a NIC instead of a comment; and the `dns`
+  source names each address of a dual-stack interface. See
+  docs/WRITING_YAML.md#several-addresses-on-one-interface.
+
 - **A `dns` source for `collect` writes `dns_name` onto declared IP
   addresses.** It reads a file of zone records (`format: records` for now; a
   parser for Ansible group_vars follows) and matches A, AAAA and PTR records to

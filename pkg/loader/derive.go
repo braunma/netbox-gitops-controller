@@ -160,39 +160,34 @@ func (d *deriver) prefixesAndVLANs() {
 // a wrong guess there changes what the switch side is told.
 func (d *deriver) addresses() {
 	for _, dev := range d.ds.Devices {
-		for i := range dev.Interfaces {
-			iface := &dev.Interfaces[i]
-			if iface.IP == nil || iface.IP.Address == "" {
-				continue
-			}
-			parsed, err := netip.ParsePrefix(iface.IP.Address)
-			if err != nil {
-				continue
-			}
-			p, ok := d.enclosing(parsed.Addr())
-			if !ok {
-				continue
-			}
-			ref := fmt.Sprintf("device %s interface %s", dev.Name, iface.Name)
-			if iface.IP.VRF == "" && p.vrf != "" {
-				iface.IP.VRF = p.vrf
-				d.note("Derived: %s: vrf %q (from prefix %s)", ref, p.vrf, p.net)
-			}
+		for _, iface := range dev.Interfaces {
+			d.addressVRFs(fmt.Sprintf("device %s interface %s", dev.Name, iface.Name), iface.Addresses())
 		}
 	}
 	for _, vm := range d.ds.VMs {
-		for i := range vm.Interfaces {
-			iface := &vm.Interfaces[i]
-			if iface.IP == nil || iface.IP.Address == "" || iface.IP.VRF != "" {
-				continue
-			}
-			parsed, err := netip.ParsePrefix(iface.IP.Address)
-			if err != nil {
-				continue
-			}
-			if p, ok := d.enclosing(parsed.Addr()); ok && p.vrf != "" {
-				iface.IP.VRF = p.vrf
-				d.note("Derived: virtual machine %s interface %s: vrf %q (from prefix %s)", vm.Name, iface.Name, p.vrf, p.net)
+		for _, iface := range vm.Interfaces {
+			d.addressVRFs(fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name), iface.Addresses())
+		}
+	}
+}
+
+// addressVRFs fills the VRF of each address that declares none from the
+// prefix it falls into.
+func (d *deriver) addressVRFs(ref string, addrs []*models.IPConfig) {
+	for _, ip := range addrs {
+		if ip.Address == "" || ip.VRF != "" {
+			continue
+		}
+		parsed, err := netip.ParsePrefix(ip.Address)
+		if err != nil {
+			continue
+		}
+		if p, ok := d.enclosing(parsed.Addr()); ok && p.vrf != "" {
+			ip.VRF = p.vrf
+			if len(addrs) > 1 {
+				d.note("Derived: %s address %s: vrf %q (from prefix %s)", ref, ip.Address, p.vrf, p.net)
+			} else {
+				d.note("Derived: %s: vrf %q (from prefix %s)", ref, p.vrf, p.net)
 			}
 		}
 	}

@@ -740,6 +740,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -774,6 +775,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -802,7 +804,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "description": {
@@ -822,6 +824,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfig"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"
@@ -877,7 +894,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "description": {
@@ -897,6 +914,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"
@@ -949,7 +981,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "always": {
@@ -973,6 +1005,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"

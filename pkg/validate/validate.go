@@ -231,7 +231,9 @@ func (v *validator) collectValueChecks() []valueCheck {
 			add("dcim", "interfaces", "mode", iface.Mode, iref)
 			add("dcim", "interfaces", "name", iface.Name, iref)
 			add("dcim", "interfaces", "label", iface.Label, iref)
-			v.addIPChecks(add, iface.IP, iref)
+			for _, ip := range iface.Addresses() {
+				v.addIPChecks(add, ip, iref)
+			}
 			v.addLinkChecks(add, iface.Link, iref)
 		}
 		for _, port := range device.FrontPorts {
@@ -258,7 +260,9 @@ func (v *validator) collectValueChecks() []valueCheck {
 			iref := fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name)
 			add("virtualization", "interfaces", "mode", iface.Mode, iref)
 			add("virtualization", "interfaces", "name", iface.Name, iref)
-			v.addIPChecks(add, iface.IP, iref)
+			for _, ip := range iface.Addresses() {
+				v.addIPChecks(add, ip, iref)
+			}
 		}
 	}
 
@@ -347,8 +351,8 @@ func (v *validator) collectReferences() map[string]reference {
 		need("device", device.ParentDevice, "dcim", "devices", "name")
 		need("tenant", device.Tenant, "tenancy", "tenants", "slug")
 		for _, iface := range device.Interfaces {
-			if iface.IP != nil {
-				need("VRF", iface.IP.VRF, "ipam", "vrfs", "name")
+			for _, ip := range iface.Addresses() {
+				need("VRF", ip.VRF, "ipam", "vrfs", "name")
 			}
 			if iface.Link != nil {
 				need("device", iface.Link.PeerDevice, "dcim", "devices", "name")

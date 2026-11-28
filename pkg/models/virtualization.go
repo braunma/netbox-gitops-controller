@@ -72,8 +72,11 @@ type VMInterfaceConfig struct {
 	TaggedVLANs  []string  `yaml:"tagged_vlans,omitempty" json:"tagged_vlans,omitempty"`
 	Parent       string    `yaml:"parent,omitempty" json:"parent,omitempty"`
 	IP           *IPConfig `yaml:"ip,omitempty" json:"ip,omitempty"`
-	AddressRole  string    `yaml:"address_role,omitempty" json:"address_role,omitempty"`
-	Tags         []string  `yaml:"tags,omitempty" json:"tags,omitempty"`
+	// IPs lists the interface's addresses when it has more than one. An
+	// interface sets either ip or ips, not both.
+	IPs         []IPConfig `yaml:"ips,omitempty" json:"ips,omitempty"`
+	AddressRole string     `yaml:"address_role,omitempty" json:"address_role,omitempty"`
+	Tags        []string   `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
 // IsPrimaryIP reports whether the interface claims the VM's primary IP. As
@@ -83,7 +86,22 @@ func (i VMInterfaceConfig) IsPrimaryIP() bool {
 	if strings.EqualFold(i.AddressRole, "primary") {
 		return true
 	}
-	return i.IP != nil && strings.EqualFold(i.IP.AddressRole, "primary")
+	for _, ip := range i.Addresses() {
+		if strings.EqualFold(ip.AddressRole, "primary") {
+			return true
+		}
+	}
+	return false
+}
+
+// Addresses returns every address the interface declares: ip, or the
+// entries of ips in order. See InterfaceConfig.Addresses.
+func (i VMInterfaceConfig) Addresses() []*IPConfig { return interfaceAddresses(i.IP, i.IPs) }
+
+// PrimaryAddresses returns the addresses that become the VM's primary IPs, at
+// most one per address family. See InterfaceConfig.PrimaryAddresses.
+func (i VMInterfaceConfig) PrimaryAddresses() []*IPConfig {
+	return primaryAddresses(i.AddressRole, i.Addresses())
 }
 
 // VMConfig represents a virtual machine. A VM must belong to exactly one of a

@@ -78,7 +78,7 @@ func (t *ConflictTracker) observeEdits(source string, editsByFile map[string][]o
 				}
 			}
 			for _, e := range edit.IPNames {
-				key := fmt.Sprintf("interfaces[%s].ip.%s", e.Interface, KeyIPDNSName)
+				key := fmt.Sprintf("interfaces[%s].ip[%s].%s", e.Interface, e.Address, KeyIPDNSName)
 				if c := t.observe(source, file, edit.Label, key, e.DNSName); c != nil {
 					conflicts = append(conflicts, *c)
 				}

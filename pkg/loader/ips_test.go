@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package loader
+
+import (
+	"strings"
+	"testing"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/models"
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
+)
+
+// `ips` takes the same two spellings as `ip` for each entry, and an `ip`
+// default of the file applies to every entry the way it applies to `ip`.
+func TestIPsListLoads(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "vms", "x.yaml", `
+defaults:
+  cluster: "c"
+  interfaces:
+    eth0: { ip: { vrf: "Prod", status: "active" } }
+devices:
+  - name: "vm-01"
+    interfaces:
+      - name: "eth0"
+        ips:
+          - "10.0.0.5/24"
+          - address: "2001:db8::5/64"
+            dns_name: "vm-01.example.com"
+            vrf: "Prod6"
+`)
+	vms, err := NewDataLoader(dir, utils.NewLogger(false)).LoadVMs("vms")
+	if err != nil {
+		t.Fatalf("LoadVMs() error = %v", err)
+	}
+	eth0 := vms[0].Interfaces[0]
+	if eth0.IP != nil {
+		t.Errorf("ip = %+v; a default with no address must not create one", eth0.IP)
+	}
+	if len(eth0.IPs) != 2 {
+		t.Fatalf("ips = %+v, want two entries", eth0.IPs)
+	}
+	if v4 := eth0.IPs[0]; v4.Address != "10.0.0.5/24" || v4.VRF != "Prod" || v4.Status != "active" {
+		t.Errorf("ips[0] = %+v, want the short form widened with the default's vrf and status", v4)
+	}
+	if v6 := eth0.IPs[1]; v6.DNSName != "vm-01.example.com" || v6.VRF != "Prod6" || v6.Status != "active" {
+		t.Errorf("ips[1] = %+v, want its own vrf to win and the default's status", v6)
+	}
+}
+
+func TestIPAndIPsTogetherIsAnError(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "vms", "x.yaml", `
+- name: "vm-01"
+  cluster: "c"
+  interfaces:
+    - name: "eth0"
+      ip: "10.0.0.5/24"
+      ips: ["10.0.0.6/24"]
+`)
+	_, err := NewDataLoader(dir, utils.NewLogger(false)).LoadVMs("vms")
+	if err == nil || !strings.Contains(err.Error(), "set ip or ips, not both") {
+		t.Errorf("want the both-set error, got %v", err)
+	}
+}
+
+func TestDeriveVRFForEachAddress(t *testing.T) {
+	ds := deriveDataset()
+	vm := &models.VMConfig{Name: "web-01", Cluster: "c", Interfaces: []models.VMInterfaceConfig{{
+		Name: "eth0",
+		IPs:  []models.IPConfig{{Address: "10.0.10.7/24"}, {Address: "10.9.9.9/24"}, {Address: "10.0.10.8/24", VRF: "Other"}},
+	}}}
+	ds.VMs = []*models.VMConfig{vm}
+	lines, err := DeriveDefaults(&ds)
+	if err != nil {
+		t.Fatalf("DeriveDefaults: %v", err)
+	}
+	got := vm.Interfaces[0].IPs
+	if got[0].VRF != "Management" || got[1].VRF != "" || got[2].VRF != "Other" {
+		t.Errorf("VRFs = %q, %q, %q; want Management from the prefix, none from the /8, and the written one kept",
+			got[0].VRF, got[1].VRF, got[2].VRF)
+	}
+	want := `Derived: virtual machine web-01 interface eth0 address 10.0.10.7/24: vrf "Management" (from prefix 10.0.10.0/24)`
+	if !strings.Contains(strings.Join(lines, "\n"), want) {
+		t.Errorf("missing %q in:\n%s", want, strings.Join(lines, "\n"))
+	}
+}

@@ -612,8 +612,10 @@ func deviceParts(d *models.DeviceConfig, earlier *renames, f forward) []part {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
 		parts = append(parts, p)
-		if i.IP != nil && i.IP.Address != "" {
-			parts = append(parts, ipPart(i.IP, f))
+		for _, ip := range i.Addresses() {
+			if ip.Address != "" {
+				parts = append(parts, ipPart(ip, f))
+			}
 		}
 		if i.Link != nil {
 			parts = append(parts, cablePart(i.Name, i.RenameFrom, i.Link, earlier))
@@ -642,8 +644,10 @@ func vmParts(vm *models.VMConfig, f forward) []part {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
 		parts = append(parts, p)
-		if i.IP != nil && i.IP.Address != "" {
-			parts = append(parts, ipPart(i.IP, f))
+		for _, ip := range i.Addresses() {
+			if ip.Address != "" {
+				parts = append(parts, ipPart(ip, f))
+			}
 		}
 		if i.MACAddress != "" {
 			// A MAC address is an object of its own in NetBox; one that is

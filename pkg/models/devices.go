@@ -4,6 +4,7 @@ package models
 
 import (
 	"fmt"
+	"net/netip"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -134,9 +135,96 @@ type InterfaceConfig struct {
 	UntaggedVLAN string      `yaml:"untagged_vlan,omitempty" json:"untagged_vlan,omitempty"`
 	TaggedVLANs  []string    `yaml:"tagged_vlans,omitempty" json:"tagged_vlans,omitempty"`
 	IP           *IPConfig   `yaml:"ip,omitempty" json:"ip,omitempty"`
-	AddressRole  string      `yaml:"address_role,omitempty" json:"address_role,omitempty"`
-	Members      []string    `yaml:"members,omitempty" json:"members,omitempty"`
-	Tags         []string    `yaml:"tags,omitempty" json:"tags,omitempty"`
+	// IPs lists the interface's addresses when it has more than one: an
+	// IPv4 and an IPv6 address, or secondary addresses. An interface sets
+	// either ip or ips, not both.
+	IPs         []IPConfig `yaml:"ips,omitempty" json:"ips,omitempty"`
+	AddressRole string     `yaml:"address_role,omitempty" json:"address_role,omitempty"`
+	Members     []string   `yaml:"members,omitempty" json:"members,omitempty"`
+	Tags        []string   `yaml:"tags,omitempty" json:"tags,omitempty"`
+}
+
+// Addresses returns every address the interface declares: ip, or the
+// entries of ips in order. The pointers refer to the declaration itself, so a
+// default filled into one (the loader derives a VRF from the prefix) is the
+// interface's own.
+func (i InterfaceConfig) Addresses() []*IPConfig { return interfaceAddresses(i.IP, i.IPs) }
+
+// PrimaryAddresses returns the addresses that become the device's primary
+// IPs, at most one per address family. See primaryAddresses.
+func (i InterfaceConfig) PrimaryAddresses() []*IPConfig {
+	return primaryAddresses(i.AddressRole, i.Addresses())
+}
+
+// interfaceAddresses lists ip and then ips. A nil ip and an empty ips list
+// mean no address.
+func interfaceAddresses(ip *IPConfig, ips []IPConfig) []*IPConfig {
+	out := make([]*IPConfig, 0, len(ips)+1)
+	if ip != nil {
+		out = append(out, ip)
+	}
+	for k := range ips {
+		out = append(out, &ips[k])
+	}
+	return out
+}
+
+// primaryAddresses picks, per address family, the address that is primary.
+//
+// An address marked `address_role: primary` itself wins in its family. An
+// interface marked primary claims, in every family where no address is marked,
+// its first address of that family — so a dual-stack interface marked
+// primary sets both primary_ip4 and primary_ip6, and an interface with one
+// address behaves as it always has. Two candidates in one family are a lint
+// error (duplicate-primary-ip, ambiguous-primary-ip), not something resolved
+// here.
+func primaryAddresses(ifaceRole string, addrs []*IPConfig) []*IPConfig {
+	ifacePrimary := strings.EqualFold(ifaceRole, "primary")
+	marked := map[int]*IPConfig{}
+	first := map[int]*IPConfig{}
+	var families []int
+	for _, ip := range addrs {
+		family := ip.Family()
+		if family == 0 {
+			continue
+		}
+		if _, seen := first[family]; !seen {
+			first[family] = ip
+			families = append(families, family)
+		}
+		if _, done := marked[family]; !done && strings.EqualFold(ip.AddressRole, "primary") {
+			marked[family] = ip
+		}
+	}
+	var out []*IPConfig
+	for _, family := range families {
+		if ip, ok := marked[family]; ok {
+			out = append(out, ip)
+		} else if ifacePrimary {
+			out = append(out, first[family])
+		}
+	}
+	return out
+}
+
+// Family returns 4 or 6 for the address's IP version, or 0 when it does not
+// parse.
+func (ip *IPConfig) Family() int {
+	if ip == nil {
+		return 0
+	}
+	value := strings.TrimSpace(ip.Address)
+	if prefix, err := netip.ParsePrefix(value); err == nil {
+		value = prefix.Addr().String()
+	}
+	addr, err := netip.ParseAddr(value)
+	if err != nil {
+		return 0
+	}
+	if addr.Unmap().Is4() {
+		return 4
+	}
+	return 6
 }
 
 // IsPrimaryIP reports whether the interface claims the device's primary IP.
@@ -146,7 +234,12 @@ func (i InterfaceConfig) IsPrimaryIP() bool {
 	if strings.EqualFold(i.AddressRole, "primary") {
 		return true
 	}
-	return i.IP != nil && strings.EqualFold(i.IP.AddressRole, "primary")
+	for _, ip := range i.Addresses() {
+		if strings.EqualFold(ip.AddressRole, "primary") {
+			return true
+		}
+	}
+	return false
 }
 
 // RearPortConfig represents a rear port configuration (Backbone)

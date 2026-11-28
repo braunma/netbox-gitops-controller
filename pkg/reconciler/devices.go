@@ -580,11 +580,14 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 
 		ifaceID := utils.GetIDFromObject(ifaceObj)
 
-		// Reconcile IP address if configured
-		if iface.IP != nil && ifaceID > 0 {
-			dr.logger.Debug("      IP Address: %s", iface.IP.Address)
-			if err := dr.reconcileIPAddress(deviceID, ifaceID, &iface); err != nil {
-				return fmt.Errorf("failed to reconcile IP for %s: %w", iface.Name, err)
+		// Reconcile every address the interface declares.
+		if ifaceID > 0 {
+			primary := iface.PrimaryAddresses()
+			for _, ip := range iface.Addresses() {
+				dr.logger.Debug("      IP Address: %s", ip.Address)
+				if err := dr.reconcileIPAddress(deviceID, ifaceID, ip, containsAddress(primary, ip)); err != nil {
+					return fmt.Errorf("failed to reconcile IP %s for %s: %w", ip.Address, iface.Name, err)
+				}
 			}
 		}
 
@@ -680,9 +683,9 @@ func (dr *DeviceReconciler) lookupDeviceInterface(deviceID int, name string) (in
 	return id, id > 0
 }
 
-// reconcileIPAddress reconciles an IP address for an interface
-func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, iface *models.InterfaceConfig) error {
-	ipConfig := iface.IP
+// reconcileIPAddress reconciles one IP address of an interface, and makes it
+// the device's primary IP for its family when primary is set.
+func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, ipConfig *models.IPConfig, primary bool) error {
 
 	payload := map[string]interface{}{
 		"address":              ipConfig.Address,
@@ -726,7 +729,7 @@ func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, iface *mod
 	}
 
 	// Set as primary IP if requested
-	if iface.IsPrimaryIP() {
+	if primary {
 		ipID := utils.GetIDFromObject(ipObj)
 		if ipID > 0 {
 			if err := dr.setPrimaryIP(deviceID, ipID); err != nil {
@@ -736,6 +739,17 @@ func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, iface *mod
 	}
 
 	return nil
+}
+
+// containsAddress reports whether ip is one of list, by identity: the
+// addresses come from the same interface declaration.
+func containsAddress(list []*models.IPConfig, ip *models.IPConfig) bool {
+	for _, candidate := range list {
+		if candidate == ip {
+			return true
+		}
+	}
+	return false
 }
 
 // setPrimaryIP sets the primary IP for a device

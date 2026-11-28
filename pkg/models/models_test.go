@@ -245,3 +245,74 @@ via:
 		}
 	}
 }
+
+func TestPrimaryAddresses(t *testing.T) {
+	addrs := func(list ...IPConfig) []IPConfig { return list }
+	cases := []struct {
+		name  string
+		iface InterfaceConfig
+		want  []string
+	}{
+		{"single ip, role on the interface",
+			InterfaceConfig{AddressRole: "primary", IP: &IPConfig{Address: "10.0.0.1/24"}}, []string{"10.0.0.1/24"}},
+		{"dual stack, role on the interface: one per family",
+			InterfaceConfig{AddressRole: "primary", IPs: addrs(IPConfig{Address: "10.0.0.1/24"}, IPConfig{Address: "2001:db8::1/64"})},
+			[]string{"10.0.0.1/24", "2001:db8::1/64"}},
+		{"a marked address wins in its family",
+			InterfaceConfig{AddressRole: "primary", IPs: addrs(IPConfig{Address: "10.0.0.1/24"}, IPConfig{Address: "10.0.0.2/24", AddressRole: "primary"}, IPConfig{Address: "2001:db8::1/64"})},
+			[]string{"10.0.0.2/24", "2001:db8::1/64"}},
+		{"only the marked family without an interface role",
+			InterfaceConfig{IPs: addrs(IPConfig{Address: "10.0.0.1/24"}, IPConfig{Address: "2001:db8::1/64", AddressRole: "primary"})},
+			[]string{"2001:db8::1/64"}},
+		{"no role", InterfaceConfig{IPs: addrs(IPConfig{Address: "10.0.0.1/24"})}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			for _, ip := range tc.iface.PrimaryAddresses() {
+				got = append(got, ip.Address)
+			}
+			if strings.Join(got, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("PrimaryAddresses() = %v, want %v", got, tc.want)
+			}
+			vm := VMInterfaceConfig{AddressRole: tc.iface.AddressRole, IP: tc.iface.IP, IPs: tc.iface.IPs}
+			var vmGot []string
+			for _, ip := range vm.PrimaryAddresses() {
+				vmGot = append(vmGot, ip.Address)
+			}
+			if strings.Join(vmGot, ",") != strings.Join(tc.want, ",") {
+				t.Errorf("VM PrimaryAddresses() = %v, want %v", vmGot, tc.want)
+			}
+		})
+	}
+}
+
+// Addresses points into the declaration, so a default filled in through it
+// is the interface's own.
+func TestAddressesAliasTheDeclaration(t *testing.T) {
+	iface := InterfaceConfig{IPs: []IPConfig{{Address: "10.0.0.1/24"}}}
+	iface.Addresses()[0].VRF = "Prod"
+	if iface.IPs[0].VRF != "Prod" {
+		t.Errorf("VRF set through Addresses() did not reach the interface: %+v", iface.IPs[0])
+	}
+}
+
+func TestIPFamily(t *testing.T) {
+	for address, want := range map[string]int{
+		"10.0.0.1/24": 4, "10.0.0.1": 4, "2001:db8::1/64": 6, "::ffff:10.0.0.1/128": 4, "nope": 0,
+	} {
+		if got := (&IPConfig{Address: address}).Family(); got != want {
+			t.Errorf("Family(%q) = %d, want %d", address, got, want)
+		}
+	}
+}
+
+func TestValidateIPAndIPs(t *testing.T) {
+	vm := &VMConfig{Name: "vm", SiteSlug: "s", Interfaces: []VMInterfaceConfig{{
+		Name: "eth0", IP: &IPConfig{Address: "10.0.0.1/24"}, IPs: []IPConfig{{Address: "10.0.0.2/24"}, {}},
+	}}}
+	err := vm.Validate()
+	if err == nil || !strings.Contains(err.Error(), "set ip or ips, not both") || !strings.Contains(err.Error(), "ips entry 2: address is required") {
+		t.Errorf("Validate() = %v, want both problems reported", err)
+	}
+}

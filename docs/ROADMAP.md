@@ -49,9 +49,14 @@ Effort: M each, L for the cabling question.
 
 ## Extended IPAM coverage
 
-VRFs, VLAN groups, VLANs and prefixes are managed. Aggregates, RIRs, IP ranges,
-route targets, ASNs and services are not — each is a straightforward "ensure"
-loop. Effort: S–M.
+VRFs, VLAN groups, VLANs and prefixes are managed, and interfaces carry any
+number of addresses (`ips:`, dual stack).
+
+**Wanted:** addresses that sit on no interface (VIPs, gateways, reservations)
+and the IP address `role` (vip, anycast, loopback). Effort: M.
+
+**Wanted:** aggregates, RIRs, IP ranges, route targets, ASNs and services —
+each is a straightforward "ensure" loop. Effort: S–M.
 
 ## Release and packaging
 

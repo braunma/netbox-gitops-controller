@@ -250,7 +250,9 @@ inventory/
 
 **Unknown VMs** become complete, appliable YAML — one file per cluster, sorted,
 with a fixed key order, and no timestamp anywhere in the header so the file is
-byte-identical on unchanged input.
+byte-identical on unchanged input. A NIC with one address is written with
+`ip:`, one with several (a dual-stack container) with `ips:`, in the order the
+source reported them.
 
 **Unknown physical machines** become *parked* skeletons: the filename starts
 with an underscore, which is this repository's existing parking convention, so
@@ -485,8 +487,10 @@ gets its name on the first real run instead.
 A name is written onto a declared address and nowhere else:
 
 - **Matched by address.** `10.0.100.21` in DNS matches an interface declaring
-  `10.0.100.21/24`, on a device or a VM, in a hand-written, generated or
-  parked file. The prefix length and the VRF are not compared; DNS has neither.
+  `10.0.100.21/24` under `ip` or as one of its `ips`, on a device or a VM, in
+  a hand-written, generated or parked file. A dual-stack interface gets each
+  address its own name, from its A and AAAA records. The prefix length and the
+  VRF are not compared; DNS has neither.
 - **Undeclared addresses are reported, never created.** A name says nothing
   about which machine holds the address or where it stands. The run lists them
   (all of them with `--output json`).
@@ -511,9 +515,12 @@ kept exactly as written:
 +        dns_name: "web-01.example.com"
 ```
 
-An interface whose `ip:` the block does not spell out itself (it comes from the
-file's defaults or the device type), or an `ip:` in flow style
-(`{ address: ... }`), is skipped with the reason rather than rewritten.
+An `ips` entry in the short form becomes a mapping the same way
+(`- "10.0.100.21/24"` → `- address: "10.0.100.21/24"` plus `dns_name`). An
+interface whose addresses the block does not spell out itself (they come from
+the file's defaults or the device type), or an address in flow style
+(`ip: { address: ... }`, `ips: [ ... ]`), is skipped with the reason rather
+than rewritten.
 
 ### The `records` format
 

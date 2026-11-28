@@ -48,6 +48,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -82,6 +83,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -468,6 +470,21 @@
             }
           ]
         },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfig"
+              }
+            ]
+          },
+          "type": "array"
+        },
         "mac_address": {
           "type": "string"
         },
@@ -529,6 +546,21 @@
               "$ref": "#/definitions/IPConfigEntry"
             }
           ]
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "mac_address": {
           "type": "string"
@@ -592,6 +624,21 @@
               "$ref": "#/definitions/IPConfigEntry"
             }
           ]
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "mac_address": {
           "type": "string"

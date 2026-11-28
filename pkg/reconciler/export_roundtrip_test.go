@@ -188,6 +188,12 @@ func seedHandMadeInstance(f *fakeNetBox) {
 		"dns_name": "", "description": "", "assigned_object_type": "virtualization.vminterface",
 		"assigned_object_id": vmIf["id"], "family": val("4"), "tags": tagRefs()})
 	vm["primary_ip4"] = ref(vmIP)
+	// Dual stack: a second address on the same interface, primary for IPv6.
+	// It must come back as an ips list with both primaries where they were.
+	vmIP6 := f.seed("ipam", "ip-addresses", client.Object{"address": "2001:db8::5/64", "vrf": nil, "status": val("active"),
+		"dns_name": "web-01.example.net", "description": "", "assigned_object_type": "virtualization.vminterface",
+		"assigned_object_id": vmIf["id"], "family": map[string]interface{}{"value": 6.0}, "tags": tagRefs()})
+	vm["primary_ip6"] = ref(vmIP6)
 }
 
 // The promise `export` makes: merge what it writes, sync, and NetBox is
@@ -240,6 +246,16 @@ func TestExportedYAMLAdoptsTheInstanceUnchanged(t *testing.T) {
 		if counts[k] != n {
 			t.Errorf("exported %d %s, want %d", counts[k], k, n)
 		}
+	}
+
+	// The dual-stack VM interface reads back as ips, each primary marked on
+	// its own address.
+	if eth0 := ds.VMs[0].Interfaces[0]; eth0.IP != nil || len(eth0.IPs) != 2 ||
+		eth0.IPs[0].Address != "10.0.1.5/24" || eth0.IPs[0].AddressRole != "primary" ||
+		eth0.IPs[1].Address != "2001:db8::5/64" || eth0.IPs[1].AddressRole != "primary" ||
+		eth0.IPs[1].DNSName != "web-01.example.net" {
+		dumpFiles(t, res)
+		t.Errorf("web-01 eth0 = ip %+v ips %+v, want both addresses under ips, each marked primary", eth0.IP, eth0.IPs)
 	}
 
 	// The tenant of every kind that can have one is carried into the YAML.

@@ -312,9 +312,7 @@ func (d *DeviceConfig) Validate() error {
 		if err := validateLink(iface.Link); err != nil {
 			errs = append(errs, fmt.Errorf("interface %q: %w", iface.Name, err))
 		}
-		if iface.IP != nil && iface.IP.Address == "" {
-			errs = append(errs, fmt.Errorf("interface %q: ip.address is required", iface.Name))
-		}
+		errs = append(errs, validateInterfaceAddresses(iface.Name, iface.IP, iface.IPs)...)
 		if err := validateRename("name", iface.RenameFrom, iface.Name); err != nil {
 			errs = append(errs, fmt.Errorf("interface %q: %w", iface.Name, err))
 		}
@@ -454,15 +452,31 @@ func (v *VMConfig) Validate() error {
 			errs = append(errs, fmt.Errorf("interface %d: name is required", i+1))
 			continue
 		}
-		if iface.IP != nil && iface.IP.Address == "" {
-			errs = append(errs, fmt.Errorf("interface %q: ip.address is required", iface.Name))
-		}
+		errs = append(errs, validateInterfaceAddresses(iface.Name, iface.IP, iface.IPs)...)
 		if err := validateRename("name", iface.RenameFrom, iface.Name); err != nil {
 			errs = append(errs, fmt.Errorf("interface %q: %w", iface.Name, err))
 		}
 	}
 
 	return wrap("virtual machine", v.Name, errs)
+}
+
+// validateInterfaceAddresses checks the ip and ips of one interface.
+func validateInterfaceAddresses(name string, ip *IPConfig, ips []IPConfig) []error {
+	var errs []error
+	if ip != nil && len(ips) > 0 {
+		errs = append(errs, fmt.Errorf(
+			"interface %q: set ip or ips, not both (move the address under ip into the ips list)", name))
+	}
+	if ip != nil && ip.Address == "" {
+		errs = append(errs, fmt.Errorf("interface %q: ip.address is required", name))
+	}
+	for k, entry := range ips {
+		if entry.Address == "" {
+			errs = append(errs, fmt.Errorf("interface %q: ips entry %d: address is required", name, k+1))
+		}
+	}
+	return errs
 }
 
 // validateLink checks that a cable link definition names both ends, and that

@@ -22,10 +22,13 @@ const KeyIPDNSName = "dns_name"
 // writtenIPNameKey is how a dns_name write appears in the change list.
 const writtenIPNameKey = "interfaces.ip." + KeyIPDNSName
 
-// ipNameEdit sets dns_name on the ip of one interface of an object.
+// ipNameEdit sets dns_name on one address of one interface of an object.
 type ipNameEdit struct {
 	Interface string
-	DNSName   string
+	// Address is the address as the YAML declares it ("10.0.0.5/24"); it
+	// picks the entry when the interface has several.
+	Address string
+	DNSName string
 }
 
 // declaredAddress is one address the repository declares on an interface.
@@ -33,6 +36,7 @@ type declaredAddress struct {
 	label   string
 	prov    loader.Provenance
 	iface   string
+	address string
 	dnsName string
 }
 
@@ -143,7 +147,7 @@ func planDNSNames(records []discovery.DNSRecord, inv loader.Inventory) dnsPlan {
 			plan.unchanged++
 			continue
 		}
-		if err := checkIPLocatable(site.prov, site.iface); err != nil {
+		if err := checkIPLocatable(site.prov, site.iface, site.address); err != nil {
 			plan.skipped = append(plan.skipped, fmt.Sprintf("%s (%s) on %s: %v", addr, name, site.describe(), err))
 			continue
 		}
@@ -155,7 +159,7 @@ func planDNSNames(records []discovery.DNSRecord, inv loader.Inventory) dnsPlan {
 			editByObject[key] = edit
 			order = append(order, key)
 		}
-		edit.IPNames = append(edit.IPNames, ipNameEdit{Interface: site.iface, DNSName: name})
+		edit.IPNames = append(edit.IPNames, ipNameEdit{Interface: site.iface, Address: site.address, DNSName: name})
 	}
 
 	for _, key := range order {
@@ -188,24 +192,25 @@ func chooseDNSName(forward, reverse map[string]bool) (string, string) {
 // VRFs are, from DNS's point of view, the same address declared twice.
 func declaredAddresses(inv loader.Inventory) map[netip.Addr][]declaredAddress {
 	out := map[netip.Addr][]declaredAddress{}
-	add := func(label string, prov loader.Provenance, iface string, ip *models.IPConfig) {
-		if ip == nil {
-			return
+	add := func(label string, prov loader.Provenance, iface string, addrs []*models.IPConfig) {
+		for _, ip := range addrs {
+			addr, ok := hostAddress(ip.Address)
+			if !ok {
+				continue
+			}
+			out[addr] = append(out[addr], declaredAddress{
+				label: label, prov: prov, iface: iface, address: ip.Address, dnsName: ip.DNSName,
+			})
 		}
-		addr, ok := hostAddress(ip.Address)
-		if !ok {
-			return
-		}
-		out[addr] = append(out[addr], declaredAddress{label: label, prov: prov, iface: iface, dnsName: ip.DNSName})
 	}
 	for _, d := range inv.Devices {
 		for _, iface := range d.Object.Interfaces {
-			add(fmt.Sprintf("device %q", d.Object.Name), d.Prov, iface.Name, iface.IP)
+			add(fmt.Sprintf("device %q", d.Object.Name), d.Prov, iface.Name, iface.Addresses())
 		}
 	}
 	for _, v := range inv.VMs {
 		for _, iface := range v.Object.Interfaces {
-			add(fmt.Sprintf("virtual machine %q", v.Object.Name), v.Prov, iface.Name, iface.IP)
+			add(fmt.Sprintf("virtual machine %q", v.Object.Name), v.Prov, iface.Name, iface.Addresses())
 		}
 	}
 	return out

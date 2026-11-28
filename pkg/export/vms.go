@@ -110,12 +110,7 @@ func (e *exporter) vmInterfaceConfig(vm, i client.Object, site string) models.VM
 			}
 		}
 	}
-	if ip := e.pickIP("virtualization.vminterface", idOf(i), vm, what); ip != nil {
-		c.IP = ip.cfg
-		if ip.primary {
-			c.AddressRole = "primary"
-		}
-	}
+	c.IP, c.IPs, c.AddressRole = declareIPs(e.interfaceIPs("virtualization.vminterface", idOf(i), vm, what))
 	return c
 }
 

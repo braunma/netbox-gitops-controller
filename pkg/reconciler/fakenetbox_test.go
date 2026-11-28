@@ -130,6 +130,15 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 		if key == "dcim/cables" {
 			f.setCableRefLocked(obj, map[string]interface{}{"id": f.nextID})
 		}
+		// NetBox derives an IP address's family from the address; the
+		// primary IP logic reads it to pick primary_ip4 or primary_ip6.
+		if key == "ipam/ip-addresses" {
+			family := 4
+			if address, _ := obj["address"].(string); strings.Contains(address, ":") {
+				family = 6
+			}
+			obj["family"] = map[string]interface{}{"value": family}
+		}
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(obj)
 

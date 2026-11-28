@@ -212,6 +212,36 @@ devices:
 The classic form — a plain YAML list of devices — is still fully supported;
 `defaults` is just a shortcut, and every field can still be set per device.
 
+### Several addresses on one interface
+
+`ip:` holds one address. An interface with more — IPv4 and IPv6, or a
+secondary address — lists them under `ips:` instead, each entry in either
+spelling `ip:` takes:
+
+```yaml
+      - name: "eth0"
+        address_role: "primary"       # primary_ip4 AND primary_ip6
+        ips:
+          - "10.0.20.50/24"
+          - address: "2001:db8:20::50/64"
+            dns_name: "srv-web-01.example.com"
+          - address: "10.0.20.60/24"  # a secondary: not primary,
+            description: "service IP" # the first IPv4 above is
+```
+
+  * Set `ip` or `ips` on an interface, not both.
+  * `address_role: primary` on the interface makes its first address **of each
+    family** the primary IP, so a dual-stack interface sets both
+    `primary_ip4` and `primary_ip6`. To pick a different one, put
+    `address_role: primary` on that address instead; a marked address wins in
+    its family. Two IPv4 addresses on a primary interface with neither marked
+    is `ambiguous-primary-ip`.
+  * An `ip:` default under `defaults.interfaces` (a VRF, a status) applies to
+    every `ips` entry, and a VRF is derived per entry from its prefix, just as
+    for `ip`.
+  * `export` writes an interface with several addresses in NetBox as `ips`,
+    each primary one marked on the address.
+
 ### Interface defaults
 
 Under `defaults`, `interfaces` is a mapping from an interface **name** to the
@@ -413,7 +443,8 @@ position, its serial and asset tag, and its addresses.
     role off). The role may sit on the interface or inside its `ip:` mapping;
     both spellings mean the same thing. Two interfaces claiming it is
     `duplicate-primary-ip`, since NetBox would keep whichever one was written
-    last.
+    last. A dual-stack interface claims both families at once; see
+    [Several addresses on one interface](#several-addresses-on-one-interface).
   * **Declare each cable on one end only.** Pick a convention (e.g. the
     server/endpoint side owns the `link:`) — the reconciler wires both ends
     from a single declaration. Declaring the same cable from both sides works

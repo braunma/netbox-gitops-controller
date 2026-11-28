@@ -279,14 +279,9 @@ func (e *exporter) interfaceConfig(dev, i client.Object, members []string) (mode
 	}
 	sortBy(members, naturalKey)
 	c.Members = members
-	if ip := e.pickIP("dcim.interface", idOf(i), dev, "device "+devName+" interface "+c.Name); ip != nil {
-		c.IP = ip.cfg
-		if ip.primary {
-			c.AddressRole = "primary"
-		}
-	}
+	c.IP, c.IPs, c.AddressRole = declareIPs(e.interfaceIPs("dcim.interface", idOf(i), dev, "device "+devName+" interface "+c.Name))
 	interesting := c.Enabled != nil || c.MTU > 0 || c.Mode != "" || c.UntaggedVLAN != "" ||
-		len(c.TaggedVLANs) > 0 || len(c.Members) > 0 || c.IP != nil || len(c.Tags) > 0
+		len(c.TaggedVLANs) > 0 || len(c.Members) > 0 || c.IP != nil || len(c.IPs) > 0 || len(c.Tags) > 0
 	return c, interesting
 }
 
@@ -317,10 +312,11 @@ type pickedIP struct {
 	primary bool
 }
 
-// pickIP returns the one IP address an interface declares. The YAML holds one
-// per interface; when NetBox has several, the primary one wins and the rest
-// are reported (they are left in NetBox, unmanaged).
-func (e *exporter) pickIP(objType string, ifaceID int, owner client.Object, what string) *pickedIP {
+// interfaceIPs returns every IP address NetBox assigns to an interface, in
+// NetBox's order, with the device's or VM's primary ones marked. An address
+// that cannot be declared safely is reported and left out (it stays in
+// NetBox, unmanaged).
+func (e *exporter) interfaceIPs(objType string, ifaceID int, owner client.Object, what string) []pickedIP {
 	ips := e.ipsByIface[objType+":"+strconv.Itoa(ifaceID)]
 	if len(ips) == 0 {
 		return nil
@@ -330,39 +326,51 @@ func (e *exporter) pickIP(objType string, ifaceID int, owner client.Object, what
 		nestedID(owner, "primary_ip6"): true,
 	}
 	delete(primary, 0)
-	chosen := ips[0]
+
+	var out []pickedIP
 	for _, ip := range ips {
-		if primary[idOf(ip)] {
-			chosen = ip
-			break
-		}
-	}
-	if len(ips) > 1 {
-		var rest []string
-		for _, ip := range ips {
-			if idOf(ip) != idOf(chosen) {
-				rest = append(rest, str(ip, "address"))
+		if nested(ip, "vrf") == nil {
+			if vrf := e.globalIPInVRFPrefix(str(ip, "address")); vrf != "" {
+				e.warn("%s: address %s is in the global table but inside a prefix of VRF %s; the controller would look it up in that VRF and create a second copy, so it is not declared (it stays in NetBox, unmanaged)",
+					what, str(ip, "address"), vrf)
+				continue
 			}
 		}
-		e.warn("%s has %d IP addresses; the YAML holds one per interface, so %s is declared and %s stay in NetBox unmanaged",
-			what, len(ips), str(chosen, "address"), strings.Join(rest, ", "))
-	}
-	if nested(chosen, "vrf") == nil {
-		if vrf := e.globalIPInVRFPrefix(str(chosen, "address")); vrf != "" {
-			e.warn("%s: address %s is in the global table but inside a prefix of VRF %s; the controller would look it up in that VRF and create a second copy, so it is not declared (it stays in NetBox, unmanaged)",
-				what, str(chosen, "address"), vrf)
-			return nil
+		cfg := &models.IPConfig{
+			Address: str(ip, "address"), DNSName: str(ip, "dns_name"),
+			Description: str(ip, "description"), Status: choice(ip, "status"),
+			VRF: nestedStr(ip, "vrf", "name"), Tags: e.tags(ip),
 		}
+		if cfg.Status == "active" {
+			cfg.Status = ""
+		}
+		out = append(out, pickedIP{cfg: cfg, primary: primary[idOf(ip)]})
 	}
-	cfg := &models.IPConfig{
-		Address: str(chosen, "address"), DNSName: str(chosen, "dns_name"),
-		Description: str(chosen, "description"), Status: choice(chosen, "status"),
-		VRF: nestedStr(chosen, "vrf", "name"), Tags: e.tags(chosen),
+	return out
+}
+
+// declareIPs turns an interface's addresses into its YAML: one address is
+// written as `ip`, with the primary mark on the interface as before; several
+// as `ips`, each primary one marked on the address itself, so a dual-stack
+// interface reads back with both primaries where they belong.
+func declareIPs(picked []pickedIP) (ip *models.IPConfig, ips []models.IPConfig, role string) {
+	switch len(picked) {
+	case 0:
+		return nil, nil, ""
+	case 1:
+		if picked[0].primary {
+			role = "primary"
+		}
+		return picked[0].cfg, nil, role
 	}
-	if cfg.Status == "active" {
-		cfg.Status = ""
+	for _, p := range picked {
+		cfg := *p.cfg
+		if p.primary {
+			cfg.AddressRole = "primary"
+		}
+		ips = append(ips, cfg)
 	}
-	return &pickedIP{cfg: cfg, primary: primary[idOf(chosen)]}
+	return nil, ips, ""
 }
 
 func rearPortConfig(r client.Object) models.RearPortConfig {
