@@ -12,6 +12,18 @@ are about to run before applying a sync with pruning enabled.
 
 ## [Unreleased]
 
+### Added
+
+- **A `dns` source for `collect` writes `dns_name` onto declared IP
+  addresses.** It reads a file of zone records (`format: records` for now; a
+  parser for Ansible group_vars follows) and matches A, AAAA and PTR records to
+  the addresses interfaces declare, on devices and VMs. Listed after a Proxmox
+  source, it names the guests Proxmox wrote in the same run. It writes
+  `dns_name` and nothing else; undeclared addresses are reported and never
+  created, an address with several names and no PTR record is skipped, and a
+  missing record removes nothing. The short `ip: "10.0.0.5/24"` form is
+  expanded where a name is added. See docs/INGEST.md#dns-names.
+
 ### Changed
 
 - **`export` adds to an earlier export instead of colliding with it.** A file

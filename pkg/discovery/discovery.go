@@ -38,6 +38,32 @@ type Snapshot struct {
 
 	Devices []Device `json:"devices,omitempty"`
 	VMs     []VM     `json:"vms,omitempty"`
+	// DNSRecords are the address records a DNS source reports. They describe
+	// IP addresses, not machines: ingest matches each one to an address the
+	// repository declares and writes nothing for an address it does not.
+	DNSRecords []DNSRecord `json:"dns_records,omitempty"`
+}
+
+// DNS record types a DNSRecord can carry.
+const (
+	DNSTypeA    = "A"
+	DNSTypeAAAA = "AAAA"
+	DNSTypePTR  = "PTR"
+)
+
+// DNSRecord ties one name to one address.
+//
+// A forward record (A, AAAA) and a reverse record (PTR) are normalized to the
+// same shape by the adapter: Name is the fully qualified host name, lower
+// case and without the trailing dot, and Address is the bare IP address the
+// record points at or, for a PTR, the address its reverse owner name encodes.
+// Types that do not name an address (CNAME, MX, TXT) are not reported.
+type DNSRecord struct {
+	Name    string `json:"name"`
+	Type    string `json:"type"`
+	Address string `json:"address"`
+	// Zone is the zone the record was read from, for messages only.
+	Zone string `json:"zone,omitempty"`
 }
 
 // VM is a discovered virtual machine.

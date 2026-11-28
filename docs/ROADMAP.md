@@ -24,15 +24,20 @@ managed tag slug, API page size, retry counts and the HTTP timeout.
 
 ## More discovery sources
 
-`netbox-gitops collect` has one compiled-in collector (Proxmox) and `ingest`
+`netbox-gitops collect` has two compiled-in collectors (Proxmox, DNS) and `ingest`
 reads one external document format (the sibling iDRAC importer's JSON). Both
 funnel into one normalized snapshot, so a third source is one adapter and no
 change to the pipeline — see [INGEST.md](INGEST.md).
 
-**Wanted:** interface facts and a DNS source. NIC data is collected into
-`discovery.NIC` today but never written to a declared object; writing observed
-MACs onto declared interfaces, and a DNS source setting `dns_name` on declared
-IP addresses, are the designated first uses of the "new fact kind" recipe in
+A `dns` source sets `dns_name` on declared IP addresses from a file of
+records ([INGEST.md](INGEST.md#dns-names)).
+
+**Wanted:** a parser for the Ansible group_vars layout the BIND zones are kept
+in, as a second `format:` of the `dns` source. Effort: S.
+
+**Wanted:** interface facts. NIC data is collected into `discovery.NIC` today
+but never written to a declared object; writing observed MACs onto declared
+interfaces is the next use of the "new fact kind" recipe in
 [INGEST.md](INGEST.md#adding-a-source). Effort: M.
 
 **Wanted:** vCenter and a plain LLDP/SNMP switch-neighbour collector. The

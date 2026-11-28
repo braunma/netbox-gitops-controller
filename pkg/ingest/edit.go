@@ -28,6 +28,8 @@ type objectEdit struct {
 	Scalars []keyValue
 	// CustomFields are entries of the object's `custom_fields:` mapping.
 	CustomFields []keyValue
+	// IPNames set dns_name on the ip of named interfaces of the object.
+	IPNames []ipNameEdit
 }
 
 // FileChange is a rewritten file, before it is written to disk.
@@ -101,6 +103,17 @@ func editFile(path, content string, edits []objectEdit) (*FileChange, error) {
 				for _, kv := range edit.CustomFields {
 					writtenKeys[KeyDeviceCustomFields+"."+kv.Key] = true
 				}
+			}
+		}
+
+		for _, e := range edit.IPNames {
+			did, err := placeIPName(path, edit, lines, node, e, replacements, insertions)
+			if err != nil {
+				return nil, err
+			}
+			if did {
+				wrote = true
+				writtenKeys[writtenIPNameKey] = true
 			}
 		}
 
@@ -243,6 +256,103 @@ func placeCustomFields(path string, edit objectEdit, lines []string, object *yam
 		wrote = wrote || did
 	}
 	return wrote, nil
+}
+
+// locateIP finds the `ip:` entry of a named interface in an object's own
+// block. Only an interface written out in the block itself can be edited: one
+// that comes from the file's defaults or from the device type has no line of
+// its own to put a name on.
+func locateIP(object *yaml.Node, iface string) (*yaml.Node, *yaml.Node, error) {
+	_, interfaces := mappingEntry(object, "interfaces")
+	if interfaces == nil {
+		return nil, nil, fmt.Errorf("the block lists no interfaces of its own; its addresses come from the file's defaults")
+	}
+	if interfaces.Kind != yaml.SequenceNode || interfaces.Style&yaml.FlowStyle != 0 {
+		return nil, nil, fmt.Errorf("interfaces is not a plain block list, so it cannot be edited in place")
+	}
+	for _, item := range interfaces.Content {
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		if _, name := mappingEntry(item, "name"); name == nil || name.Value != iface {
+			continue
+		}
+		key, value := mappingEntry(item, "ip")
+		if key == nil {
+			return nil, nil, fmt.Errorf("interface %q has no ip of its own in the block; it comes from the file's defaults", iface)
+		}
+		switch {
+		case value.Kind == yaml.ScalarNode && value.Line == key.Line &&
+			value.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0:
+			return key, value, nil
+		case value.Kind == yaml.MappingNode && value.Style&yaml.FlowStyle == 0:
+			return key, value, nil
+		}
+		return nil, nil, fmt.Errorf("the ip of interface %q is neither a plain address nor a block mapping, so it cannot be edited in place", iface)
+	}
+	return nil, nil, fmt.Errorf("interface %q is not listed in the block; it comes from the file's defaults", iface)
+}
+
+// checkIPLocatable reports, before anything is planned, whether a dns_name
+// could be written onto an interface's ip. Planning skips such an address
+// with the reason instead of abandoning the whole file at edit time.
+func checkIPLocatable(prov loader.Provenance, iface string) error {
+	if prov.Node == nil || prov.Node.Kind != yaml.MappingNode {
+		return fmt.Errorf("cannot locate the object's block in the file")
+	}
+	_, _, err := locateIP(prov.Node, iface)
+	return err
+}
+
+// placeIPName writes dns_name onto the ip of one interface.
+//
+// An ip written as a mapping gets the key like any other mapping. An ip
+// written in the short form, `ip: "10.0.0.5/24"`, is turned into the long
+// form, with the address token carried over exactly as it was written:
+//
+//	ip:
+//	  address: "10.0.0.5/24"
+//	  dns_name: "web01.example.com"
+func placeIPName(path string, edit objectEdit, lines []string, object *yaml.Node, e ipNameEdit,
+	replacements map[int]*lineReplacement, insertions map[int][]string) (bool, error) {
+
+	key, value, err := locateIP(object, e.Interface)
+	if err != nil {
+		return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
+	}
+	kv := keyValue{Key: KeyIPDNSName, Value: e.DNSName}
+
+	if value.Kind == yaml.MappingNode {
+		return placeKey(path, edit, lines, value, kv, replacements, insertions, value.Column)
+	}
+
+	if key.Line-1 >= len(lines) {
+		return false, fmt.Errorf("%s: %s: the ip of interface %q points past the end of the file", path, edit.Label, e.Interface)
+	}
+	line := lines[key.Line-1]
+	start, end, err := scalarSpan(line, value.Column)
+	if err != nil {
+		return false, fmt.Errorf("%s:%d: %s: ip: %w", path, key.Line, edit.Label, err)
+	}
+	colon := strings.Index(line[key.Column-1:start], ":")
+	if colon < 0 {
+		return false, fmt.Errorf("%s:%d: %s: cannot find the colon after ip", path, key.Line, edit.Label)
+	}
+	if _, taken := replacements[key.Line]; taken {
+		return false, fmt.Errorf("%s:%d: %s: two facts want to rewrite the same line", path, key.Line, edit.Label)
+	}
+
+	indent := key.Column - 1 + 2
+	nameLine, err := renderKeyLine(indent, kv)
+	if err != nil {
+		return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
+	}
+	// Everything from the colon to the end of the address goes; a comment
+	// after the address stays on the `ip:` line.
+	replacements[key.Line] = &lineReplacement{start: key.Column - 1 + colon + 1, end: end, text: ""}
+	insertions[key.Line] = append(insertions[key.Line],
+		strings.Repeat(" ", indent)+"address: "+line[start:end], nameLine)
+	return true, nil
 }
 
 // insertionAnchor returns the line a new key of this mapping should follow:
@@ -450,7 +560,48 @@ func applyExpected(object map[string]interface{}, edit objectEdit) map[string]in
 		}
 		updated[KeyDeviceCustomFields] = fields
 	}
+	if len(edit.IPNames) > 0 {
+		updated["interfaces"] = withIPNames(updated["interfaces"], edit.IPNames)
+	}
 	return updated
+}
+
+// withIPNames returns a copy of a decoded interfaces list with dns_name set
+// on the ip of each named interface, the short ip form expanded into the
+// mapping the edit writes. The input is not modified.
+func withIPNames(value interface{}, names []ipNameEdit) interface{} {
+	list, ok := value.([]interface{})
+	if !ok {
+		return value
+	}
+	out := make([]interface{}, len(list))
+	copy(out, list)
+	for _, e := range names {
+		for i, item := range out {
+			iface, ok := item.(map[string]interface{})
+			if !ok || fmt.Sprintf("%v", iface["name"]) != e.Interface {
+				continue
+			}
+			updated := make(map[string]interface{}, len(iface))
+			for k, v := range iface {
+				updated[k] = v
+			}
+			ip := map[string]interface{}{}
+			switch existing := iface["ip"].(type) {
+			case map[string]interface{}:
+				for k, v := range existing {
+					ip[k] = v
+				}
+			case nil:
+			default:
+				ip["address"] = existing
+			}
+			ip[KeyIPDNSName] = e.DNSName
+			updated["ip"] = ip
+			out[i] = updated
+		}
+	}
+	return out
 }
 
 // rawObjects decodes a file's objects as plain maps, without merging defaults:

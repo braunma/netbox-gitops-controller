@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 
@@ -51,6 +52,16 @@ type Source struct {
 	// does not report a name a NetBox cluster can be matched on, so it is
 	// declared here rather than guessed.
 	Cluster string `yaml:"cluster"`
+
+	// The keys below belong to file sources (type "dns"), which read a file
+	// rather than an API and so have no url and no token.
+
+	// Path is the file to read. A relative path is relative to the directory
+	// of the configuration file that names it, so the configuration reads the
+	// same whichever directory the command runs from.
+	Path string `yaml:"path"`
+	// Format is the layout of the file. Empty means the type's default.
+	Format string `yaml:"format"`
 
 	// The keys below belong to scan sources (type "idrac"), which `scan`
 	// reads. A scan source has no url: the hosts it reaches are the addresses
@@ -112,6 +123,22 @@ const (
 // devices NetBox already holds; every other type is a `collect` source, whose
 // facts are written into the YAML.
 var scanTypes = map[string]bool{TypeIDRAC: true}
+
+// fileTypes are the `collect` source types that read a file instead of an API.
+var fileTypes = map[string]bool{TypeDNS: true}
+
+// IsFile reports whether the source reads a file rather than an API.
+func (s Source) IsFile() bool {
+	return fileTypes[s.Type]
+}
+
+// DNSFormat is the format a dns source reads, with the default filled in.
+func (s Source) DNSFormat() string {
+	if s.Format == "" {
+		return DNSFormatRecords
+	}
+	return s.Format
+}
 
 // IsScan reports whether the source is read by `scan` rather than `collect`.
 func (s Source) IsScan() bool {
@@ -193,7 +220,18 @@ func LoadConfig(path string) (*Config, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	cfg.resolvePaths(filepath.Dir(path))
 	return &cfg, nil
+}
+
+// resolvePaths makes every relative source path relative to dir, the
+// directory of the configuration file.
+func (c *Config) resolvePaths(dir string) {
+	for i := range c.Sources {
+		if p := c.Sources[i].Path; p != "" && !filepath.IsAbs(p) {
+			c.Sources[i].Path = filepath.Join(dir, p)
+		}
+	}
 }
 
 // Validate reports everything wrong with the configuration at once.
@@ -221,6 +259,8 @@ func (c *Config) Validate() error {
 
 		if src.IsScan() {
 			errs = append(errs, validateScanSource(where, src)...)
+		} else if src.IsFile() {
+			errs = append(errs, validateFileSource(where, src)...)
 		} else {
 			// A source with no type yet is checked as a `collect` source, so
 			// everything missing is reported in one pass.
@@ -237,6 +277,11 @@ func (c *Config) Validate() error {
 			}
 			if src.Type != "" {
 				errs = append(errs, rejectScanKeys(where, src)...)
+				for key, set := range map[string]bool{"path": src.Path != "", "format": src.Format != ""} {
+					if set {
+						errs = append(errs, fmt.Errorf("%s: %s does not apply to a source of type %q", where, key, src.Type))
+					}
+				}
 			}
 		}
 		if src.TimeoutSeconds < 0 {
@@ -245,6 +290,27 @@ func (c *Config) Validate() error {
 	}
 
 	return errors.Join(errs...)
+}
+
+// validateFileSource checks the keys of a source that reads a file.
+func validateFileSource(where string, src Source) []error {
+	var errs []error
+	if src.Path == "" {
+		errs = append(errs, fmt.Errorf("%s: path is required (the file the source reads)", where))
+	}
+	if _, ok := dnsFormats[src.DNSFormat()]; !ok {
+		errs = append(errs, fmt.Errorf("%s: unknown format %q (known formats: %v)", where, src.Format, DNSFormats()))
+	}
+	for key, set := range map[string]bool{
+		"url": src.URL != "", "token_env": src.TokenEnv != "", "cluster": src.Cluster != "",
+		"verify_tls": src.VerifyTLS != nil, "timeout_seconds": src.TimeoutSeconds != 0,
+	} {
+		if set {
+			errs = append(errs, fmt.Errorf("%s: %s does not apply to a source of type %q", where, key, src.Type))
+		}
+	}
+	sortErrors(errs)
+	return append(errs, rejectScanKeys(where, src)...)
 }
 
 // validateScanSource checks the keys of a scan source.
@@ -276,7 +342,8 @@ func validateScanSource(where string, src Source) []error {
 	// A scan source reaches the hosts the inventory names, with a username
 	// and a password. A url, a token or a cluster on it would be read by
 	// nothing, and a key that is read by nothing is a misunderstanding.
-	for key, set := range map[string]bool{"url": src.URL != "", "token_env": src.TokenEnv != "", "cluster": src.Cluster != ""} {
+	for key, set := range map[string]bool{"url": src.URL != "", "token_env": src.TokenEnv != "", "cluster": src.Cluster != "",
+		"path": src.Path != "", "format": src.Format != ""} {
 		if set {
 			errs = append(errs, fmt.Errorf("%s: %s does not apply to a source of type %q", where, key, src.Type))
 		}

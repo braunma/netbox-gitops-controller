@@ -15,7 +15,9 @@
 #      skeleton, and an unfinished one fails yamlcheck loudly when unparked;
 #   3. a Proxmox guest absent from the YAML appears as generated, appliable
 #      YAML, and declaring it yourself takes it back out again;
-#   4. re-running an unchanged scan changes nothing at all.
+#   4. re-running an unchanged scan changes nothing at all;
+#   5. a DNS source run after Proxmox names the addresses Proxmox reported,
+#      and only those the repository declares.
 #
 #   E2E_KEEP   set to 1 to leave the work directory in place for inspection
 #   E2E_WORK   where the binary, dataset and logs are written
@@ -199,6 +201,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
+# An optional second argument is a JSON file whose paths replace or extend the
+# ones above, so a later section can serve a different cluster.
+if len(sys.argv) > 2:
+    DATA.update(json.load(open(sys.argv[2])))
+
 http.server.HTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()
 PY
 
@@ -293,6 +300,75 @@ if [ $? -eq 0 ]; then ok "yamlcheck still passes after the adoption"; else fail 
 PROXMOX_TOKEN="root@pam!e2e=unused" NO_PROXY='*' no_proxy='*' \
   "${BIN}" collect --data-dir "${DATA}" --detailed-exitcode > "${WORK}/adopt2.log" 2>&1
 [ $? -eq 0 ] && ok "a further run has nothing to do" || fail "a further run has nothing to do" "expected exit 0"
+kill "${PVE_PID}" 2>/dev/null
+trap cleanup EXIT
+rm -f "${DATA}/collectors.yaml"
+
+echo
+echo "── 3c. DNS names land on what Proxmox found, in one run ─────"
+# The cluster gains a container with a static address. The DNS source comes
+# after Proxmox in the configuration, so it sees the file Proxmox just wrote
+# and names the new guest's address in the same run.
+cat > "${WORK}/pve-dns.json" <<'JSON'
+{
+  "/api2/json/cluster/resources": [
+    {"vmid": 101, "name": "web-01", "node": "pve-01", "type": "qemu",
+     "status": "running", "maxcpu": 8, "maxmem": 17179869184, "maxdisk": 214748364800},
+    {"vmid": 104, "name": "cache-01", "node": "pve-02", "type": "qemu",
+     "status": "running", "maxcpu": 2, "maxmem": 4294967296, "maxdisk": 53687091200},
+    {"vmid": 105, "name": "app-01", "node": "pve-02", "type": "lxc",
+     "status": "running", "maxcpu": 2, "maxmem": 2147483648, "maxdisk": 10737418240}
+  ],
+  "/api2/json/nodes/pve-02/lxc/105/config": {
+    "cores": 2, "net0": "name=eth0,bridge=vmbr0,hwaddr=BC:24:11:00:00:05,ip=10.0.100.55/24"
+  }
+}
+JSON
+cat > "${WORK}/zones.yml" <<'YAML'
+zones:
+  - name: berlin.example.com
+    records:
+      - { name: app-01,  type: A,     value: 10.0.100.55 }
+      - { name: web-01,  type: A,     value: 10.0.100.21 }   # already in web-01.yaml
+      - { name: www,     type: CNAME, value: web-01 }        # no address, ignored
+      - { name: printer, type: A,     value: 10.0.100.99 }   # declared nowhere
+YAML
+python3 "${WORK}/fake-pve.py" "${PVE_PORT}" "${WORK}/pve-dns.json" & PVE_PID=$!
+trap 'kill "${PVE_PID}" 2>/dev/null; cleanup' EXIT
+for _ in $(seq 1 50); do
+  curl -sS --noproxy '*' "http://127.0.0.1:${PVE_PORT}/api2/json/version" >/dev/null 2>&1 && break
+  sleep 0.1
+done
+cat > "${DATA}/collectors.yaml" <<YAML
+sources:
+  - name: pve-prod
+    type: proxmox
+    url: http://127.0.0.1:${PVE_PORT}
+    token_env: PROXMOX_TOKEN
+    cluster: berlin-prod-cluster
+  - name: dns-ansible
+    type: dns
+    path: ${WORK}/zones.yml
+YAML
+cp "${DATA}/inventory/virtual/prod/web-01.yaml" "${WORK}/web-01.before"
+PROXMOX_TOKEN="root@pam!e2e=unused" NO_PROXY='*' no_proxy='*' \
+  "${BIN}" collect --data-dir "${DATA}" --detailed-exitcode > "${WORK}/collect-dns.log" 2>&1
+[ $? -eq 2 ] && ok "proxmox and dns run as one collect" || fail "proxmox and dns run as one collect" "see ${WORK}/collect-dns.log"
+contains "the new guest was generated"         "${GENERATED}" 'name: "app-01"'
+contains "with the address Proxmox reported"   "${GENERATED}" 'address: "10.0.100.55/24"'
+contains "and the name DNS gives it"           "${GENERATED}" 'dns_name: "app-01.berlin.example.com"'
+if cmp -s "${DATA}/inventory/virtual/prod/web-01.yaml" "${WORK}/web-01.before"; then
+  ok "a name the YAML already has is left alone"
+else
+  fail "a name the YAML already has is left alone" "web-01.yaml changed"
+fi
+contains "an address declared nowhere is reported" "${WORK}/collect-dns.log" "10.0.100.99 (printer.berlin.example.com)"
+absent  "and is not created"                   "${GENERATED}" "10.0.100.99"
+go run ./cmd/yamlcheck "${DATA}" > "${WORK}/yamlcheck-dns.log" 2>&1
+if [ $? -eq 0 ]; then ok "yamlcheck accepts the named file"; else fail "yamlcheck accepts the named file" "see ${WORK}/yamlcheck-dns.log"; fi
+PROXMOX_TOKEN="root@pam!e2e=unused" NO_PROXY='*' no_proxy='*' \
+  "${BIN}" collect --data-dir "${DATA}" --detailed-exitcode > "${WORK}/collect-dns2.log" 2>&1
+[ $? -eq 0 ] && ok "a second run has nothing to do" || fail "a second run has nothing to do" "see ${WORK}/collect-dns2.log"
 kill "${PVE_PID}" 2>/dev/null
 trap cleanup EXIT
 rm -f "${DATA}/collectors.yaml"
