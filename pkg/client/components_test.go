@@ -249,7 +249,7 @@ func TestPreloadReleaseAndPlannedParent(t *testing.T) {
 
 func TestForgetPathIgnoresNonDetailPaths(t *testing.T) {
 	var ci componentIndex
-	ci.put("dcim", "interfaces", "device_id", 7, []Object{iface(1, 7, "eth0", "a")})
+	ci.put("dcim", "interfaces", "device_id", "7", "name", []Object{iface(1, 7, "eth0", "a")})
 	for _, p := range []string{"/api/dcim/interfaces/", "/api/dcim/interfaces/x/", "/other/dcim/interfaces/1/"} {
 		ci.forgetPath(p)
 	}
@@ -262,5 +262,44 @@ func TestForgetPathIgnoresNonDetailPaths(t *testing.T) {
 	}
 	if all, _ := ci.all("dcim", "interfaces", "device_id", 7); len(all) != 1 {
 		t.Fatal("forgetting must not alter the snapshot as taken")
+	}
+}
+
+// An address filter without a mask matches on the host part in NetBox,
+// whatever the mask, so the snapshot must leave it to NetBox. Two objects with
+// one address are ambiguous and are left to NetBox as well.
+func TestAddressSnapshotOnlyAnswersExactAddresses(t *testing.T) {
+	var ci componentIndex
+	addr := func(id int, address string) Object { return Object{"id": float64(id), "address": address} }
+	ci.put("ipam", "ip-addresses", "vrf_id", "null", "address", []Object{
+		addr(1, "10.0.0.1/24"), addr(2, "10.0.0.2/24"), addr(3, "10.0.0.2/24"),
+	})
+	lookup := func(address string, vrf interface{}) bool {
+		_, ok := ci.lookup("ipam", "ip-addresses", map[string]interface{}{"address": address, "vrf_id": vrf})
+		return ok
+	}
+	if !lookup("10.0.0.1/24", "null") {
+		t.Error("an exact address in the loaded table must be answered")
+	}
+	for name, answered := range map[string]bool{
+		"no mask":         lookup("10.0.0.1", "null"),
+		"other mask":      lookup("10.0.0.1/32", "null"),
+		"two objects":     lookup("10.0.0.2/24", "null"),
+		"not in snapshot": lookup("10.0.0.9/24", "null"),
+		"other table":     lookup("10.0.0.1/24", 5),
+	} {
+		if answered {
+			t.Errorf("%s: must be left to NetBox", name)
+		}
+	}
+}
+
+// A VRF that is only planned in a --dry-run has ID 0: there is nothing to
+// list, and NetBox rejects vrf_id=0.
+func TestPreloadAddressesSkipsAPlannedVRF(t *testing.T) {
+	cs, c := newComponentServer(t)
+	c.PreloadAddresses(0)()
+	if lists, _ := cs.counts(); lists != 0 {
+		t.Errorf("a planned VRF was listed (%d requests)", lists)
 	}
 }

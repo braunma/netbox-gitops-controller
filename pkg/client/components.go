@@ -36,35 +36,44 @@ import (
 //
 // Snapshots are scoped to the reconciliation of one parent and released when
 // it is done; they are not a cache across the run.
+//
+// The same holds one level up for the IP addresses of a routing table, which
+// are found by "address" within a "vrf_id" (see PreloadAddresses).
 type componentIndex struct {
 	mu sync.Mutex
-	// scopes is keyed by "app/endpoint", then by "parentKey=id".
+	// scopes is keyed by "app/endpoint", then by "parentKey=value".
 	scopes map[string]map[string]*componentScope
 }
 
 type componentScope struct {
 	parentKey string
-	parentID  int
+	// parent is the value of parentKey the snapshot was listed with, as it is
+	// written in a filter: an ID, or "null" for objects without that parent.
+	parent string
+	// field is what identifies an object within the parent: "name" for
+	// components, "address" for IP addresses.
+	field string
 	// all is the list as NetBox returned it when the snapshot was taken.
 	all []Object
-	// byName holds the objects still safe to answer a lookup with: those the
-	// run has not changed since the snapshot.
+	// byName holds the objects still safe to answer a lookup with, by their
+	// value of field: those the run has not changed since the snapshot.
 	byName map[string][]Object
 }
 
-func scopeID(parentKey string, parentID int) string {
-	return parentKey + "=" + strconv.Itoa(parentID)
+func scopeID(parentKey, parent string) string {
+	return parentKey + "=" + parent
 }
 
-func (ci *componentIndex) put(app, endpoint, parentKey string, parentID int, objs []Object) {
+func (ci *componentIndex) put(app, endpoint, parentKey, parent, field string, objs []Object) {
 	scope := &componentScope{
 		parentKey: parentKey,
-		parentID:  parentID,
+		parent:    parent,
+		field:     field,
 		all:       objs,
 		byName:    make(map[string][]Object, len(objs)),
 	}
 	for _, obj := range objs {
-		if name, ok := obj["name"].(string); ok {
+		if name, ok := obj[field].(string); ok {
 			scope.byName[name] = append(scope.byName[name], obj)
 		}
 	}
@@ -78,28 +87,24 @@ func (ci *componentIndex) put(app, endpoint, parentKey string, parentID int, obj
 	if ci.scopes[key] == nil {
 		ci.scopes[key] = make(map[string]*componentScope)
 	}
-	ci.scopes[key][scopeID(parentKey, parentID)] = scope
+	ci.scopes[key][scopeID(parentKey, parent)] = scope
 }
 
-func (ci *componentIndex) release(app, endpoint, parentKey string, parentID int) {
+func (ci *componentIndex) release(app, endpoint, parentKey, parent string) {
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
 	key := app + "/" + endpoint
-	delete(ci.scopes[key], scopeID(parentKey, parentID))
+	delete(ci.scopes[key], scopeID(parentKey, parent))
 	if len(ci.scopes[key]) == 0 {
 		delete(ci.scopes, key)
 	}
 }
 
-// lookup answers a {parentKey: id, "name": X} lookup from a loaded snapshot.
+// lookup answers a {parentKey: id, <field>: X} lookup from a loaded snapshot.
 // ok is false whenever the snapshot cannot answer with certainty; the caller
 // then asks NetBox.
 func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interface{}) ([]Object, bool) {
 	if len(filters) != 2 {
-		return nil, false
-	}
-	name, ok := filters["name"].(string)
-	if !ok {
 		return nil, false
 	}
 
@@ -107,8 +112,18 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 	defer ci.mu.Unlock()
 	for _, scope := range ci.scopes[app+"/"+endpoint] {
 		parent, ok := filters[scope.parentKey]
-		if !ok || fmt.Sprintf("%v", parent) != strconv.Itoa(scope.parentID) {
+		if !ok || fmt.Sprintf("%v", parent) != scope.parent {
 			continue
+		}
+		name, ok := filters[scope.field].(string)
+		if !ok {
+			return nil, false
+		}
+		// NetBox matches an address filter without a mask against the host
+		// part alone, whatever the mask; only one with a mask is an exact
+		// match the snapshot can reproduce.
+		if scope.field == "address" && !strings.Contains(name, "/") {
+			return nil, false
 		}
 		if matches := scope.byName[name]; len(matches) == 1 {
 			return []Object{matches[0]}, true
@@ -122,7 +137,7 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 func (ci *componentIndex) all(app, endpoint, parentKey string, parentID int) ([]Object, bool) {
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
-	scope, ok := ci.scopes[app+"/"+endpoint][scopeID(parentKey, parentID)]
+	scope, ok := ci.scopes[app+"/"+endpoint][scopeID(parentKey, strconv.Itoa(parentID))]
 	if !ok {
 		return nil, false
 	}
@@ -185,12 +200,37 @@ func (c *NetBoxClient) PreloadComponents(app, endpoint, parentKey string, parent
 			endpoint, parentKey, parentID, err)
 		return
 	}
-	c.components.put(app, endpoint, parentKey, parentID, objs)
+	c.components.put(app, endpoint, parentKey, strconv.Itoa(parentID), "name", objs)
 }
 
 // ReleaseComponents drops a snapshot taken by PreloadComponents.
 func (c *NetBoxClient) ReleaseComponents(app, endpoint, parentKey string, parentID int) {
-	c.components.release(app, endpoint, parentKey, parentID)
+	c.components.release(app, endpoint, parentKey, strconv.Itoa(parentID))
+}
+
+// PreloadAddresses lists every IP address of one routing table in a single
+// paginated request, and lets Apply answer the {"address": X, "vrf_id": vrf}
+// lookups of that table from the result. vrf is the lookup's own vrf_id: a VRF
+// ID, or "null" for the global table. The returned function drops the
+// snapshot; call it when the addresses are reconciled.
+//
+// It follows the rules of the component snapshots: an address is answered only
+// when exactly one object in the table has that exact address, mask included,
+// and anything else — a miss, a second object with the same address, another
+// spelling of an IPv6 address — is asked of NetBox as before. A failed listing
+// loads nothing, and a VRF that exists only as a plan (id 0) is never loaded.
+func (c *NetBoxClient) PreloadAddresses(vrf interface{}) (release func()) {
+	parent := fmt.Sprintf("%v", vrf)
+	if id, err := strconv.Atoi(parent); (err != nil && parent != "null") || (err == nil && id <= 0) {
+		return func() {}
+	}
+	objs, err := c.Filter("ipam", "ip-addresses", map[string]interface{}{"vrf_id": vrf})
+	if err != nil {
+		c.logger.Debug("  → could not preload the IP addresses of vrf_id=%s, looking them up one by one: %v", parent, err)
+		return func() {}
+	}
+	c.components.put("ipam", "ip-addresses", "vrf_id", parent, "address", objs)
+	return func() { c.components.release("ipam", "ip-addresses", "vrf_id", parent) }
 }
 
 // PreloadedComponents returns the list PreloadComponents fetched for a parent,
