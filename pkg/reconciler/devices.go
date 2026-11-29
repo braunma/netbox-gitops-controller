@@ -926,7 +926,9 @@ func (dr *DeviceReconciler) createTemplateModuleBay(deviceID int, device *models
 		if err != nil {
 			return 0, false, fmt.Errorf("failed to create module bay %s: %w", name, err)
 		}
-		dr.logger.Success("  + %s: created module bay %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		if !dr.client.IsDryRun() { // a dry run has logged the request it did not send
+			dr.logger.Success("  + %s: created module bay %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		}
 		return utils.GetIDFromObject(obj), true, nil
 	}
 	return 0, false, nil

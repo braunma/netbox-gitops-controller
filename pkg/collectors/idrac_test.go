@@ -50,7 +50,7 @@ var fakeTree = map[string]string{
 	"/d/3":                `{"CapacityBytes":16000900608000}`,
 	redfishPowerPath: `{"PowerControl":[{"PowerConsumedWatts":412,"PowerMetrics":{"MaxConsumedWatts":655}}],
 		"PowerSupplies":[{"PowerCapacityWatts":1400,"Status":{"State":"Enabled"}},{"PowerCapacityWatts":1400,"Status":{"State":"Enabled"}},
-		{"PowerCapacityWatts":0,"Status":{"State":"Absent"}}]}`,
+		{"PowerCapacityWatts":0,"Status":{"State":"Absent"}},{"Status":{"State":null}}]}`,
 }
 
 func (f *fakeIDRAC) ServeHTTP(w http.ResponseWriter, r *http.Request) {

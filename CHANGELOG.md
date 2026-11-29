@@ -113,7 +113,33 @@ are about to run before applying a sync with pruning enabled.
   of being skipped for having two; a wildcard is written only where it is the
   address's one name.
 
+- **`netbox-gitops psu`: what the YAML lacks about PSUs, with the lines to
+  add.** It reads the YAML only and checks, per device type in use, that the
+  type has PSU bays or fixed power ports, that every device installs a PSU
+  in each bay, and that the installed module types are declared. With
+  `--library <clone of devicetype-library>` a type that declares nothing gets
+  the block from the library's entry for the same model (bays renamed to
+  `PSU-<n>`), devices get the module type their siblings install, and
+  `--write` copies the module types devices install from the library into
+  `definitions/module_type_library/`. The clone is a reference: nothing in it
+  is synced. `scan --library` uses the same clone to name the module type for
+  a PSU part the repository lacks. See
+  docs/WRITING_YAML.md#adding-psus-step-by-step.
+
 ### Fixed
+
+- **Review fixes to the power draw and PSU report.** `scan` no longer
+  derives an `allocated_draw` for an odd number of PSUs (2+1), where every
+  port got the whole load; it says so instead. PSU part numbers without the
+  leading zero or with a revision other than `A..` are recognised, a part
+  that cannot be read is named, module types declared as "Dell EMC" or
+  "Dell Inc." take part, and a declared PSU in a bay the BMC does not list is
+  a mismatch. A bay with no state and no data is not counted as a PSU. Power
+  port changes written before a failing port are reported. A dry run no
+  longer warns about missing power ports on a device whose PSU modules it
+  would install, nor logs bays and ports as created. A declared
+  `allocated_draw` dropped when a port is created is said. The editor schema
+  refuses negative draws.
 
 - **An unset variable in a dns source's `path:` no longer stops other
   commands.** `collectors.yaml` is shared, and the variable was expanded when

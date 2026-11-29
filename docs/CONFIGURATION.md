@@ -203,11 +203,33 @@ writes and what it never touches.
 | `--collectors-config <file>` | `COLLECTORS_CONFIG` | `<data-dir>/collectors.yaml` | The source configuration, shared with `collect`. |
 | `--custom-field-prefix <prefix>` | — | `hw_` | The prefix of the custom fields a scan owns. Nothing outside it is ever written. |
 | `--power-draw` | — | on | Sets `maximum_draw` and `allocated_draw` on the power ports of every scanned device whose YAML declares no `power:` block, from the PSUs the BMC reports. `--power-draw=false` leaves power ports alone. |
+| `--library <dir>` | `LIBRARY_CLONE` | none | A clone of the community device type library, looked up for PSU parts the repository has no module type for, so the suggested `modules:` line names the library's module type instead of `TODO`. Nothing from it is synced. |
 | `--strict` | — | off | Exit `1` when a selected host could not be scanned or a selected device is missing in NetBox. Without it those are warnings and the run exits `0`. |
 
 Exit `1` also means: the YAML does not load, two sources select the same
 device, a credential variable is unset, no `hw_` custom field is declared for
 devices, or NetBox refused a write.
+
+### `netbox-gitops psu`
+
+Says which PSU declarations the YAML lacks and prints the lines to add. It
+reads the YAML only: no NetBox, no BMC, no credentials. See
+[`WRITING_YAML.md`](WRITING_YAML.md#adding-psus-step-by-step) for the flow it
+is part of.
+
+```bash
+./netbox-gitops psu                                         # what is missing
+./netbox-gitops psu --library ../devicetype-library         # ... with defaults from the library
+./netbox-gitops psu --library ../devicetype-library --write # copy the PSU module types devices install
+```
+
+| Flag | Environment | Default | What it does |
+|---|---|---|---|
+| `--library <dir>` | `LIBRARY_CLONE` | none | A clone of [devicetype-library](https://github.com/netbox-community/devicetype-library): the directory holding `device-types/` and `module-types/`. Only the manufacturers of the device types in use are read. It is a reference: unlike `--devicetype-library` and `--moduletype-library`, nothing in it becomes part of the dataset or reaches NetBox. |
+| `--write` | — | off | Copies each PSU module type that a device installs and the repository does not declare from the library into the module type library of the data directory (`definitions/module_type_library/<Manufacturer>/`, or wherever `--moduletype-library` points). A file that is already there is left alone. Nothing else is ever written: the device type and inventory blocks are printed for you to paste. |
+
+It exits `0` whatever it finds, and `1` when the YAML does not load or the
+library is not a clone.
 
 ### `collectors.yaml`
 

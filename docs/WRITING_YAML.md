@@ -474,6 +474,57 @@ adds bays only when it creates a device).
 Then `scan` sets the measured draw on each port; see
 [INGEST.md](INGEST.md#power-draw-on-the-power-ports).
 
+#### Adding PSUs step by step
+
+`netbox-gitops psu` checks the three declarations above in the order they
+build on each other, and hands over the lines for whatever is missing. Give
+it a clone of the community library to take the defaults from; the clone is
+only read, and nothing in it is synced:
+
+```bash
+git clone --depth 1 https://github.com/netbox-community/devicetype-library ../devicetype-library
+./netbox-gitops psu --library ../devicetype-library
+```
+
+```
+1. Device types: a bay per PSU, or fixed power ports
+  ✗ poweredge-r7725 (4 devices): no PSU bays and no power ports
+    The library's Dell PowerEdge R7725 (device-types/Dell/PowerEdge-R7725.yaml) has 2 PSU bays. Add to the device type:
+        module_bays:
+          - { name: "PSU-1", position: "1" }
+          - { name: "PSU-2", position: "2" }
+  ✓ poweredge-r7615 (8 devices): 2 PSU bays
+
+2. PSU modules: which PSU sits in each bay of each device
+  ✗ poweredge-r7615: 2 of 8 devices with an empty PSU bay: srv-07, srv-08
+    Installed on this type so far: 7DWXY ×12. The same for these, in their modules:
+        modules:
+          - { name: "PSU-1", module_type: "7DWXY" }
+          - { name: "PSU-2", module_type: "7DWXY" }
+
+3. Module types: the PSUs the devices install
+  ✗ 7DWXY (installed 12 times): not declared. The library has it as module-types/Dell/7DWXY.yml (1400 W, iec-60320-c14).
+    --write copies it to definitions/module_type_library/Dell/7DWXY.yml
+```
+
+1. **Device types.** Your device types stay your own; only the PSU bays are
+   taken from the library's entry for the same model, renamed to `PSU-<n>`
+   with the slot as position whatever the library calls them. A switch with
+   fixed supplies gets a `power_ports:` block instead. Paste the block.
+2. **PSU modules.** Where other devices of the type already install PSUs, the
+   same module type is proposed for the ones that do not. Where none does,
+   the YAML cannot know the part: the lines come with `module_type: "TODO"`,
+   and `netbox-gitops scan --dry-run --library ../devicetype-library` prints
+   them filled in from each iDRAC, naming the library's module type for the
+   part even when the repository does not have it yet.
+3. **Module types.** Once devices install a PSU module type the repository
+   does not declare, `psu --library … --write` copies its file from the
+   library. This is the only thing the command writes.
+
+Run it again after each step; it ends with "Nothing to add" when every
+device type in use declares its PSUs and every device installs them. Without
+`--library` it names the same gaps without the defaults.
+
 **Without modules.** A device type may instead declare the PSUs as fixed
 `power_ports` with a `maximum_draw`; the sync then creates them on devices
 that lack them, and fills a draw NetBox holds no value for. Use one or the
