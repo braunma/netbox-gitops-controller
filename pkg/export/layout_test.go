@@ -226,3 +226,29 @@ func TestMergeIntoAFileOfCommentsStartsTheList(t *testing.T) {
 		t.Errorf("merged =\n%s\nwant\n%s", got, want)
 	}
 }
+
+// The blank line between two objects goes above the comment that heads the
+// second, not between that comment and its object.
+func TestEncodeKeepsAHeadCommentWithItsObject(t *testing.T) {
+	var doc yaml.Node
+	if err := yaml.Unmarshal([]byte("- name: a\n# about b\n- name: b\n"), &doc); err != nil {
+		t.Fatal(err)
+	}
+	got, err := encode(doc.Content[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "- name: a\n\n# about b\n- name: b\n"; string(got) != want {
+		t.Errorf("encode() = %q, want %q", got, want)
+	}
+}
+
+// A parked file is not the home of a kind: the sync does not read it.
+func TestHomeIgnoresParkedFiles(t *testing.T) {
+	if !matchesAny([]string{"_*.yaml"}, "definitions/extras/_draft.yaml") {
+		t.Error("a parked file is not recognized")
+	}
+	if matchesAny([]string{"_*.yaml"}, "definitions/extras/tags.yaml") {
+		t.Error("a file that is read counts as parked")
+	}
+}

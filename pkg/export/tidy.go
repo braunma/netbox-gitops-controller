@@ -42,8 +42,13 @@ type TidyResult struct {
 	Skipped []string
 }
 
-// IsExportFile reports whether a path, relative to the data directory, is a
-// file an export wrote under the old naming.
+// exportMark is in the header of every file an export wrote.
+const exportMark = `from NetBox by "netbox-gitops export`
+
+// IsExportFile reports whether a path, relative to the data directory, is
+// named like a file an export wrote under the old naming. The name alone does
+// not make it one: a hand-written imported-from-cmdb.yaml is named so too,
+// which is why Tidy also asks for the export's header (see exportMark).
 func IsExportFile(rel string) bool {
 	rel = filepath.ToSlash(rel)
 	ext := strings.ToLower(path.Ext(rel))
@@ -78,8 +83,10 @@ var tidyKinds = map[string]string{
 var perSite = map[string]bool{kindRack: true, kindVLANGroup: true, kindVLAN: true, kindPrefix: true}
 
 // Tidy plans the move. declared is the data directory as loaded (with the
-// export files in it); nothing is written.
-func Tidy(dataDir string, declared *loader.Dataset) (*TidyResult, error) {
+// export files in it); nothing is written. ignore are the loader's ignore
+// patterns: a parked file is neither sorted nor sorted into, because either
+// would change what the sync applies.
+func Tidy(dataDir string, declared *loader.Dataset, ignore []string) (*TidyResult, error) {
 	var sources []string
 	for _, top := range []string{"definitions", "inventory"} {
 		root := filepath.Join(dataDir, top)
@@ -113,7 +120,7 @@ func Tidy(dataDir string, declared *loader.Dataset) (*TidyResult, error) {
 		skip[s] = true
 	}
 	e := &exporter{
-		declared: indexDeclared(declared, false, dataDir, skip),
+		declared: indexDeclared(declared, false, dataDir, skip, ignore),
 		files:    map[string]*pendingFile{},
 		res:      &Result{Exported: map[string]int{}},
 		header:   tidyHeader,
@@ -132,6 +139,10 @@ func Tidy(dataDir string, declared *loader.Dataset) (*TidyResult, error) {
 
 	out := &TidyResult{}
 	for _, src := range sources {
+		if e.declared.parked(src) {
+			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: it matches an ignore pattern, so the sync does not apply it and sorting it would; left where it is", src))
+			continue
+		}
 		moves, err := e.tidyFile(dataDir, src, roles)
 		if err != nil {
 			out.Skipped = append(out.Skipped, fmt.Sprintf("%s: %v", src, err))
@@ -158,6 +169,9 @@ func (e *exporter) tidyFile(dataDir, src string, roles map[string]map[string]boo
 	content, err := os.ReadFile(filepath.Join(dataDir, filepath.FromSlash(src))) // #nosec G304 -- a file found under the data directory
 	if err != nil {
 		return nil, err
+	}
+	if !strings.Contains(string(content), exportMark) {
+		return nil, fmt.Errorf("it is named like an export file but does not carry the export's header, so it may be written by hand; left where it is")
 	}
 	var doc yaml.Node
 	if err := yaml.Unmarshal(content, &doc); err != nil {
@@ -230,6 +244,9 @@ func (e *exporter) tidyFile(dataDir, src string, roles map[string]map[string]boo
 		}
 		if IsExportFile(target) {
 			return nil, fmt.Errorf("entry %d (%s) would go to %s, which is an export file itself; left where it is", i+1, entryName(entry), target)
+		}
+		if e.declared.parked(target) {
+			return nil, fmt.Errorf("entry %d (%s) would go to %s, which matches an ignore pattern and would not be applied; left where it is", i+1, entryName(entry), target)
 		}
 		moves = append(moves, tidyMove{path: target, kind: kind, entry: entry})
 	}

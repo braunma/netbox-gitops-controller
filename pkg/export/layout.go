@@ -41,7 +41,7 @@ func (d *declaredIndex) noteHome(ds *loader.Dataset, dataDir, kind, site string,
 		return
 	}
 	rel := relOrigin(ds, dataDir, obj)
-	if rel == "" || d.skip[rel] {
+	if rel == "" || d.skip[rel] || d.parked(rel) {
 		return
 	}
 	key := homeKey(kind, site)
@@ -49,6 +49,23 @@ func (d *declaredIndex) noteHome(ds *loader.Dataset, dataDir, kind, site string,
 		d.homes[key] = map[string]bool{}
 	}
 	d.homes[key][rel] = true
+}
+
+// parked reports whether a file matches one of the loader's ignore patterns
+// (by its base name, as the loader matches them). The sync does not read such
+// a file, so an object put there would stop being applied, or never start.
+func (d declaredIndex) parked(rel string) bool {
+	return matchesAny(d.ignore, rel)
+}
+
+func matchesAny(patterns []string, rel string) bool {
+	base := path.Base(filepath.ToSlash(rel))
+	for _, pattern := range patterns {
+		if ok, err := path.Match(pattern, base); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 // relOrigin returns the file that declares obj, relative to the data
@@ -82,13 +99,13 @@ func (d *declaredIndex) noteTypeDirs(ds *loader.Dataset, dataDir string) {
 	dirOf := map[string]string{}
 	for _, dt := range ds.DeviceTypes {
 		rel := relOrigin(ds, dataDir, dt)
-		if rel == "" || d.skip[rel] || !strings.HasPrefix(rel, deviceTypesRoot+"/") {
+		if rel == "" || d.skip[rel] || d.parked(rel) || !strings.HasPrefix(rel, deviceTypesRoot+"/") {
 			continue
 		}
 		dirOf[dt.Slug] = path.Dir(rel)
 	}
 	for _, dev := range ds.Devices {
-		if rel := relOrigin(ds, dataDir, dev); rel == "" || d.skip[rel] {
+		if rel := relOrigin(ds, dataDir, dev); rel == "" || d.skip[rel] || d.parked(rel) {
 			continue
 		}
 		dir, ok := dirOf[dev.DeviceTypeSlug]
@@ -182,6 +199,8 @@ func (e *exporter) addNodes(p, kind string, entries []*yaml.Node) {
 		return
 	}
 	// Two kinds never share a file: the loader reads a folder as one kind.
+	ext := path.Ext(p)
+	stem := strings.TrimSuffix(p, ext)
 	for n := 2; ; n++ {
 		f, taken := e.files[p]
 		if !taken {
@@ -192,8 +211,7 @@ func (e *exporter) addNodes(p, kind string, entries []*yaml.Node) {
 		if f.kind == kind {
 			break
 		}
-		ext := path.Ext(p)
-		p = fmt.Sprintf("%s-%d%s", strings.TrimSuffix(p, ext), n, ext)
+		p = fmt.Sprintf("%s-%d%s", stem, n, ext)
 	}
 	e.files[p].entries = append(e.files[p].entries, entries...)
 	e.res.Exported[kind] += len(entries)
@@ -366,7 +384,17 @@ func encode(root *yaml.Node) ([]byte, error) {
 		isItem := strings.HasPrefix(line, item)
 		isList := root.Kind == yaml.MappingNode && !strings.HasPrefix(line, " ") && line != "defaults:"
 		if (isItem && seen) || isList {
-			out = append(out, "")
+			// The blank line goes above the comment that heads the object,
+			// not between the two: such a comment is written at the
+			// object's own indentation, where nothing of an object is.
+			at := len(out)
+			if isItem {
+				pad := item[:len(item)-2] + "#"
+				for at > 0 && strings.HasPrefix(out[at-1], pad) {
+					at--
+				}
+			}
+			out = append(out[:at], append([]string{""}, out[at:]...)...)
 		}
 		seen = seen || isItem
 		out = append(out, line)

@@ -4,6 +4,12 @@ package loader
 
 import (
 	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 )
@@ -169,6 +175,8 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 		})
 	}
 
+	load(PhaseDevices, dl.retiredDeviceFolder)
+
 	load(PhaseVirtualization, func() (e error) {
 		ds.ClusterTypes, e = dl.LoadClusterTypes("definitions/virtualization/cluster_types")
 		return
@@ -218,4 +226,46 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 		dl.logger.Debug("%s", line)
 	}
 	return ds, nil
+}
+
+// RetiredDeviceFolder held the server skeletons of the removed `ingest`
+// command and was loaded as a device folder. It no longer is.
+const RetiredDeviceFolder = "inventory/discovered/hardware"
+
+// retiredDeviceFolder fails the load while RetiredDeviceFolder still holds a
+// file that is not parked. Its devices were declared before and are not any
+// more; loading on in silence would let a --prune sync delete them from
+// NetBox. A parked file there (a skeleton nobody finished) declares nothing
+// the sync ever applied, and is left alone.
+func (dl *DataLoader) retiredDeviceFolder() error {
+	root := filepath.Join(dl.basePath, RetiredDeviceFolder)
+	var left []string
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) && p == root {
+				return fs.SkipAll
+			}
+			return err
+		}
+		ext := strings.ToLower(filepath.Ext(p))
+		if d.IsDir() || (ext != ".yaml" && ext != ".yml") {
+			return nil
+		}
+		for _, pattern := range append(append([]string{}, DefaultIgnorePatterns...), dl.ignorePatterns...) {
+			if ok, err := filepath.Match(pattern, filepath.Base(p)); err == nil && ok {
+				return nil
+			}
+		}
+		left = append(left, p)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if len(left) == 0 {
+		return nil
+	}
+	sort.Strings(left)
+	return fmt.Errorf("%s is no longer loaded, and it still holds %d file(s) (%s): move the devices into inventory/hardware/, or a --prune sync would delete them from NetBox",
+		RetiredDeviceFolder, len(left), strings.Join(left, ", "))
 }

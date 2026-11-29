@@ -30,6 +30,9 @@ type declaredIndex struct {
 	// skip are files (relative to the data directory) that say nothing
 	// about where a kind lives: the ones being sorted away (see Tidy).
 	skip map[string]bool
+	// ignore are the loader's ignore patterns: a file they match is parked,
+	// so the sync does not read it and it is never where objects are put.
+	ignore []string
 	// typeDirs holds, per device role, the folders of the device types
 	// that role's devices use; see deviceTypeDir.
 	typeDirs map[string]map[string]bool
@@ -37,7 +40,7 @@ type declaredIndex struct {
 
 func (d declaredIndex) has(kind, key string) bool { return !d.all && d.keys[kind][key] }
 
-func indexDeclared(ds *loader.Dataset, all bool, dataDir string, skip map[string]bool) declaredIndex {
+func indexDeclared(ds *loader.Dataset, all bool, dataDir string, skip map[string]bool, ignore []string) declaredIndex {
 	d := declaredIndex{
 		all:            all,
 		keys:           map[string]map[string]bool{},
@@ -45,6 +48,7 @@ func indexDeclared(ds *loader.Dataset, all bool, dataDir string, skip map[string
 		moduleTypeSlug: map[string]string{},
 		homes:          map[string]map[string]bool{},
 		skip:           skip,
+		ignore:         ignore,
 		typeDirs:       map[string]map[string]bool{},
 	}
 	add := func(kind, key string) {

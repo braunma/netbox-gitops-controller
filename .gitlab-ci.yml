@@ -369,10 +369,11 @@ e2e:
     - tests/e2e/changed.sh
     - echo "🔁 Applying this repository's own data and checking its conventions..."
     - tests/e2e/repo-data.sh
-    - echo "🔁 IPAM through its lifecycle: renames, change-based and full syncs, drift, every prune path..."
+    # Quoted as a whole: a plain "- echo ...: ..." is a YAML mapping, not a string.
+    - 'echo "🔁 IPAM through its lifecycle: renames, change-based and full syncs, drift, every prune path..."'
     - tests/e2e/ipam.sh
     - tests/e2e/tags.sh
-    - echo "🔁 Rack power: panels, feeds, the cables from the PSUs, and their prune..."
+    - 'echo "🔁 Rack power: panels, feeds, the cables from the PSUs, and their prune..."'
     - tests/e2e/power.sh
   rules:
     - if: $RUN_E2E != "true"
@@ -921,21 +922,27 @@ idrac_scan:
       FLAGS="--write-power"
       if [ -n "${SCAN_SOURCES}" ]; then FLAGS="${FLAGS} --source ${SCAN_SOURCES}"; fi
       if [ "${SCAN_DRY_RUN}" = "true" ]; then FLAGS="${FLAGS} --dry-run"; fi
-      ./netbox-gitops scan ${FLAGS} > scan-report.txt 2>&1 \
-        || { cat scan-report.txt; echo "❌ scan failed."; exit 1; }
+      # A scan that fails for one device has still written the others, to
+      # NetBox and to the YAML. So what it measured is proposed all the same,
+      # and the job fails at its end.
+      STATUS=0
+      ./netbox-gitops scan ${FLAGS} > scan-report.txt 2>&1 || STATUS=$?
       cat scan-report.txt
+      if [ "${STATUS}" != "0" ]; then
+        echo "❌ scan failed (exit ${STATUS}); what it did write is still proposed below."
+      fi
 
       # -f: /definitions/ and /inventory/* are in .gitignore.
       if [ -d inventory ]; then git add -f -- inventory/; fi
       if git diff --cached --quiet; then
         echo "✅ Nothing to add: every scanned device declares its draw, or none was measured."
-        exit 0
+        exit "${STATUS}"
       fi
       git diff --cached > scan-power.patch
 
       if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
         echo "⚠️  GITOPS_PUSH_TOKEN is not set: download scan-power.patch from the job artifacts and apply it with git apply."
-        exit 0
+        exit "${STATUS}"
       fi
 
       git config user.email "gitops-bot@example.com"
@@ -958,6 +965,7 @@ idrac_scan:
         -o merge_request.description="Written by \`idrac_scan\`: the draw each BMC reported, for the devices that declare none. Once merged, the YAML owns these values. The scan report is at the end of the job log and in its artifacts." \
         "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
         "HEAD:${SCAN_BRANCH}"
+      exit "${STATUS}"
   artifacts:
     when: always
     paths:

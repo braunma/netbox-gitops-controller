@@ -12,6 +12,36 @@ are about to run before applying a sync with pruning enabled.
 
 ## [Unreleased]
 
+### Fixed
+
+- **`export` and `tidy` no longer put objects into a parked file.** A file an
+  ignore pattern matches (`_*.yaml`, `--ignore-file`, `IGNORED_FILES`) counted
+  as the file that "holds a kind", so objects were added or sorted into a file
+  the sync does not read; sorted there by `tidy`, a `--prune` sync would have
+  deleted them from NetBox. `tidy` also leaves an export file alone that an
+  ignore pattern parks, and its check now compares what the sync applies as
+  well as what the directory declares.
+- **`tidy` only sorts files that carry the export's header.** A hand-written
+  file that is merely named `imported*.yaml` is left and named in the report.
+- **`export`: a file that steps aside as `<name>-2.yaml` can no longer land on
+  another file of the same export** (sites `dc` and `dc-2`) and overwrite it.
+- **`export --out <elsewhere>`** writes the whole of a repository file with
+  the exported objects added, where it used to write a file of that name with
+  the new objects only: copied over the repository's file, that would have
+  undeclared everything in it.
+- **A load fails while `inventory/discovered/hardware/` still holds a file
+  that is not parked**, instead of no longer declaring its devices in silence
+  (see "Removed" below). Move the devices into `inventory/hardware/`.
+- **`idrac_scan` proposes what a scan measured even when the scan failed for
+  some device**, and fails afterwards; before, it stopped without a merge
+  request although NetBox and the YAML were written.
+- **`.gitlab-ci.yml`: the `e2e` job's script is valid again.** Two `echo`
+  lines containing `: ` were read as YAML mappings, so GitLab rejected the
+  whole file ("script config should be a string or a nested array of
+  strings").
+- The blank line `export` and `tidy` put between two objects goes above the
+  comment that heads the second one, not between the comment and its object.
+
 ### Changed
 
 - **`export` writes into the repository's layout instead of `imported*.yaml`.**
