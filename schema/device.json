@@ -276,7 +276,7 @@
         },
         "power": {
           "$ref": "#/definitions/PowerDraw",
-          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone."
+          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone. feeds: the feeds of the rack the ports are cabled to."
         },
         "rack": {
           "description": "Short for rack_slug.",
@@ -441,7 +441,7 @@
         },
         "power": {
           "$ref": "#/definitions/PowerDrawEntry",
-          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone."
+          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone. feeds: the feeds of the rack the ports are cabled to."
         },
         "rack": {
           "description": "Short for rack_slug.",
@@ -624,7 +624,7 @@
         },
         "power": {
           "$ref": "#/definitions/PowerDrawEntry",
-          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone."
+          "description": "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone. feeds: the feeds of the rack the ports are cabled to."
         },
         "rack": {
           "description": "Short for rack_slug.",
@@ -1369,6 +1369,13 @@
           "minimum": 0,
           "type": "integer"
         },
+        "feeds": {
+          "description": "Feeds of the device's rack its power ports are cabled to, in turn: with [\"A\", \"B\"], PSU-1 goes to feed A, PSU-2 to B, PSU-3 to A again.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "maximum_draw": {
           "minimum": 0,
           "type": "integer"
@@ -1382,6 +1389,13 @@
         "allocated_draw": {
           "minimum": 0,
           "type": "integer"
+        },
+        "feeds": {
+          "description": "Feeds of the device's rack its power ports are cabled to, in turn: with [\"A\", \"B\"], PSU-1 goes to feed A, PSU-2 to B, PSU-3 to A again.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         },
         "maximum_draw": {
           "minimum": 0,

@@ -513,6 +513,7 @@ func (c *checker) checkDeviceCustomFields() {
 // device with modules is left alone: a PSU may be a module with its own port.
 func (c *checker) checkDevicePower() {
 	for _, d := range c.ds.Devices {
+		c.checkDeviceFeeds(d)
 		if d.Power == nil || len(d.Modules) > 0 {
 			continue
 		}
@@ -523,6 +524,37 @@ func (c *checker) checkDevicePower() {
 		c.add(Warning, "power-without-ports", deviceRef(d.Name),
 			"declares power but has no power ports to set it on: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
 			d.DeviceTypeSlug)
+	}
+}
+
+// checkDeviceFeeds reports a device whose power.feeds names a feed its rack
+// does not declare: the sync would find no feed to cable the port to.
+func (c *checker) checkDeviceFeeds(d *models.DeviceConfig) {
+	if d.Power == nil || len(d.Power.Feeds) == 0 || d.RackSlug == "" {
+		return
+	}
+	var rack *models.Rack
+	for _, r := range c.ds.Racks {
+		if (r.Slug == d.RackSlug || r.Name == d.RackSlug) && (d.SiteSlug == "" || r.SiteSlug == d.SiteSlug) {
+			rack = r
+			break
+		}
+	}
+	if rack == nil {
+		return // an unknown rack is reported by the reference check
+	}
+	if rack.Power == nil {
+		c.add(Error, "unknown-power-feed", deviceRef(d.Name),
+			"power.feeds names %s, but rack %s declares no power: give the rack (or its file's defaults) a power block with panel, feeds, voltage and watts",
+			strings.Join(d.Power.Feeds, ", "), d.RackSlug)
+		return
+	}
+	for _, f := range d.Power.Feeds {
+		if !slices.Contains(rack.Power.Feeds, f) {
+			c.add(Error, "unknown-power-feed", deviceRef(d.Name),
+				"power.feeds names %q, but rack %s has the feeds %s",
+				f, d.RackSlug, strings.Join(rack.Power.Feeds, ", "))
+		}
 	}
 }
 

@@ -130,6 +130,9 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 		if key == "dcim/cables" {
 			f.setCableRefLocked(obj, map[string]interface{}{"id": f.nextID})
 		}
+		if key == "dcim/cables" {
+			f.refreshPowerPeersLocked()
+		}
 		// NetBox derives an IP address's family from the address; the
 		// primary IP logic reads it to pick primary_ip4 or primary_ip6.
 		if key == "ipam/ip-addresses" {
@@ -161,6 +164,9 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 			}
 			obj[k] = v
 		}
+		if key == "dcim/cables" {
+			f.refreshPowerPeersLocked()
+		}
 		json.NewEncoder(w).Encode(obj)
 
 	case r.Method == "DELETE":
@@ -175,6 +181,9 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 				f.store[key] = append(objs[:i], objs[i+1:]...)
 				break
 			}
+		}
+		if key == "dcim/cables" {
+			f.refreshPowerPeersLocked()
 		}
 		w.WriteHeader(http.StatusNoContent)
 
@@ -266,6 +275,51 @@ func (f *fakeNetBox) setCableRefLocked(cable client.Object, ref interface{}) {
 			}
 			if port := f.findLocked(storeKey, utils.GetIDFromObject(tm["object_id"])); port != nil {
 				port["cable"] = ref
+			}
+		}
+	}
+}
+
+// refreshPowerPeersLocked recomputes what NetBox derives from the cables of
+// power feeds: the `cable` of each feed and, on every power port at the other
+// end, `cable`, `link_peers_type` and `link_peers`. A port cabled to anything
+// else (seeded by a test) is left as it is.
+func (f *fakeNetBox) refreshPowerPeersLocked() {
+	for _, port := range f.store["dcim/power-ports"] {
+		if t, _ := port["link_peers_type"].(string); t == "dcim.powerfeed" {
+			port["cable"], port["link_peers_type"], port["link_peers"] = nil, nil, []interface{}{}
+		}
+	}
+	for _, feed := range f.store["dcim/power-feeds"] {
+		feed["cable"] = nil
+	}
+	ids := func(cable client.Object, side, objectType string) []int {
+		var out []int
+		terms, _ := cable[side].([]interface{})
+		for _, term := range terms {
+			tm, _ := term.(map[string]interface{})
+			if t, _ := tm["object_type"].(string); t == objectType {
+				out = append(out, utils.GetIDFromObject(tm["object_id"]))
+			}
+		}
+		return out
+	}
+	for _, cable := range f.store["dcim/cables"] {
+		ref := map[string]interface{}{"id": float64(utils.GetIDFromObject(cable))}
+		for _, sides := range [][2]string{{"a_terminations", "b_terminations"}, {"b_terminations", "a_terminations"}} {
+			for _, feedID := range ids(cable, sides[0], "dcim.powerfeed") {
+				feed := f.findLocked("dcim/power-feeds", feedID)
+				if feed == nil {
+					continue
+				}
+				feed["cable"] = ref
+				for _, portID := range ids(cable, sides[1], "dcim.powerport") {
+					if port := f.findLocked("dcim/power-ports", portID); port != nil {
+						port["cable"] = ref
+						port["link_peers_type"] = "dcim.powerfeed"
+						port["link_peers"] = []interface{}{map[string]interface{}{"id": float64(feedID), "name": feed["name"]}}
+					}
+				}
 			}
 		}
 	}

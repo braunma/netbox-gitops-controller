@@ -1,0 +1,404 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package reconciler
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/models"
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
+)
+
+// feedFullUtilization is the max_utilization a feed is created with. NetBox
+// multiplies a feed's volts and amperes by it, and defaults it to 80; the
+// YAML declares what a feed delivers, so nothing is taken off.
+const feedFullUtilization = 100
+
+const (
+	typePowerFeed = "dcim.powerfeed"
+	typePowerPort = "dcim.powerport"
+)
+
+// reconcileRackPower creates what a rack's `power:` block declares: the power
+// panel at the rack's site and one feed per declared name. panels holds the
+// panels this run has applied already, by site and name, so the racks of a
+// site share one request.
+func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, panels map[string]int) error {
+	p := rack.Power
+	if p == nil {
+		return nil
+	}
+
+	panelKey := fmt.Sprintf("%d/%s", siteID, p.Panel)
+	panelID, done := panels[panelKey]
+	if !done {
+		obj, err := fr.client.Apply("dcim", "power-panels",
+			map[string]interface{}{"site_id": siteID, "name": p.Panel},
+			map[string]interface{}{"site": siteID, "name": p.Panel})
+		if err != nil {
+			return fmt.Errorf("failed to reconcile power panel %s of rack %s: %w", p.Panel, rack.Name, err)
+		}
+		panelID = utils.GetIDFromObject(obj)
+		panels[panelKey] = panelID
+	}
+
+	amperage := p.FeedAmperage()
+	if p.Watts > 0 && p.FeedWatts() != p.Watts {
+		fr.logger.Debug("  %s: %d W per feed at %d V is %d A, which NetBox shows as %d W",
+			rack.Name, p.Watts, p.Voltage, amperage, p.FeedWatts())
+	}
+	for _, feed := range p.Feeds {
+		name := models.FeedName(rack.Name, feed)
+		payload := map[string]interface{}{
+			"power_panel":     panelID,
+			"rack":            rackID,
+			"name":            name,
+			"voltage":         p.Voltage,
+			"amperage":        amperage,
+			"max_utilization": feedFullUtilization,
+		}
+		if p.Phase != "" {
+			payload["phase"] = p.Phase
+		}
+		if _, err := fr.client.Apply("dcim", "power-feeds",
+			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {
+			return fmt.Errorf("failed to reconcile power feed %s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// feedWish is one device that declares power.feeds, kept until every device
+// and its ports exist.
+type feedWish struct {
+	device   *models.DeviceConfig
+	deviceID int
+}
+
+// feedCable is the one cable of a power feed as this run found it and as it
+// should be. A feed takes a single cable, whose other end holds every power
+// port fed from it.
+type feedCable struct {
+	feedID   int
+	feedName string
+	cable    client.Object // nil when the feed has no cable yet
+	// feedSide is "a" or "b": the end of the existing cable the feed is on.
+	feedSide string
+	// had are the ports on the cable when the run read it; want is what it
+	// should hold.
+	had  map[int]bool
+	want map[int]bool
+}
+
+// reconcileFeedCables cables the power ports of the devices that declare
+// power.feeds to the feeds of their rack: the ports in the order of their
+// names, the feeds in turn.
+//
+// Only the ports of those devices are moved. A port another device (or a
+// person) put on a feed's cable stays there, and a port cabled to something
+// that is not a feed, a PDU outlet for one, is reported and left alone: that
+// cabling is more exact than a feed list.
+func (dr *DeviceReconciler) reconcileFeedCables() error {
+	if len(dr.feedWishes) == 0 {
+		return nil
+	}
+	dr.logger.Info("Cabling the power ports of %d devices to their rack's feeds...", len(dr.feedWishes))
+
+	feedsByRack := map[int]map[string]client.Object{} // rack ID → feed name → feed
+	cables := map[int]*feedCable{}                    // feed ID → its cable
+	var order []int                                   // feed IDs, in the order first met
+
+	loadCable := func(feed client.Object) (*feedCable, error) {
+		id := utils.GetIDFromObject(feed)
+		if fc, ok := cables[id]; ok {
+			return fc, nil
+		}
+		name, _ := feed["name"].(string)
+		fc := &feedCable{feedID: id, feedName: name, feedSide: "a", had: map[int]bool{}, want: map[int]bool{}}
+		if ref, ok := feed["cable"].(map[string]interface{}); ok {
+			cable, err := dr.client.Get("dcim", "cables", utils.GetIDFromObject(ref))
+			if err != nil {
+				return nil, fmt.Errorf("failed to read the cable of power feed %s: %w", name, err)
+			}
+			fc.cable = cable
+			if hasTermination(cable, "b", typePowerFeed, id) {
+				fc.feedSide = "b"
+			}
+			for _, portID := range terminationIDs(cable, otherSide(fc.feedSide), typePowerPort) {
+				fc.had[portID], fc.want[portID] = true, true
+			}
+		}
+		cables[id] = fc
+		order = append(order, id)
+		return fc, nil
+	}
+
+	for _, wish := range dr.feedWishes {
+		device := wish.device
+		if wish.deviceID == 0 {
+			dr.logger.DryRun("CREATE", "Power cables: %s to feeds %s of rack %s",
+				device.Name, strings.Join(device.Power.Feeds, ", "), device.RackSlug)
+			continue
+		}
+		obj, err := dr.client.Get("dcim", "devices", wish.deviceID)
+		if err != nil {
+			return fmt.Errorf("failed to read device %s: %w", device.Name, err)
+		}
+		rack, _ := obj["rack"].(map[string]interface{})
+		rackID := utils.GetIDFromObject(rack)
+		if rackID == 0 {
+			dr.logger.Warning("%s declares power.feeds but is in no rack in NetBox; its power ports are not cabled", device.Name)
+			continue
+		}
+		rackName, _ := rack["name"].(string)
+
+		feeds, ok := feedsByRack[rackID]
+		if !ok {
+			list, err := dr.client.Filter("dcim", "power-feeds", map[string]interface{}{"rack_id": rackID})
+			if err != nil {
+				return fmt.Errorf("failed to list the power feeds of rack %s: %w", rackName, err)
+			}
+			feeds = make(map[string]client.Object, len(list))
+			for _, f := range list {
+				name, _ := f["name"].(string)
+				feeds[name] = f
+			}
+			feedsByRack[rackID] = feeds
+		}
+
+		ports, err := dr.client.Filter("dcim", "power-ports", map[string]interface{}{"device_id": wish.deviceID})
+		if err != nil {
+			return fmt.Errorf("failed to list the power ports of %s: %w", device.Name, err)
+		}
+		if len(ports) == 0 {
+			if dr.client.IsDryRun() {
+				dr.logger.DryRun("CREATE", "Power cables: %s to feeds %s of rack %s",
+					device.Name, strings.Join(device.Power.Feeds, ", "), rackName)
+			} else {
+				dr.logger.Warning("%s declares power.feeds but has no power ports in NetBox; install its PSU modules or give device type %s power_ports",
+					device.Name, device.DeviceTypeSlug)
+			}
+			continue
+		}
+		sort.Slice(ports, func(i, j int) bool { return naturalLess(portName(ports[i]), portName(ports[j])) })
+
+		for i, port := range ports {
+			declared := device.Power.Feeds[i%len(device.Power.Feeds)]
+			feedName := models.FeedName(rackName, declared)
+			feed, ok := feeds[feedName]
+			if !ok {
+				if dr.client.IsDryRun() {
+					dr.logger.DryRun("CREATE", "Power cable: %s[%s] to feed %s", device.Name, portName(port), feedName)
+				} else {
+					dr.logger.Warning("%s %s: rack %s has no power feed %s in NetBox; run the foundation phase so the rack's power block is applied",
+						device.Name, portName(port), rackName, feedName)
+				}
+				continue
+			}
+			target, err := loadCable(feed)
+			if err != nil {
+				return err
+			}
+			portID := utils.GetIDFromObject(port)
+
+			// Where the port is now.
+			peerType, _ := port["link_peers_type"].(string)
+			peers, _ := port["link_peers"].([]interface{})
+			if port["cable"] != nil && len(peers) > 0 {
+				peer, _ := peers[0].(map[string]interface{})
+				if peerType != typePowerFeed {
+					peerName, _ := peer["name"].(string)
+					dr.logger.Warning("%s %s is cabled to %s, not to a power feed; left as it is (power.feeds would put it on %s)",
+						device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+					continue
+				}
+				if current := utils.GetIDFromObject(peer); current != target.feedID {
+					// On another feed: take it off there first. The peer as a
+					// link peer carries no cable, so read the feed.
+					other, err := dr.client.Get("dcim", "power-feeds", current)
+					if err != nil {
+						return fmt.Errorf("failed to read the power feed %s %s is on: %w", device.Name, portName(port), err)
+					}
+					from, err := loadCable(other)
+					if err != nil {
+						return err
+					}
+					delete(from.want, portID)
+				}
+			}
+			target.want[portID] = true
+		}
+	}
+
+	// Two passes: a port has one cable, so it must be off its old feed before
+	// it goes onto the new one.
+	for _, id := range order {
+		if err := dr.applyFeedCable(cables[id], true); err != nil {
+			return err
+		}
+	}
+	for _, id := range order {
+		if err := dr.applyFeedCable(cables[id], false); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// applyFeedCable brings a feed's cable to the ports it should hold. With
+// removalsOnly it only takes ports off; the second call puts the new ones on.
+func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) error {
+	ports := make([]int, 0, len(fc.want))
+	for id := range fc.want {
+		if removalsOnly && !fc.had[id] {
+			continue
+		}
+		ports = append(ports, id)
+	}
+	sort.Ints(ports)
+
+	if fc.cable == nil {
+		if removalsOnly || len(ports) == 0 {
+			return nil
+		}
+		payload := map[string]interface{}{
+			"a_terminations": terminations(typePowerFeed, []int{fc.feedID}),
+			"b_terminations": terminations(typePowerPort, ports),
+			"status":         "connected",
+		}
+		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
+		created, err := dr.client.Create("dcim", "cables", payload)
+		if err != nil {
+			return fmt.Errorf("failed to cable power feed %s: %w", fc.feedName, err)
+		}
+		dr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
+		if !dr.client.IsDryRun() {
+			dr.logger.Success("  + power feed %s: cabled to %d power ports", fc.feedName, len(ports))
+		}
+		fc.cable, fc.had = created, setOf(ports)
+		return nil
+	}
+
+	cableID := utils.GetIDFromObject(fc.cable)
+	if !removalsOnly {
+		dr.cableReconciler.claim(fc.cable)
+	}
+	if sameSet(fc.had, ports) {
+		return nil
+	}
+	if len(ports) == 0 {
+		// A feed's cable with nothing on it is no cable.
+		if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
+			return fmt.Errorf("failed to remove the cable of power feed %s: %w", fc.feedName, err)
+		}
+		dr.logger.Info("  - power feed %s: no power port left on it, cable removed", fc.feedName)
+		fc.cable, fc.had = nil, map[int]bool{}
+		return nil
+	}
+	// Both ends are sent: NetBox replaces the terminations it is given.
+	update := map[string]interface{}{
+		fc.feedSide + "_terminations":            terminations(typePowerFeed, []int{fc.feedID}),
+		otherSide(fc.feedSide) + "_terminations": terminations(typePowerPort, ports),
+	}
+	if err := dr.client.Update("dcim", "cables", cableID, update); err != nil {
+		return fmt.Errorf("failed to update the cable of power feed %s: %w", fc.feedName, err)
+	}
+	dr.logger.Info("  ⟳ power feed %s: %d → %d power ports", fc.feedName, len(fc.had), len(ports))
+	fc.had = setOf(ports)
+	return nil
+}
+
+func otherSide(side string) string {
+	if side == "a" {
+		return "b"
+	}
+	return "a"
+}
+
+func terminations(objectType string, ids []int) []map[string]interface{} {
+	out := make([]map[string]interface{}, 0, len(ids))
+	for _, id := range ids {
+		out = append(out, map[string]interface{}{"object_type": objectType, "object_id": id})
+	}
+	return out
+}
+
+// terminationIDs returns the IDs of the objects of one type on one end of a
+// fetched cable.
+func terminationIDs(cable client.Object, side, objectType string) []int {
+	list, _ := cable[side+"_terminations"].([]interface{})
+	var ids []int
+	for _, t := range list {
+		m, ok := t.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		if ot, _ := m["object_type"].(string); ot != objectType {
+			continue
+		}
+		if n, ok := m["object_id"].(float64); ok {
+			ids = append(ids, int(n))
+		}
+	}
+	return ids
+}
+
+func hasTermination(cable client.Object, side, objectType string, id int) bool {
+	for _, got := range terminationIDs(cable, side, objectType) {
+		if got == id {
+			return true
+		}
+	}
+	return false
+}
+
+func setOf(ids []int) map[int]bool {
+	out := make(map[int]bool, len(ids))
+	for _, id := range ids {
+		out[id] = true
+	}
+	return out
+}
+
+func sameSet(have map[int]bool, ids []int) bool {
+	if len(have) != len(ids) {
+		return false
+	}
+	for _, id := range ids {
+		if !have[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// naturalLess orders names so that the number at their end counts as a
+// number: PSU-2 before PSU-10.
+func naturalLess(a, b string) bool {
+	ap, an := splitTrailingNumber(a)
+	bp, bn := splitTrailingNumber(b)
+	if ap != bp {
+		return ap < bp
+	}
+	if an != bn {
+		return an < bn
+	}
+	return a < b
+}
+
+func splitTrailingNumber(s string) (prefix string, n int) {
+	i := len(s)
+	for i > 0 && s[i-1] >= '0' && s[i-1] <= '9' {
+		i--
+	}
+	if i == len(s) || len(s)-i > 9 {
+		return s, -1
+	}
+	for _, c := range s[i:] {
+		n = n*10 + int(c-'0')
+	}
+	return s[:i], n
+}

@@ -2,6 +2,8 @@
 
 package models
 
+import "math"
+
 // Site represents a NetBox site
 type Site struct {
 	Name string `yaml:"name" json:"name"`
@@ -37,6 +39,85 @@ type Rack struct {
 	Tenant      string   `yaml:"tenant,omitempty" json:"tenant,omitempty"`
 	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	// Power is what the rack is supplied with: its power feeds and what each
+	// can deliver. See RackPower.
+	Power *RackPower `yaml:"power,omitempty" json:"power,omitempty"`
+}
+
+// RackPower is the power supply of a rack: the feeds that reach it and what
+// each one delivers. The sync creates the power panel at the rack's site and
+// one NetBox power feed per name in Feeds, called "<rack name>-<feed>".
+//
+// The capacity is given per feed, as Watts or as Amperage. With an A and a B
+// feed, each one is declared with the whole rack: either carries all of it
+// when the other fails, which is also how a device's draw is declared (see
+// PowerDraw).
+//
+// NetBox stores a feed as volts and amperes, so Watts is converted with the
+// declared Voltage (and Phase) to whole amperes, and the feed's
+// max_utilization is set to 100 so that it delivers what is declared.
+type RackPower struct {
+	// Panel is the name of the power panel the feeds come from. It is
+	// created at the rack's site.
+	Panel string `yaml:"panel" json:"panel"`
+	// Feeds are the names of the rack's feeds, e.g. ["A", "B"]. A device in
+	// the rack names them in its own power.feeds.
+	Feeds []string `yaml:"feeds" json:"feeds"`
+	// Voltage of each feed in volts, e.g. 230.
+	Voltage int `yaml:"voltage" json:"voltage"`
+	// Phase is "single-phase" or "three-phase". Left out, NetBox makes the
+	// feed single-phase.
+	Phase string `yaml:"phase,omitempty" json:"phase,omitempty"`
+	// Watts is what each feed delivers. Set this or Amperage.
+	Watts int `yaml:"watts,omitempty" json:"watts,omitempty"`
+	// Amperage is the rating of each feed in amperes, for a rack whose
+	// circuits are known. Set this or Watts.
+	Amperage int `yaml:"amperage,omitempty" json:"amperage,omitempty"`
+}
+
+// PhaseThree is the RackPower phase of a three-phase feed.
+const PhaseThree = "three-phase"
+
+// FeedPhases are the phases a power feed can have.
+var FeedPhases = []string{"single-phase", PhaseThree}
+
+// phaseFactor is what a three-phase feed delivers over a single-phase one of
+// the same voltage and amperage, as NetBox computes it.
+const phaseFactor = 1.732
+
+// FeedAmperage is the amperage each feed is created with: the declared one,
+// or Watts converted with the voltage and phase, rounded to whole amperes
+// (at least 1).
+func (p *RackPower) FeedAmperage() int {
+	if p.Amperage > 0 || p.Voltage <= 0 {
+		return p.Amperage
+	}
+	a := int(math.Round(float64(p.Watts) / p.perAmpere()))
+	if a < 1 && p.Watts > 0 {
+		a = 1
+	}
+	return a
+}
+
+// FeedWatts is what NetBox shows each feed to deliver: volts times amperes,
+// times 1.732 on three phases. It differs from Watts by the rounding to
+// whole amperes.
+func (p *RackPower) FeedWatts() int {
+	return int(math.Round(float64(p.FeedAmperage()) * p.perAmpere()))
+}
+
+func (p *RackPower) perAmpere() float64 {
+	v := float64(p.Voltage)
+	if p.Phase == PhaseThree {
+		v *= phaseFactor
+	}
+	return v
+}
+
+// FeedName is the NetBox name of a rack's feed: a feed is unique within its
+// power panel, and a panel serves every rack of a site.
+func FeedName(rackName, feed string) string {
+	return rackName + "-" + feed
 }
 
 // Role represents a device role

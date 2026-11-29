@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package reconciler
+
+import (
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/models"
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
+)
+
+func poweredRack() *models.Rack {
+	return &models.Rack{Name: "R01", Slug: "r01", SiteSlug: "berlin-dc",
+		Power: &models.RackPower{Panel: "berlin-dc", Feeds: []string{"A", "B"}, Voltage: 230, Watts: 15000}}
+}
+
+// A rack's power block becomes one panel at its site and a feed per name,
+// sized to the declared watts; a second run writes nothing.
+func TestRackPowerCreatesPanelAndFeeds(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, _, _ := seedDeviceFoundation(t, f, c)
+	fr := NewFoundationReconciler(c)
+	second := poweredRack()
+	second.Name, second.Slug = "R02", "r02"
+
+	if err := fr.ReconcileRacks([]*models.Rack{poweredRack(), second}); err != nil {
+		t.Fatalf("ReconcileRacks() error = %v", err)
+	}
+	panels := f.objects("dcim", "power-panels")
+	if len(panels) != 1 || panels[0]["name"] != "berlin-dc" || utils.GetIDFromObject(panels[0]["site"]) != siteID {
+		t.Fatalf("expected one panel berlin-dc at the site, got %v", panels)
+	}
+	var names []string
+	for _, feed := range f.objects("dcim", "power-feeds") {
+		names = append(names, feed["name"].(string))
+		if got := drawValue(feed["amperage"]); got != 65 {
+			t.Errorf("%s amperage = %d, want 65 (15000 W at 230 V)", feed["name"], got)
+		}
+		if got := drawValue(feed["max_utilization"]); got != 100 {
+			t.Errorf("%s max_utilization = %d, want 100", feed["name"], got)
+		}
+		if _, sent := feed["phase"]; sent {
+			t.Errorf("%s was sent a phase the YAML does not declare", feed["name"])
+		}
+	}
+	sort.Strings(names)
+	if got := strings.Join(names, " "); got != "R01-A R01-B R02-A R02-B" {
+		t.Errorf("feeds = %s", got)
+	}
+
+	f.resetMutations()
+	if err := fr.ReconcileRacks([]*models.Rack{poweredRack(), second}); err != nil {
+		t.Fatalf("second ReconcileRacks() error = %v", err)
+	}
+	f.requireMutationCount(t, 0)
+}
+
+// seedFedRack seeds rack R01 with feeds A and B and returns their IDs.
+func seedFedRack(t *testing.T, f *fakeNetBox, c *client.NetBoxClient) (siteID int, rack client.Object, feedA, feedB int) {
+	t.Helper()
+	siteID, _, _ = seedDeviceFoundation(t, f, c)
+	rack = f.seed("dcim", "racks", client.Object{"name": "R01", "site": siteID})
+	a := f.seed("dcim", "power-feeds", client.Object{"name": "R01-A", "rack": utils.GetIDFromObject(rack)})
+	b := f.seed("dcim", "power-feeds", client.Object{"name": "R01-B", "rack": utils.GetIDFromObject(rack)})
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+	return siteID, rack, utils.GetIDFromObject(a), utils.GetIDFromObject(b)
+}
+
+// seedRackedServer seeds a device in the rack, as NetBox returns it: with the
+// rack as a nested object.
+func seedRackedServer(f *fakeNetBox, c *client.NetBoxClient, name string, siteID int, rack client.Object) int {
+	dev := f.seed("dcim", "devices", client.Object{"name": name, "site": siteID, "tags": managedTags(c),
+		"rack": map[string]interface{}{"id": float64(utils.GetIDFromObject(rack)), "name": rack["name"]}})
+	return utils.GetIDFromObject(dev)
+}
+
+func fedDevice(name string, feeds ...string) *models.DeviceConfig {
+	d := testDevice(name, inRack("R01", 0))
+	d.Power = &models.PowerDraw{Feeds: feeds}
+	return d
+}
+
+// feedPorts returns the names "<device ID>/<port>" on each feed's cable.
+func feedPorts(t *testing.T, f *fakeNetBox) map[string]string {
+	t.Helper()
+	portNames := map[int]string{}
+	for _, p := range f.objects("dcim", "power-ports") {
+		portNames[utils.GetIDFromObject(p)] = p["name"].(string)
+	}
+	out := map[string]string{}
+	for _, feed := range f.objects("dcim", "power-feeds") {
+		var names []string
+		for _, p := range f.objects("dcim", "power-ports") {
+			peers, _ := p["link_peers"].([]interface{})
+			if len(peers) == 1 && utils.GetIDFromObject(peers[0]) == utils.GetIDFromObject(feed) {
+				names = append(names, portNames[utils.GetIDFromObject(p)])
+			}
+		}
+		sort.Strings(names)
+		out[feed["name"].(string)] = strings.Join(names, ",")
+	}
+	return out
+}
+
+func reconcileFed(t *testing.T, c *client.NetBoxClient, devices ...*models.DeviceConfig) {
+	t.Helper()
+	dr := NewDeviceReconciler(c)
+	dr.SetDeviceTypes([]*models.DeviceType{psuType})
+	if err := dr.ReconcileDevices(devices); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+}
+
+// The ports go to the declared feeds in turn, every server of the rack on
+// the same two cables; a second run writes nothing; a changed list moves
+// the ports.
+func TestFeedCables(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedRackedServer(f, c, "srv-01", siteID, rack)
+	seedRackedServer(f, c, "srv-02", siteID, rack)
+
+	reconcileFed(t, c, fedDevice("srv-01", "A", "B"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1" || got["R01-B"] != "PSU2" {
+		t.Fatalf("after srv-01: %v", got)
+	}
+	if n := len(f.objects("dcim", "cables")); n != 2 {
+		t.Fatalf("expected one cable per feed, got %d", n)
+	}
+	for _, cable := range f.objects("dcim", "cables") {
+		if !cableHasTag(cable, c.ManagedTagID()) {
+			t.Errorf("cable %v does not carry the managed tag", cable["id"])
+		}
+	}
+
+	// A second server joins the same cables.
+	reconcileFed(t, c, fedDevice("srv-02", "A", "B"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1,PSU1" || got["R01-B"] != "PSU2,PSU2" {
+		t.Fatalf("after srv-02: %v", got)
+	}
+	if n := len(f.objects("dcim", "cables")); n != 2 {
+		t.Fatalf("expected the two cables to be extended, got %d cables", n)
+	}
+
+	f.resetMutations()
+	reconcileFed(t, c, fedDevice("srv-01", "A", "B"), fedDevice("srv-02", "A", "B"))
+	for _, m := range f.mutationLog() {
+		if strings.Contains(m.path, "cables") {
+			t.Errorf("unchanged run wrote a cable: %+v", m)
+		}
+	}
+
+	// srv-01 turned around; srv-02, not reconciled in this run, stays.
+	reconcileFed(t, c, fedDevice("srv-01", "B", "A"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1,PSU2" || got["R01-B"] != "PSU1,PSU2" {
+		t.Fatalf("after turning srv-01: %v", got)
+	}
+
+	// Both on one feed: the other cable has nothing left and goes.
+	reconcileFed(t, c, fedDevice("srv-01", "A"), fedDevice("srv-02", "A"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1,PSU1,PSU2,PSU2" || got["R01-B"] != "" {
+		t.Fatalf("after moving all to A: %v", got)
+	}
+	if n := len(f.objects("dcim", "cables")); n != 1 {
+		t.Fatalf("expected the empty cable of feed B to be removed, got %d cables", n)
+	}
+}
+
+// A port somebody cabled to a PDU outlet is more exact than a feed list, and
+// is left where it is.
+func TestFeedCablesLeaveOutletsAlone(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	devID := seedRackedServer(f, c, "srv-01", siteID, rack)
+	f.seed("dcim", "power-ports", client.Object{"name": "PSU1", "device": devID,
+		"cable":           map[string]interface{}{"id": float64(900)},
+		"link_peers_type": "dcim.poweroutlet",
+		"link_peers":      []interface{}{map[string]interface{}{"id": float64(77), "name": "Outlet 3"}}})
+
+	reconcileFed(t, c, fedDevice("srv-01", "A", "B"))
+	got := feedPorts(t, f)
+	if got["R01-A"] != "" || got["R01-B"] != "PSU2" {
+		t.Fatalf("PSU1 must stay on its outlet and PSU2 go to B, got %v", got)
+	}
+}
+
+// Without the rack's feeds in NetBox nothing is cabled and nothing fails.
+func TestFeedCablesWithoutFeeds(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, _, _ := seedDeviceFoundation(t, f, c)
+	rack := f.seed("dcim", "racks", client.Object{"name": "R01", "site": siteID})
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+	seedRackedServer(f, c, "srv-01", siteID, rack)
+
+	reconcileFed(t, c, fedDevice("srv-01", "A", "B"))
+	if n := len(f.objects("dcim", "cables")); n != 0 {
+		t.Fatalf("expected no cable, got %d", n)
+	}
+}
+
+func TestNaturalLess(t *testing.T) {
+	names := []string{"PSU-10", "PSU-2", "PSU-1", "PSU1", "AC"}
+	sort.Slice(names, func(i, j int) bool { return naturalLess(names[i], names[j]) })
+	if got := strings.Join(names, " "); got != "AC PSU1 PSU-1 PSU-2 PSU-10" {
+		t.Errorf("order = %s", got)
+	}
+}

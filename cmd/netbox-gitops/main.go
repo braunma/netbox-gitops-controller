@@ -97,6 +97,7 @@ func main() {
 	rootCmd.AddCommand(newIngestCommand())
 	rootCmd.AddCommand(newScanCommand())
 	rootCmd.AddCommand(newPSUCommand())
+	rootCmd.AddCommand(newRackPowerCommand())
 	rootCmd.AddCommand(newExportCommand())
 
 	if err := rootCmd.Execute(); err != nil {
@@ -872,6 +873,10 @@ func pruneTargets(phases map[string]bool) []client.PruneTarget {
 		// wears it. The controller still creates and updates the tags it
 		// declares, but removing one is a decision made in NetBox by hand.
 		targets = append(targets,
+			// Feeds before the racks they supply, panels after their feeds
+			// and before their site. A feed takes its cable with it.
+			client.PruneTarget{App: "dcim", Endpoint: "power-feeds"},
+			client.PruneTarget{App: "dcim", Endpoint: "power-panels"},
 			client.PruneTarget{App: "dcim", Endpoint: "racks"},
 			client.PruneTarget{App: "dcim", Endpoint: "device-roles"},
 			client.PruneTarget{App: "dcim", Endpoint: "platforms"},
