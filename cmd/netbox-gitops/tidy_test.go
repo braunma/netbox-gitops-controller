@@ -9,6 +9,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/export"
+	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 )
 
 const oldExportHeader = `# Exported from NetBox by "netbox-gitops export".
@@ -93,7 +96,7 @@ func TestTidySortsExportFilesIntoTheLayout(t *testing.T) {
 	dir := oldExportRepo(t)
 	before := tree(t, dir)
 	var out bytes.Buffer
-	if err := tidyDataDir(&out, dir, false, true); err != nil {
+	if err := tidyDataDir(&out, dir, loader.DefaultIgnorePatterns, false, true); err != nil {
 		t.Fatalf("tidyDataDir() error = %v\n%s", err, out.String())
 	}
 	after := tree(t, dir)
@@ -159,7 +162,7 @@ func TestTidySortsExportFilesIntoTheLayout(t *testing.T) {
 
 	// Done means done: a second run finds nothing.
 	out.Reset()
-	if err := tidyDataDir(&out, dir, false, true); err != nil || !strings.Contains(out.String(), "Nothing to tidy") {
+	if err := tidyDataDir(&out, dir, loader.DefaultIgnorePatterns, false, true); err != nil || !strings.Contains(out.String(), "Nothing to tidy") {
 		t.Errorf("second run: %v\n%s", err, out.String())
 	}
 	if again := tree(t, dir); names(again) != names(after) {
@@ -172,12 +175,12 @@ func TestTidySortsExportFilesIntoTheLayout(t *testing.T) {
 func TestTidyLeavesWhatItCannotMove(t *testing.T) {
 	dir := oldExportRepo(t)
 	arranged := filepath.Join(dir, "inventory/hardware/active/imported-dc2.yaml")
-	content := "defaults:\n  site: dc2\ndevices:\n  - name: srv-9\n    device_type: newbox\n    role: server\n    rack: b01\n    position: 1\n"
+	content := oldExportHeader + "defaults:\n  site: dc2\ndevices:\n  - name: srv-9\n    device_type: newbox\n    role: server\n    rack: b01\n    position: 1\n"
 	if err := os.WriteFile(arranged, []byte(content), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := tidyDataDir(&out, dir, false, true); err != nil {
+	if err := tidyDataDir(&out, dir, loader.DefaultIgnorePatterns, false, true); err != nil {
 		t.Fatalf("tidyDataDir() error = %v", err)
 	}
 	if got, _ := os.ReadFile(arranged); string(got) != content {
@@ -191,11 +194,11 @@ func TestTidyLeavesWhatItCannotMove(t *testing.T) {
 // The comparison sees a change in any field of any object.
 func TestDatasetDiffSeesAChangedField(t *testing.T) {
 	dir := oldExportRepo(t)
-	a, err := loadForTidy(dir)
+	a, err := loadForTidy(dir, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	b, _ := loadForTidy(dir)
+	b, _ := loadForTidy(dir, nil)
 	if d := datasetDiff(a, b); len(d) != 0 {
 		t.Fatalf("two loads of one directory differ: %v", d)
 	}
@@ -205,9 +208,99 @@ func TestDatasetDiffSeesAChangedField(t *testing.T) {
 	if !strings.Contains(d, "Racks: before") || !strings.Contains(d, "Racks: after") {
 		t.Errorf("a changed rack height went unnoticed:\n%s", d)
 	}
-	b2, _ := loadForTidy(dir)
+	b2, _ := loadForTidy(dir, nil)
 	b2.Devices = b2.Devices[1:]
 	if d := datasetDiff(a, b2); len(d) != 1 {
 		t.Errorf("a missing device: %v", d)
+	}
+}
+
+// writeTree writes files (relative path -> content) under a new directory.
+func writeTree(t *testing.T, files map[string]string) string {
+	t.Helper()
+	dir := t.TempDir()
+	for rel, content := range files {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return dir
+}
+
+// A parked file is not where objects are sorted to: the sync does not read
+// it, so they would stop being applied (and a --prune sync delete them).
+func TestTidyNeverSortsIntoAParkedFile(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"definitions/extras/_draft.yaml":   "- name: Draft\n  slug: draft\n  color: ff0000\n",
+		"definitions/extras/imported.yaml": oldExportHeader + "- name: Blue\n  slug: blue\n  color: 0000ff\n",
+	})
+	var out bytes.Buffer
+	if err := tidyDataDir(&out, dir, loader.DefaultIgnorePatterns, false, true); err != nil {
+		t.Fatalf("tidyDataDir() error = %v\n%s", err, out.String())
+	}
+	parked, _ := os.ReadFile(filepath.Join(dir, "definitions/extras/_draft.yaml"))
+	if strings.Contains(string(parked), "blue") {
+		t.Errorf("the tag was sorted into the parked file:\n%s", parked)
+	}
+	sorted, err := os.ReadFile(filepath.Join(dir, "definitions/extras/tags.yaml"))
+	if err != nil || !strings.Contains(string(sorted), "slug: blue") {
+		t.Errorf("tags.yaml = %q, %v; want the tag there", sorted, err)
+	}
+}
+
+// An export file an ignore pattern parks is left alone: sorting it would
+// make the sync apply objects it does not apply now.
+func TestTidyLeavesIgnoredExportFiles(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"definitions/extras/imported.yaml": oldExportHeader + "- name: Blue\n  slug: blue\n  color: 0000ff\n",
+	})
+	var out bytes.Buffer
+	if err := tidyDataDir(&out, dir, []string{"_*.yaml", "imported*.yaml"}, false, true); err != nil {
+		t.Fatalf("tidyDataDir() error = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "definitions/extras/imported.yaml")); err != nil {
+		t.Errorf("the ignored export file was moved: %v", err)
+	}
+	if !strings.Contains(out.String(), "ignore pattern") {
+		t.Errorf("output does not say why the file was left:\n%s", out.String())
+	}
+}
+
+// A file that is only named like an export file, without the export's
+// header, may be written by hand and is left alone.
+func TestTidyLeavesHandWrittenImportedFiles(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"definitions/extras/imported-from-cmdb.yaml": "# Ours.\n- name: Blue\n  slug: blue\n  color: 0000ff\n",
+	})
+	res, err := export.Tidy(dir, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.Sources) != 0 || len(res.Skipped) != 1 || !strings.Contains(res.Skipped[0], "header") {
+		t.Errorf("Tidy() = sources %v, skipped %v; want the file skipped for its missing header", res.Sources, res.Skipped)
+	}
+}
+
+// The check also compares what the sync applies: an object that moves from a
+// parked file into one that is read is a difference, although the directory
+// as a whole declares the same.
+func TestTidyCheckComparesWhatTheSyncApplies(t *testing.T) {
+	dir := writeTree(t, map[string]string{
+		"definitions/extras/_tags.yaml": "- name: Blue\n  slug: blue\n  color: 0000ff\n",
+	})
+	all, err := loadForTidy(dir, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applied, err := loadForTidy(dir, loader.DefaultIgnorePatterns)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(datasetDiff(all, applied)) == 0 {
+		t.Error("a parked object counts as applied; the second comparison would see nothing")
 	}
 }

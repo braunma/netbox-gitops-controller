@@ -54,6 +54,10 @@ type Options struct {
 	// the repository already keeps in one file is exported into that file
 	// (see File.MergeInto); without it every file gets the export's own name.
 	DataDir string
+	// IgnorePatterns are the loader's ignore patterns (the globs of parked
+	// files). A file they match is not what the sync reads, so the export
+	// never adds to it.
+	IgnorePatterns []string
 	// Sites, when set, limits the export to objects at these site slugs (and
 	// to the shared definitions — tags, roles, types, ... — that every site
 	// uses).
@@ -135,7 +139,7 @@ func Export(l Lister, opts Options) (*Result, error) {
 	e := &exporter{
 		opts:     opts,
 		data:     make(map[string][]client.Object, len(endpoints)),
-		declared: indexDeclared(opts.Declared, opts.All, opts.DataDir, nil),
+		declared: indexDeclared(opts.Declared, opts.All, opts.DataDir, nil, opts.IgnorePatterns),
 		files:    map[string]*pendingFile{},
 		res: &Result{
 			Exported:        map[string]int{},

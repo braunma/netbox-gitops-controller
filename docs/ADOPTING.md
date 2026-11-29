@@ -92,11 +92,17 @@ reads and writes YAML only. Before it writes, it does the move on a copy,
 loads the copy before and after and compares every object field by field; it
 writes nothing unless they are the same. So the merge request's plan is
 empty: no object changes, only the file it is in. A file it cannot move
-whole (one rearranged by hand into `defaults:`) is left and named.
+whole (one rearranged by hand into `defaults:`) is left and named. So is a
+file that is only named `imported*.yaml` and does not carry the export's
+header, and one an ignore pattern parks: the sync does not apply it, and
+sorting it would. Nothing is ever sorted into a parked file.
 
 Running `export` again only writes what is still undeclared. `--force`
 overwrites and is only accepted with `--out` pointing outside the data
-directory, because replacing a file there would undeclare its objects. Objects that share the identity a sync matches on (two devices of
+directory, because replacing a file there would undeclare its objects. With
+`--out` elsewhere, a file the repository already has is written there whole,
+with the exported objects added, so it can be copied over the repository's
+file or compared with it. Objects that share the identity a sync matches on (two devices of
 one name at a site, a VID twice at a site, a VRF name twice) are reported and
 left out. Nothing is written to NetBox.
 

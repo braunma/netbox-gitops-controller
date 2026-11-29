@@ -96,6 +96,12 @@ func runExport(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("missing required configuration: NETBOX_URL and NETBOX_TOKEN")
 	}
 
+	ignore, err := resolveIgnorePatterns()
+	if err != nil {
+		logger.Error("Invalid ignore pattern", err)
+		return err
+	}
+
 	// What the repository already declares is not exported again. Unlike the
 	// sync, an export does not fall back to example/: it would write there.
 	// Parked files count as declared, too: exporting their objects again
@@ -124,9 +130,12 @@ func runExport(cmd *cobra.Command, args []string) error {
 	res, err := export.Export(c, export.Options{
 		Declared: &declared,
 		DataDir:  dataDir,
-		All:      exportAll,
-		Sites:    exportSites,
-		Progress: logger.Info,
+		// Whatever the run was told to ignore: a parked file is declared,
+		// but it is not where exported objects go.
+		IgnorePatterns: ignore,
+		All:            exportAll,
+		Sites:          exportSites,
+		Progress:       logger.Info,
 	})
 	if err != nil {
 		logger.Error("Export failed", err)
@@ -145,7 +154,7 @@ func runExport(cmd *cobra.Command, args []string) error {
 		logger.Error("Nothing was written", err)
 		return err
 	}
-	if err := writeExport(os.Stdout, out, res, exportForce, exportDryRun, exportAll); err != nil {
+	if err := writeExport(os.Stdout, out, dataDir, res, exportForce, exportDryRun, exportAll); err != nil {
 		logger.Error("Nothing was written", err)
 		return err
 	}
@@ -190,15 +199,21 @@ func sameDir(a, b string) bool {
 	return errA == nil && errB == nil && absA == absB
 }
 
-// freePath returns rel, or — when a file by that name exists under dir or is
-// already taken by this export — the first of rel-2, rel-3, ... that is free.
-func freePath(dir, rel string, taken map[string]bool) string {
+// freePath returns rel, or — when a file by that name exists under one of
+// dirs or is already taken by this export — the first of rel-2, rel-3, ...
+// that is free.
+func freePath(dirs []string, rel string, taken map[string]bool) string {
 	ext := filepath.Ext(rel)
 	stem := strings.TrimSuffix(rel, ext)
 	candidate := rel
 	for n := 2; ; n++ {
-		_, err := os.Stat(filepath.Join(dir, candidate))
-		if !taken[candidate] && os.IsNotExist(err) {
+		free := !taken[candidate]
+		for _, dir := range dirs {
+			if _, err := os.Stat(filepath.Join(dir, candidate)); !os.IsNotExist(err) {
+				free = false
+			}
+		}
+		if free {
 			return candidate
 		}
 		candidate = fmt.Sprintf("%s-%d%s", stem, n, ext)
@@ -217,27 +232,63 @@ type plannedFile struct {
 // objects added to its list (export.File.MergeInto), so that an export
 // extends the repository's own files; where that cannot be done safely — or
 // for a reference export, which is not for merging — the export is written
-// next to it under the next free name. With force the file is overwritten.
-func planExport(dir string, res *export.Result, force, reference bool) ([]plannedFile, error) {
+// next to it under the next free name. With force a file under dir is
+// overwritten.
+//
+// base is the data directory the export was made against. When dir is
+// another directory (--out), a file the data directory holds under the same
+// path is the one added to, and the whole of it is written under dir: a file
+// under dir never has the name of a repository file and less than its
+// objects, so copying it over that file loses nothing.
+func planExport(dir, base string, res *export.Result, force, reference bool) ([]plannedFile, error) {
 	// Two files of one export under one path would silently lose the first.
-	seen := make(map[string]bool, len(res.Files))
+	// The paths of the export are taken from the start, so a file that has to
+	// step aside (<name>-2.yaml) never lands on another file of the export.
+	taken := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
-		if seen[f.Path] {
+		if taken[f.Path] {
 			return nil, fmt.Errorf("the export holds two files named %s; nothing was written", f.Path)
 		}
-		seen[f.Path] = true
+		taken[f.Path] = true
+	}
+	dirs := []string{dir}
+	elsewhere := !reference && base != "" && !sameDir(dir, base)
+	if elsewhere {
+		dirs = append(dirs, base)
 	}
 	plan := make([]plannedFile, len(res.Files))
-	taken := make(map[string]bool, len(res.Files))
 	for i, f := range res.Files {
 		plan[i] = plannedFile{path: f.Path, data: f.Data}
 		existing, err := os.ReadFile(filepath.Join(dir, f.Path)) // #nosec G304 -- a path of the export under the output directory
-		switch {
-		case force || os.IsNotExist(err):
-		case err != nil:
+		if err != nil && !os.IsNotExist(err) {
 			return nil, err
+		}
+		inDir := err == nil
+		// The repository's file of that name, where the export goes elsewhere
+		// and has not been written there before (or is written anew).
+		fromBase := false
+		if elsewhere && (!inDir || force) {
+			repo, err := os.ReadFile(filepath.Join(base, f.Path)) // #nosec G304 -- a path of the export under the data directory
+			switch {
+			case err == nil:
+				existing, fromBase = repo, true
+			case !os.IsNotExist(err):
+				return nil, err
+			}
+		}
+		switch {
+		case fromBase:
+			merged, why := f.MergeInto(existing)
+			if why == nil {
+				plan[i].data = merged
+				plan[i].note = fmt.Sprintf(" — the whole of %s, with the objects added", filepath.Join(base, f.Path))
+				break
+			}
+			plan[i].path = freePath(dirs, f.Path, taken)
+			plan[i].note = fmt.Sprintf(" — not added to %s: %s", filepath.Base(f.Path), why)
+		case force || !inDir:
 		case reference:
-			plan[i].path = freePath(dir, f.Path, taken)
+			plan[i].path = freePath(dirs, f.Path, taken)
 			plan[i].note = fmt.Sprintf(" — %s exists and is kept", filepath.Base(f.Path))
 		default:
 			merged, why := f.MergeInto(existing)
@@ -246,7 +297,7 @@ func planExport(dir string, res *export.Result, force, reference bool) ([]planne
 				plan[i].note = " — added to the existing file"
 				break
 			}
-			plan[i].path = freePath(dir, f.Path, taken)
+			plan[i].path = freePath(dirs, f.Path, taken)
 			plan[i].note = fmt.Sprintf(" — not added to %s: %s", filepath.Base(f.Path), why)
 		}
 		taken[plan[i].path] = true
@@ -255,11 +306,11 @@ func planExport(dir string, res *export.Result, force, reference bool) ([]planne
 }
 
 // writeExport writes the files of an export under dir and prints what it
-// did; see planExport for where each one goes. reference marks an --all
+// did; see planExport for where each one goes and what base is. reference marks an --all
 // export, which is summarized as something to compare against instead of
 // something to merge.
-func writeExport(w io.Writer, dir string, res *export.Result, force, dryRun, reference bool) error {
-	plan, err := planExport(dir, res, force, reference)
+func writeExport(w io.Writer, dir, base string, res *export.Result, force, dryRun, reference bool) error {
+	plan, err := planExport(dir, base, res, force, reference)
 	if err != nil {
 		return err
 	}

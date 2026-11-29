@@ -44,7 +44,13 @@ YAML only: NetBox is not contacted.
 Run it when you want to, then review the diff and open a merge request. The
 move is done on a copy first: the copy is loaded before and after and every
 object compared field by field, and the data directory is only written when
-nothing differs. --dry-run stops after that check and prints what would move.`,
+nothing differs. --dry-run stops after that check and prints what would move.
+
+Only a file that carries the export's header is sorted; one that is merely
+named imported*.yaml is left alone, and so is a file an ignore pattern parks
+(--ignore-file, IGNORED_FILES): the sync does not apply it, and sorting it
+into a file the sync reads would. Objects are never sorted into a parked file
+either.`,
 		RunE:         runTidy,
 		SilenceUsage: true,
 	}
@@ -56,6 +62,11 @@ func runTidy(cmd *cobra.Command, args []string) error {
 	logger := utils.NewLogger(false)
 	if err := loadConfigFile(configFile, cmd.Flags().Changed("config"), logger); err != nil {
 		logger.Error("Failed to read the configuration file", err)
+		return err
+	}
+	ignore, err := resolveIgnorePatterns()
+	if err != nil {
+		logger.Error("Invalid ignore pattern", err)
 		return err
 	}
 	// First on a copy, where the result is checked; the data directory is
@@ -74,25 +85,26 @@ func runTidy(cmd *cobra.Command, args []string) error {
 	if !tidyDryRun {
 		report = io.Discard
 	}
-	if err := tidyDataDir(report, tmp, true, true); err != nil {
+	if err := tidyDataDir(report, tmp, ignore, true, true); err != nil {
 		logger.Error("Nothing was changed", err)
 		return err
 	}
 	if tidyDryRun {
 		return nil
 	}
-	if err := tidyDataDir(os.Stdout, dataDir, false, false); err != nil {
+	if err := tidyDataDir(os.Stdout, dataDir, ignore, false, false); err != nil {
 		logger.Error("Tidy stopped part-way; `git status` shows what was written", err)
 		return err
 	}
 	return nil
 }
 
-// loadForTidy loads a data directory the way an export does: parked files
-// included, since their objects are declared too.
-func loadForTidy(dir string) (loader.Dataset, error) {
+// loadForTidy loads a data directory. Without ignore patterns that is the
+// way an export does it: parked files included, since their objects are
+// declared too. With them it is what the sync applies.
+func loadForTidy(dir string, ignore []string) (loader.Dataset, error) {
 	dl := loader.NewDataLoader(dir, utils.NewDiscardLogger())
-	dl.SetIgnorePatterns(nil)
+	dl.SetIgnorePatterns(ignore)
 	return dl.LoadDataset(loader.DatasetOptions{
 		DeviceTypeLibrary: resolveDeviceTypeLibrary(),
 		ModuleTypeLibrary: resolveModuleTypeLibrary(),
@@ -101,13 +113,21 @@ func loadForTidy(dir string) (loader.Dataset, error) {
 
 // tidyDataDir moves the export files of dir into the layout. With check it
 // then loads dir again and fails unless it declares, field for field, what
-// it did before.
-func tidyDataDir(w io.Writer, dir string, dryRun, check bool) error {
-	before, err := loadForTidy(dir)
+// it did before — both everything in it and, with ignore patterns, the part
+// of it the sync applies: an object must not move between a parked file and
+// one that is read.
+func tidyDataDir(w io.Writer, dir string, ignore []string, dryRun, check bool) error {
+	before, err := loadForTidy(dir, nil)
 	if err != nil {
 		return fmt.Errorf("the data directory does not load, so there is nothing to compare the result with: %w", err)
 	}
-	res, err := export.Tidy(dir, &before)
+	var applied loader.Dataset
+	if check && len(ignore) > 0 {
+		if applied, err = loadForTidy(dir, ignore); err != nil {
+			return fmt.Errorf("the data directory does not load the way the sync reads it, so there is nothing to compare the result with: %w", err)
+		}
+	}
+	res, err := export.Tidy(dir, &before, ignore)
 	if err != nil {
 		return err
 	}
@@ -131,7 +151,7 @@ func tidyDataDir(w io.Writer, dir string, dryRun, check bool) error {
 			}
 		}
 	}
-	plan, err := planExport(dir, &export.Result{Files: res.Files}, false, false)
+	plan, err := planExport(dir, dir, &export.Result{Files: res.Files}, false, false)
 	if err != nil {
 		return err
 	}
@@ -147,17 +167,28 @@ func tidyDataDir(w io.Writer, dir string, dryRun, check bool) error {
 	}
 
 	if check {
-		after, err := loadForTidy(dir)
-		if err != nil {
-			return fmt.Errorf("the sorted files would not load: %w", err)
-		}
-		if diffs := datasetDiff(before, after); len(diffs) > 0 {
-			shown := diffs
-			if len(shown) > 20 {
-				shown = shown[:20]
+		compare := func(was loader.Dataset, patterns []string, what string) error {
+			after, err := loadForTidy(dir, patterns)
+			if err != nil {
+				return fmt.Errorf("the sorted files would not load: %w", err)
 			}
-			return fmt.Errorf("the sorted files would declare something else than before (%d difference(s)):\n  %s",
-				len(diffs), strings.Join(shown, "\n  "))
+			if diffs := datasetDiff(was, after); len(diffs) > 0 {
+				shown := diffs
+				if len(shown) > 20 {
+					shown = shown[:20]
+				}
+				return fmt.Errorf("the sorted files would %s something else than before (%d difference(s)):\n  %s",
+					what, len(diffs), strings.Join(shown, "\n  "))
+			}
+			return nil
+		}
+		if err := compare(before, nil, "declare"); err != nil {
+			return err
+		}
+		if len(ignore) > 0 {
+			if err := compare(applied, ignore, "make the sync apply"); err != nil {
+				return err
+			}
 		}
 	}
 
