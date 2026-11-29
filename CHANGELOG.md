@@ -14,6 +14,28 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **`psu --write` writes the PSU declarations into the YAML.** A device
+  type that declares no PSUs gets the `module_bays:` or `power_ports:` block
+  of its library entry inserted into its file under
+  `definitions/device_types/`. Devices with empty PSU bays get their
+  `modules:` lines in the inventory file: in its `defaults:` when every
+  device of the file lacks the same lines, else per device. Existing lines,
+  comments and layout are untouched; a file that cannot take the lines is
+  named and left alone. Where nothing says what to write, it guesses and
+  marks the guess in the output and in a comment: two PSU bays for a model
+  the library has nothing on (six for the PowerEdge XE9680), and as PSU the
+  one the type's other devices install, one whose description names the
+  model, or the usual one of the server line (`7DWXY`, 1400 W, for a
+  PowerEdge). The PowerEdge XE9680 gets its 2800 W PSU, which the library
+  lacks and `--write` declares in `definitions/module_types/psu-guessed.yaml`. `scan` reports a mismatch where the machine holds another
+  part. Devices under `inventory/hardware/passive/` are never looked at:
+  passive hardware has no PSU.
+- **Pipeline job `psu_defaults`** (manual, default branch): runs
+  `psu --write` against a fresh clone of the community library and opens a
+  merge request with what it added. Without `GITOPS_PUSH_TOKEN` the change
+  is kept as a patch in the job artifacts. `DEVICETYPE_LIBRARY_REPO` names a
+  mirror of the library.
+
 - **The rest of IPAM.** RIRs (`definitions/rirs`), aggregates
   (`definitions/aggregates`), ASNs (`definitions/asns`), route targets
   (`definitions/route_targets`, with `import_targets`/`export_targets` on

@@ -510,16 +510,48 @@ git clone --depth 1 https://github.com/netbox-community/devicetype-library ../de
 1. **Device types.** Your device types stay your own; only the PSU bays are
    taken from the library's entry for the same model, renamed to `PSU-<n>`
    with the slot as position whatever the library calls them. A switch with
-   fixed supplies gets a `power_ports:` block instead. Paste the block.
+   fixed supplies gets a `power_ports:` block instead. Paste the block, or
+   let `--write` add it to the type's file under `definitions/device_types/`:
+   the lines are inserted at the end of the type (or of its `module_bays:`
+   list when it has one), with a comment naming the library file, and nothing
+   that is there is rewritten. A type the library was matched to on the end
+   of the model name only ("S5248F-ON" to "PowerSwitch S5248F-ON") is written
+   too and flagged, so check it. A model the library has nothing on gets a
+   guess, marked as one in the output and in the comment: two PSU bays, which
+   is what nearly every rack server and switch has (six for the PowerEdge
+   XE9680). Correct the number in the file if it is wrong. A type whose list
+   is written in flow style is left for you.
 2. **PSU modules.** Where other devices of the type already install PSUs, the
    same module type is proposed for the ones that do not. Where none does,
-   the YAML cannot know the part: the lines come with `module_type: "TODO"`,
-   and `netbox-gitops scan --dry-run --library ../devicetype-library` prints
-   them filled in from each iDRAC, naming the library's module type for the
-   part even when the repository does not have it yet.
+   the YAML cannot know the part, so the proposal is a guess: the PSU the
+   model is known to ship with (the PowerEdge XE9680's 2800 W supply), else
+   a PSU whose description names the model ("S3048-ON 200W AC PSU"), else
+   the usual PSU of the server line (for a PowerEdge the 1400 W `7DWXY`),
+   when the repository or the library has it. With nothing to go on the line comes
+   with `module_type: "TODO"`. `--write` adds the lines to the inventory
+   file: into its `defaults:` when every device of the file lacks the same
+   lines and none has a `modules:` list of its own, else into each device. A
+   device that takes its modules from `defaults` while its neighbours differ
+   is named and left to you, because a list of its own would replace the one
+   in `defaults`. Every line written this way sits under a comment saying it
+   is a guess and what it rests on.
 3. **Module types.** Once devices install a PSU module type the repository
    does not declare, `psu --library … --write` copies its file from the
-   library. This is the only thing the command writes.
+   library. The XE9680's 2800 W PSU is not in the library; it is declared in
+   `definitions/module_types/psu-guessed.yaml` instead, as a guess to check
+   (2800 W, C20 inlet, no part number yet).
+
+`--write` does all three steps in one run and prints what it added; look at
+it with `git diff` before committing. A guessed PSU is a starting point, not
+a finding: `netbox-gitops scan` reports a `MISMATCH` for every server whose
+iDRAC names another part, prints nothing for the ones that were right, and
+sets the rating it reads on the power ports either way.
+`netbox-gitops scan --dry-run --library ../devicetype-library` before the
+write gives you the real parts instead of the guess.
+
+Passive hardware is left out altogether: a device declared under
+`inventory/hardware/passive/` has no PSU, so it is not checked, gets no bays
+and no modules, and a device type only passive devices use is not touched.
 
 Run it again after each step; it ends with "Nothing to add" when every
 device type in use declares its PSUs and every device installs them. Without

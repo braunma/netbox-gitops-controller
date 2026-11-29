@@ -43,20 +43,21 @@ func newPSUCommand() *cobra.Command {
 		Short: "Say which PSU declarations the YAML lacks, and hand over the lines to add",
 		Long: `Say which PSU declarations the YAML lacks, and hand over the lines to add.
 
-It reads the YAML and nothing else: no NetBox, no BMC. For every device type
-that devices use it checks, in the order the declarations build on each other:
+It reads the YAML and nothing else: no NetBox, no BMC. Passive hardware (the
+devices under inventory/hardware/passive) has no PSU and is left out. For
+every device type that the other devices use it checks, in the order the declarations build on each other:
 
   1. Device types. A type needs a bay per PSU (module_bays PSU-1, PSU-2, ...)
      or fixed power_ports. Where it has neither, the block to add is printed,
-     taken from the community library's entry for the same model.
+     taken from the community library's entry for the same model. A model
+     the library has nothing on gets a guess, marked as one: two PSU bays.
   2. PSU modules. A device on a type with PSU bays says which PSU sits in
      each. Where it does not, the modules: lines are printed with the module
      type the other devices of that type install. Where none does, the YAML
      cannot know the part; ` + "`netbox-gitops scan --dry-run`" + ` prints the lines from
      each iDRAC.
   3. Module types. A PSU module type that devices install and the repository
-     does not declare is named with the library file it is in; --write copies
-     that file into the module type library of the data directory.
+     does not declare is named with the library file it is in.
 
 --library names a clone of github.com/netbox-community/devicetype-library
 (the directory holding device-types/ and module-types/). It is only looked
@@ -64,8 +65,19 @@ things up in: nothing from it reaches NetBox unless you paste or copy it into
 the data directory. Without it the same checks run and say what is missing,
 without the defaults.
 
-Nothing is changed in the YAML you wrote: the blocks are printed for you to
-paste. --write only adds library files that are not there yet.
+Without --write nothing is changed: the blocks are printed for you to paste.
+With --write all three steps are written: the device type blocks into the
+files under definitions/device_types, the modules: lines into the inventory
+files (into the file's defaults when every device of the file lacks the same
+lines, else into each device), and the module types copied in. Lines are
+inserted; nothing that is there is rewritten.
+
+Where the library or the YAML does not say, --write guesses and says so, in
+its output and in a comment above the lines: two PSU bays for a model the
+library has nothing on, and for the modules the PSU the type's other devices
+install, a PSU whose description names the model, or the usual PSU of the
+server line. A guessed PSU is a starting point: scan reports the part each
+machine really has. Review what was written with git diff.
 
 Exit codes: 0 when the run completed, whatever it found.`,
 		RunE:         runPSU,
@@ -74,7 +86,7 @@ Exit codes: 0 when the run completed, whatever it found.`,
 	cmd.Flags().StringVar(&typeLibrary, "library", "",
 		"Clone of the community device type library to take defaults from (default: $"+libraryCloneEnv+")")
 	cmd.Flags().BoolVar(&psuWrite, "write", false,
-		"Copy the PSU module types devices install, and the repository lacks, from the library into the data directory")
+		"Write what is missing into the YAML: PSU bays or power ports on device types, PSU modules on devices (guessed where nothing says which, and marked so), and the module types those install")
 	return cmd
 }
 
@@ -106,20 +118,134 @@ func runPSU(cmd *cobra.Command, args []string) error {
 		}
 	}
 	if psuWrite && lib == nil {
-		err := fmt.Errorf("--write copies from the library: name its clone with --library or $%s", libraryCloneEnv)
-		logger.Error("Nothing to copy from", err)
+		err := fmt.Errorf("--write takes what it adds from the library: name its clone with --library or $%s", libraryCloneEnv)
+		logger.Error("Nothing to write from", err)
 		return err
 	}
 
 	report := checkPSUs(dataset, lib)
+	out := utils.DefaultOutput()
 	if psuWrite {
-		if err := report.copyModuleTypes(resolveModuleTypeLibrary()); err != nil {
+		// Each step builds on the one before, so the YAML is read again
+		// after every step that wrote: the bays just added are checked for
+		// their modules, the modules just added for their module types.
+		var written []string
+		recheck := func(changed bool) error {
+			if !changed {
+				return nil
+			}
+			dataset, err = loadScanDataset(utils.NewDiscardLogger())
+			if err != nil {
+				return err
+			}
+			report = checkPSUs(dataset, lib)
+			return nil
+		}
+
+		typeEdits, err := report.writeDeviceTypes(dataDir)
+		if err != nil {
+			logger.Error("Failed to write a device type", err)
+			return err
+		}
+		lines, changed := typeEditLines(typeEdits)
+		written = append(written, lines...)
+		if err := recheck(changed); err != nil {
+			return err
+		}
+
+		moduleEdits, err := report.writeModules(dataset)
+		if err != nil {
+			logger.Error("Failed to write an inventory file", err)
+			return err
+		}
+		lines, changed = moduleEditLines(moduleEdits)
+		written = append(written, lines...)
+		if err := recheck(changed); err != nil {
+			return err
+		}
+
+		if err := report.copyModuleTypes(dataDir, resolveModuleTypeLibrary()); err != nil {
 			logger.Error("Failed to copy a module type", err)
 			return err
 		}
+		lines, changed = report.copyLines(resolveModuleTypeLibrary())
+		written = append(written, lines...)
+		if err := recheck(changed); err != nil {
+			return err
+		}
+		printWritten(out, written)
 	}
-	report.render(utils.DefaultOutput(), resolveModuleTypeLibrary())
+	report.render(out, resolveModuleTypeLibrary())
 	return nil
+}
+
+// typeEditLines renders what --write did to the device type files, and
+// whether any file changed.
+func typeEditLines(edits []psuTypeEdit) (lines []string, changed bool) {
+	for _, e := range edits {
+		if e.skipped != "" {
+			lines = append(lines, fmt.Sprintf("  ⚠ %s: not written: %s", e.slug, e.skipped))
+			continue
+		}
+		changed = true
+		line := fmt.Sprintf("  ✓ %s: added %s to %s (from %s)", e.slug, e.what, e.path, e.source)
+		if e.assumed {
+			line = fmt.Sprintf("  ✓ %s: added %s to %s — a guess, the library has nothing on this model's PSUs; correct the number if it is wrong", e.slug, e.what, e.path)
+		} else if e.guessed {
+			line += " — matched on the end of the model name, check that it is the same hardware"
+		}
+		lines = append(lines, line)
+	}
+	return lines, changed
+}
+
+// moduleEditLines renders what --write did to the inventory files, and
+// whether any file changed.
+func moduleEditLines(edits []psuModuleEdit) (lines []string, changed bool) {
+	for _, e := range edits {
+		who := shortList(e.devices, 6)
+		switch {
+		case e.skipped != "":
+			lines = append(lines, fmt.Sprintf("  ⚠ %s (%s): PSU modules not written: %s", e.path, who, e.skipped))
+		case e.inDefaults:
+			changed = true
+			lines = append(lines, fmt.Sprintf("  ✓ %s: PSU modules in defaults, for all of its %s: %s", e.path, plural(len(e.devices), "device"), e.what))
+		default:
+			changed = true
+			lines = append(lines, fmt.Sprintf("  ✓ %s: PSU modules for %s: %s", e.path, who, e.what))
+		}
+	}
+	return lines, changed
+}
+
+// copyLines renders the module types --write copied, and whether any was.
+func (r *psuReport) copyLines(moduleLibrary string) (lines []string, changed bool) {
+	for _, c := range r.copies {
+		switch {
+		case c.copied && c.lib == nil:
+			changed = true
+			lines = append(lines, fmt.Sprintf("  ✓ %s: declared in %s%s — a guess, the library has no module type for it; check the rating and the inlet",
+				c.ref, guessedModuleTypes, psuRating(c.known)))
+		case c.copied:
+			changed = true
+			lines = append(lines, fmt.Sprintf("  ✓ %s: copied %s to %s", c.ref, r.relLib(c.lib.Path), copyTarget(moduleLibrary, c.lib)))
+		}
+	}
+	return lines, changed
+}
+
+// printWritten lists what --write did, and what it could not do and why.
+func printWritten(w io.Writer, lines []string) {
+	if len(lines) == 0 {
+		fmt.Fprintln(w, "Written: nothing; there was nothing --write could add.")
+		fmt.Fprintln(w)
+		return
+	}
+	fmt.Fprintln(w, "Written (review with `git diff`):")
+	for _, line := range lines {
+		fmt.Fprintln(w, line)
+	}
+	fmt.Fprintln(w)
 }
 
 // makersInUse accepts the library directories of the manufacturers whose
@@ -127,7 +253,9 @@ func runPSU(cmd *cobra.Command, args []string) error {
 func makersInUse(ds loader.Dataset) func(string) bool {
 	used := map[string]bool{}
 	for _, d := range ds.Devices {
-		used[d.DeviceTypeSlug] = true
+		if !isPassive(ds, d) {
+			used[d.DeviceTypeSlug] = true
+		}
 	}
 	var makers []string
 	for _, dt := range ds.DeviceTypes {
@@ -182,14 +310,20 @@ type psuTypeCheck struct {
 	// native format; proposalWhat says what it is.
 	proposal     []string
 	proposalWhat string
+	// assumed is true when the proposal is a guess: the library has nothing
+	// on this model's PSUs, so the usual number of bays is proposed.
+	assumed bool
 
 	// installed counts the PSU module types the type's devices install.
 	installed map[string]int
 	// gaps lists the devices with PSU bays nothing is installed in.
 	gaps []psuGap
-	// suggestion is the module type to install per empty bay, "" when the
-	// YAML gives no hint.
+	// suggestion is the module type to install per empty bay: what the
+	// type's other devices install there, else the guess, else "".
 	suggestion map[string]string
+	// guess is the module type proposed where no device of the type installs
+	// a PSU, "" when there is nothing to go on; guessWhy says what it rests on.
+	guess, guessWhy string
 }
 
 // psuGap is one device and its empty PSU bays.
@@ -203,6 +337,9 @@ type psuCopy struct {
 	ref     string
 	devices int
 	lib     *loader.LibraryModuleType
+	// known is the PSU to declare when the library has none: one of
+	// knownPSUs.
+	known *models.ModuleType
 	// copied and exists are set by copyModuleTypes.
 	copied, exists bool
 }
@@ -214,6 +351,9 @@ type psuReport struct {
 	// skipped counts the device types in use that are not powered on their
 	// own: patch panels, child devices.
 	skipped int
+	// passive counts the devices declared under inventory/hardware/passive,
+	// which are never looked at.
+	passive int
 	copies  []*psuCopy
 	// repoPSUs are the PSU module types the repository declares.
 	repoPSUs []*models.ModuleType
@@ -233,6 +373,13 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 
 	byType := map[string][]*models.DeviceConfig{}
 	for _, d := range ds.Devices {
+		// Passive hardware (patch panels, cable managers) is passive because
+		// it draws no power: it has no PSU to declare, whatever its type
+		// looks like.
+		if isPassive(ds, d) {
+			report.passive++
+			continue
+		}
 		byType[d.DeviceTypeSlug] = append(byType[d.DeviceTypeSlug], d)
 	}
 	types := append([]*models.DeviceType(nil), ds.DeviceTypes...)
@@ -266,7 +413,11 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 				report.skipped++
 				continue
 			}
+			if tc.proposal == nil && lib != nil {
+				tc.proposeAssumed()
+			}
 		}
+		tc.guess, tc.guessWhy = guessPSUModule(dt, report.repoPSUs, lib)
 		tc.checkModules(catalog, missing)
 		report.types = append(report.types, tc)
 	}
@@ -281,9 +432,22 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 		if lib != nil {
 			c.lib = findLibraryModule(lib, ref)
 		}
+		if c.lib == nil {
+			c.known = knownPSU(ref)
+		}
 		report.copies = append(report.copies, c)
 	}
 	return report
+}
+
+// passiveInventory is where the passive devices are declared.
+const passiveInventory = "/inventory/hardware/passive/"
+
+// isPassive reports whether a device is declared as passive hardware: in a
+// file under inventory/hardware/passive.
+func isPassive(ds loader.Dataset, d *models.DeviceConfig) bool {
+	origin, ok := ds.Origins[any(d)]
+	return ok && strings.Contains("/"+filepath.ToSlash(origin.File), passiveInventory)
 }
 
 // propose builds the block a type without any PSU declaration should get,
@@ -326,6 +490,31 @@ func (tc *psuTypeCheck) propose() {
 			}
 			tc.proposal = append(tc.proposal, line+" }")
 		}
+	}
+}
+
+// assumedPSUCount holds the number of PSUs of models the library has no
+// entry for and that do not have the usual two. It only feeds a proposal
+// that is printed, or written into the device type's file with a comment
+// saying it is a guess; nothing here reaches NetBox without being in the YAML.
+var assumedPSUCount = map[string]int{
+	"poweredgexe9680": 6,
+}
+
+// proposeAssumed builds the block for a type the library says nothing about:
+// a bay per PSU for the number of PSUs the model is known to have, else two,
+// which is what nearly every rack server and switch has. It is a guess, and
+// is marked as one wherever it appears.
+func (tc *psuTypeCheck) proposeAssumed() {
+	n := assumedPSUCount[squash(tc.dt.Model)]
+	if n == 0 {
+		n = 2
+	}
+	tc.assumed = true
+	tc.proposalWhat = plural(n, "PSU bay")
+	tc.proposal = []string{"module_bays:"}
+	for i := 1; i <= n; i++ {
+		tc.proposal = append(tc.proposal, fmt.Sprintf(`  - { name: "PSU-%d", position: "%d" }`, i, i))
 	}
 }
 
@@ -385,6 +574,9 @@ func (tc *psuTypeCheck) checkModules(catalog *psuCatalog, missing map[string]*ps
 	// What most devices of the type install in a bay is the suggestion for
 	// that bay; a bay none fills takes what the type installs most.
 	overall := mostCommon(tc.installed)
+	if overall == "" {
+		overall = tc.guess
+	}
 	tc.suggestion = map[string]string{}
 	for _, bay := range bayNames {
 		if best := mostCommon(perBay[bay]); best != "" {
@@ -393,6 +585,95 @@ func (tc *psuTypeCheck) checkModules(catalog *psuCatalog, missing map[string]*ps
 			tc.suggestion[bay] = overall
 		}
 	}
+}
+
+// knownPSUs are PSUs the community library has no module type for, by the
+// model they ship in. Where one is guessed for a device, --write declares it
+// in the data directory (guessedModuleTypes), marked as a guess like every
+// other: nothing here reaches NetBox without being in the YAML.
+var knownPSUs = map[string]*models.ModuleType{
+	"poweredgexe9680": {
+		Model:        "PowerEdge XE9680 PSU 2800W",
+		Manufacturer: "Dell",
+		Description:  "2800 W power supply of the PowerEdge XE9680",
+		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", Type: "iec-60320-c20", MaximumDraw: 2800}},
+	},
+}
+
+// knownPSU returns the known PSU of that model name, nil when there is none.
+func knownPSU(model string) *models.ModuleType {
+	for _, mt := range knownPSUs {
+		if strings.EqualFold(mt.Model, model) {
+			return mt
+		}
+	}
+	return nil
+}
+
+// guessedModuleTypes is the file --write declares known PSUs in, below the
+// data directory.
+const guessedModuleTypes = "definitions/module_types/psu-guessed.yaml"
+
+// usualPSU is the PSU proposed for a server no PSU is known of, by the start
+// of its model name: the supply most of that line ships with. Like every
+// guess here it is only printed, or written into the YAML marked as a guess;
+// `scan` reports the part the machine really has.
+var usualPSU = map[string]string{
+	"poweredge": "7DWXY", // Dell 1400 W Platinum, C14
+}
+
+// guessPSUModule proposes a PSU module type for a device type none of whose
+// devices installs one. The PSU the model is known to ship with comes first
+// (knownPSUs); then a PSU whose description names the model ("S3048-ON 200W
+// AC PSU"), from the repository before the library and with normal airflow
+// before reverse; failing both the usual PSU of the server line, when the
+// repository or the library has it. "" means there is nothing to go on.
+func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loader.ReferenceLibrary) (model, why string) {
+	candidates := append([]*models.ModuleType(nil), repo...)
+	if lib != nil {
+		for i := range lib.ModuleTypes {
+			if mt := lib.ModuleTypes[i].ModuleType; len(mt.PowerPorts) > 0 && sameMaker(mt.Manufacturer, dt.Manufacturer) {
+				candidates = append(candidates, mt)
+			}
+		}
+	}
+
+	words := strings.Fields(dt.Model)
+	if len(words) == 0 {
+		return "", ""
+	}
+	if mt := knownPSUs[squash(dt.Model)]; mt != nil && sameMaker(mt.Manufacturer, dt.Manufacturer) {
+		return mt.Model, fmt.Sprintf("the PSU that model ships with%s", psuRating(mt))
+	}
+	if token := strings.ToLower(words[len(words)-1]); len(token) >= 4 {
+		var named []*models.ModuleType
+		for _, mt := range candidates {
+			if strings.Contains(strings.ToLower(mt.Description), token) {
+				named = append(named, mt)
+			}
+		}
+		sort.SliceStable(named, func(i, j int) bool {
+			ni := strings.Contains(strings.ToLower(named[i].Description), "normal airflow")
+			nj := strings.Contains(strings.ToLower(named[j].Description), "normal airflow")
+			return ni && !nj
+		})
+		if len(named) > 0 {
+			return named[0].Model, fmt.Sprintf("its description names the %s%s", words[len(words)-1], psuRating(named[0]))
+		}
+	}
+
+	model = squash(dt.Model)
+	for prefix, usual := range usualPSU {
+		if !strings.HasPrefix(model, prefix) {
+			continue
+		}
+		for _, mt := range candidates {
+			if strings.EqualFold(mt.Model, usual) {
+				return mt.Model, fmt.Sprintf("the usual PSU of that server line%s", psuRating(mt))
+			}
+		}
+	}
+	return "", ""
 }
 
 // mostCommon returns the key with the highest count, the first by name among
@@ -473,8 +754,15 @@ func copyTarget(moduleLibrary string, mt *loader.LibraryModuleType) string {
 // copyModuleTypes copies the missing module types the library has into the
 // data directory's module type library. A file that is already there is left
 // alone.
-func (r *psuReport) copyModuleTypes(moduleLibrary string) error {
+func (r *psuReport) copyModuleTypes(dataDir, moduleLibrary string) error {
 	for _, c := range r.copies {
+		if c.lib == nil && c.known != nil {
+			if err := declareKnownPSU(filepath.Join(dataDir, guessedModuleTypes), c.known); err != nil {
+				return err
+			}
+			c.copied = true
+			continue
+		}
 		if c.lib == nil {
 			continue
 		}
@@ -496,6 +784,32 @@ func (r *psuReport) copyModuleTypes(moduleLibrary string) error {
 		c.copied = true
 	}
 	return nil
+}
+
+// declareKnownPSU appends a known PSU to the file of guessed module types,
+// creating the file with a note on what it is.
+func declareKnownPSU(path string, mt *models.ModuleType) error {
+	var b strings.Builder
+	if _, err := os.Stat(path); os.IsNotExist(err) {
+		b.WriteString("# Module types declared by `netbox-gitops psu --write` as a guess: PSUs the\n")
+		b.WriteString("# community library has no module type for. Check the rating and the inlet,\n")
+		b.WriteString("# and add part_number: with the Dell part `netbox-gitops scan` reports, so\n")
+		b.WriteString("# the scan can compare it with the machine.\n")
+	}
+	fmt.Fprintf(&b, "- model: %q\n  manufacturer: %q\n  description: %q\n  power_ports:\n", mt.Model, mt.Manufacturer, mt.Description)
+	for _, p := range mt.PowerPorts {
+		fmt.Fprintf(&b, "    - { name: %q, type: %q, maximum_draw: %d }\n", p.Name, p.Type, p.MaximumDraw)
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	_, err = f.WriteString(b.String())
+	return err
 }
 
 // relLib shortens a library path to the part below the clone.
@@ -540,6 +854,19 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 			todo++
 			fmt.Fprintf(w, "  ✗ %s: no PSU bays and no power ports\n", head)
 			switch {
+			case tc.assumed:
+				if tc.lib != nil {
+					fmt.Fprintf(w, "    The library's %s %s (%s) declares no PSUs either.", tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path))
+				} else {
+					fmt.Fprintf(w, "    The library has no %s %s.", tc.dt.Manufacturer, tc.dt.Model)
+				}
+				fmt.Fprintf(w, " A guess: %s. Add to the device type, and correct the number if it is wrong:\n", tc.proposalWhat)
+				for _, line := range tc.proposal {
+					fmt.Fprintf(w, "        %s\n", line)
+				}
+				if len(tc.dt.ModuleBays) > 0 {
+					fmt.Fprintln(w, "    The type has module_bays already: add the entries to that list.")
+				}
 			case tc.proposal != nil:
 				guess := ""
 				if !tc.exact {
@@ -553,12 +880,6 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 				if tc.proposal[0] == "module_bays:" && len(tc.dt.ModuleBays) > 0 {
 					fmt.Fprintln(w, "    The type has module_bays already: add the entries to that list.")
 				}
-			case tc.lib != nil:
-				fmt.Fprintf(w, "    The library's %s %s (%s) declares no PSUs either.\n", tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path))
-				fmt.Fprintln(w, `    Write them by hand: module_bays: [{ name: "PSU-1", position: "1" }, ...], one per PSU.`)
-			case r.lib != nil:
-				fmt.Fprintf(w, "    The library has no %s %s.\n", tc.dt.Manufacturer, tc.dt.Model)
-				fmt.Fprintln(w, `    Write them by hand: module_bays: [{ name: "PSU-1", position: "1" }, ...], one per PSU.`)
 			default:
 				fmt.Fprintln(w, `    Write them by hand: module_bays: [{ name: "PSU-1", position: "1" }, ...], one per PSU;`)
 				fmt.Fprintln(w, "    or run this with --library to take them from the community library.")
@@ -567,7 +888,7 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 	}
 
 	fmt.Fprintln(w, "\n2. PSU modules: which PSU sits in each bay of each device")
-	withBays := false
+	withBays, explained, gaps, guessed := false, false, false, false
 	for _, tc := range r.types {
 		if len(tc.bays) == 0 {
 			continue
@@ -590,12 +911,19 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 
 		known := mostCommon(tc.installed) != ""
 		if known {
-			fmt.Fprintf(w, "    Installed on this type so far: %s. The same for these, in their modules:\n", tally(tc.installed))
-		} else {
+			fmt.Fprintf(w, "    Installed on this type so far: %s. The same for these, as a guess, in their modules:\n", tally(tc.installed))
+		} else if tc.guess != "" {
+			fmt.Fprintf(w, "    None of this type installs a PSU yet. A guess: %s, %s. In their modules:\n", tc.guess, tc.guessWhy)
+			guessed = true
+		} else if !explained {
+			explained = true
 			fmt.Fprintln(w, "    None of this type installs a PSU yet, so the YAML cannot say which part it is.")
 			fmt.Fprintln(w, "    `netbox-gitops scan --dry-run` prints these lines with the part each iDRAC reports;")
 			fmt.Fprintln(w, "    without reach to the iDRACs, fill in the module type yourself:")
+		} else {
+			fmt.Fprintln(w, "    None of this type installs a PSU yet either:")
 		}
+		gaps = true
 		slots := make([]int, 0, len(tc.bays))
 		for slot := range tc.bays {
 			slots = append(slots, slot)
@@ -613,11 +941,17 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 			}
 			fmt.Fprintf(w, "          - { name: %q, module_type: %q }\n", bay, mt)
 		}
-		if !known && len(r.repoPSUs) > 0 {
+		if !known && tc.guess == "" && len(r.repoPSUs) > 0 {
 			fmt.Fprintf(w, "    PSU module types in this repository: %s\n", psuList(r.repoPSUs))
 		}
-		fmt.Fprintln(w, "    In the file's defaults: when the whole batch has the same PSUs. A device with a")
-		fmt.Fprintln(w, "    modules: list of its own does not take the one in defaults, and needs the lines itself.")
+	}
+	if guessed {
+		fmt.Fprintln(w, "  A guessed PSU is a starting point: `netbox-gitops scan` reports the part each machine really has,")
+		fmt.Fprintln(w, "  and sets the rating it reads on the power ports.")
+	}
+	if gaps {
+		fmt.Fprintln(w, "  Where the lines go: in the file's defaults: when the whole batch has the same PSUs. A device")
+		fmt.Fprintln(w, "  with a modules: list of its own does not take the one in defaults, and needs the lines itself.")
 	}
 	if !withBays {
 		fmt.Fprintln(w, "  No device type has PSU bays yet; see 1.")
@@ -630,6 +964,12 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 	for _, c := range r.copies {
 		head := fmt.Sprintf("%s (installed %s)", c.ref, times(c.devices))
 		switch {
+		case c.known != nil && c.lib == nil && c.copied:
+			fmt.Fprintf(w, "  ✓ %s: declared in %s\n", head, guessedModuleTypes)
+		case c.known != nil && c.lib == nil:
+			todo++
+			fmt.Fprintf(w, "  ✗ %s: not declared, and the library has no module type for it.\n", head)
+			fmt.Fprintf(w, "    --write declares it in %s%s, as a guess.\n", guessedModuleTypes, psuRating(c.known))
 		case c.copied:
 			fmt.Fprintf(w, "  ✓ %s: copied %s to %s\n", head, r.relLib(c.lib.Path), copyTarget(moduleLibrary, c.lib))
 		case c.exists:
@@ -650,6 +990,9 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 	}
 
 	fmt.Fprintln(w)
+	if r.passive > 0 {
+		fmt.Fprintf(w, "%s under inventory/hardware/passive not looked at: passive hardware has no PSU.\n", plural(r.passive, "device"))
+	}
 	if r.skipped > 0 {
 		fmt.Fprintf(w, "%s without interfaces or in a parent's bay not looked at.\n", plural(r.skipped, "device type"))
 	}

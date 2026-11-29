@@ -32,6 +32,8 @@ NetBox only through the GitLab `apply` stage.
 | apply | `go_apply_full` | default branch: **manual**; scheduled pipeline: auto when `NETBOX_SCHEDULED_APPLY="true"` | — | `./netbox-gitops --full --prune`: reconciles everything, reverts hand edits, deletes gitops-tagged objects removed from the YAML. |
 | validate | `netbox_export` | default branch | manual | `./netbox-gitops export`: writes what NetBox holds and the YAML does not declare yet, pushes `chore/netbox-export` and opens a merge request. Reads NetBox only. See [Adopting existing objects](#adopting-existing-objects). |
 
+| validate | `psu_defaults` | default branch | manual | `./netbox-gitops psu --write` against a fresh clone of the community device type library: adds the PSU bays, PSU modules and module types the YAML lacks, pushes `chore/psu-defaults-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring PSUs](#declaring-psus). |
+
 ### Fact ingestion (opt-in, not included by default)
 
 A second, optional set of scheduled jobs scans Proxmox and iDRAC and writes
@@ -70,7 +72,8 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `INGEST_SCHEDULE` | unset | Exactly `"true"`, set on a **pipeline schedule**, runs the optional fact-ingestion jobs. Only read when `.gitlab-ci.ingest.example.yml` is included. |
 | `EXPORT_SITES` | unset | Comma-separated site slugs for a `netbox_export` run: only objects at those sites are exported (shared definitions always). Set it under **Run pipeline** to adopt a site at a time. |
 | `EXPORT_REFERENCE` | unset | Set to `true` for a `netbox_export` run to also get `export-reference/` in the job artifacts: everything NetBox holds as YAML, including what the repository already declares (`export --all`). For comparing, not merging; it is never committed. |
-| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export` and the ingestion jobs: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
+| `DEVICETYPE_LIBRARY_REPO` | `https://github.com/netbox-community/devicetype-library.git` | Where `psu_defaults` clones the community device type library from. Point it at a mirror when the runner cannot reach GitHub. |
+| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults` and the ingestion jobs: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
 | `COVERAGE_THRESHOLD` | `65` | Minimum total statement coverage (%) for `go_test` over `./pkg/...`. Coverage there is ~79% (August 2026). A non-numeric or empty value fails the job rather than disabling the gate. |
 | `GITLAB_RUNNER_TAG` | `docker` | Runner tag every job requests. |
 | `GOLANG_IMAGE` | `golang:1.24` | Toolchain image for the `go_*` jobs. |
@@ -188,6 +191,28 @@ branch that adds a new site **and** a device in it validates as a plan rather
 than failing with `site ... not found`. A reference that is neither in NetBox
 nor declared anywhere in the YAML is still reported as an error, so genuine
 typos are caught before merge.
+
+## Declaring PSUs
+
+For an inventory that does not say which power supplies its machines have:
+
+1. On the default branch, run the manual **`psu_defaults`** job. It runs
+   `netbox-gitops psu --write` and opens a merge request from
+   `chore/psu-defaults-<pipeline>` with the PSU bays on the device types, the
+   PSU modules on the devices and the module types those install. It talks to
+   neither NetBox nor a BMC, and passive hardware is left out.
+2. Read the report in the job log (also `psu-report.txt` in the artifacts).
+   Whatever was not known is a guess, and says so there and in a comment
+   above the lines in the merge request: correct those you know better.
+3. The merge request runs the usual checks; `go_plan` lists the module bays,
+   modules and power ports the apply will create.
+4. Merge, then run `go_apply`.
+
+Run it again after adding servers: it adds only what is still missing, and a
+run with nothing to add opens no merge request. Without `GITOPS_PUSH_TOKEN`
+the change is kept as `psu-defaults.patch` in the job artifacts instead. See
+[Adding PSUs step by step](docs/WRITING_YAML.md#adding-psus-step-by-step)
+for what is written and how the guesses are made.
 
 ## Adopting existing objects
 

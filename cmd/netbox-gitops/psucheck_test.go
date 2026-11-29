@@ -127,10 +127,10 @@ func TestPSUCheckWithLibrary(t *testing.T) {
 		"✗ poweredge-r7615: 2 of 3 devices with an empty PSU bay: ceph-02, ceph-03",
 		"Installed on this type so far: 7DWXY ×3.",
 		`          - { name: "PSU-2", module_type: "7DWXY" }`,
-		// No sibling to learn from: TODO, the scan, and what the repository has.
+		// No sibling to learn from: the usual PSU of the server line, a guess.
 		"✗ poweredge-r740: 1 of 1 device with an empty PSU bay: pve-01",
-		`          - { name: "PSU-1", module_type: "TODO" }`,
-		"PSU module types in this repository: 0CMPGMA03 (1100 W, iec-60320-c14)",
+		"None of this type installs a PSU yet. A guess: 7DWXY, the usual PSU of that server line (1400 W, iec-60320-c14).",
+		`          - { name: "PSU-1", module_type: "7DWXY" }`,
 		// The module type devices install and nobody declares.
 		"✗ 7DWXY (installed 3 times): not declared. The library has it as module-types/Dell/7DWXY.yml (1400 W, iec-60320-c14).",
 		"--write copies it to data/definitions/module_type_library/Dell/7DWXY.yml",
@@ -149,6 +149,9 @@ func TestPSUCheckWithoutLibrary(t *testing.T) {
 		"✗ poweredge-r7725 (1 device): no PSU bays and no power ports",
 		"or run this with --library to take them from the community library.",
 		"✗ 7DWXY (installed 3 times): not declared. Run this with --library",
+		// Nothing to go on without the library: the part stays open.
+		`          - { name: "PSU-1", module_type: "TODO" }`,
+		"PSU module types in this repository: 0CMPGMA03 (1100 W, iec-60320-c14)",
 	)
 }
 
@@ -162,7 +165,7 @@ func TestPSUCheckWrite(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "module_type_library")
 
 	report := checkPSUs(ds, lib)
-	if err := report.copyModuleTypes(target); err != nil {
+	if err := report.copyModuleTypes(t.TempDir(), target); err != nil {
 		t.Fatalf("copyModuleTypes() error = %v", err)
 	}
 	copied, err := os.ReadFile(filepath.Join(target, "Dell", "7DWXY.yml"))
@@ -175,7 +178,7 @@ func TestPSUCheckWrite(t *testing.T) {
 
 	// A second run leaves the file alone.
 	again := checkPSUs(ds, lib)
-	if err := again.copyModuleTypes(target); err != nil {
+	if err := again.copyModuleTypes(t.TempDir(), target); err != nil {
 		t.Fatal(err)
 	}
 	if again.copies[0].copied || !again.copies[0].exists {
@@ -201,5 +204,45 @@ func TestSuggestPSUFromLibrary(t *testing.T) {
 	got = suggestPSU("PSU-2", psuSupply("0ABCDEA00"), catalog, library)
 	if !strings.Contains(got, `module_type: "TODO"`) || !strings.Contains(got, "or in the library") {
 		t.Errorf("suggestPSU() for an unknown part = %q", got)
+	}
+}
+
+// Passive hardware has no PSU: a device declared under
+// inventory/hardware/passive is not looked at, even on a type that has
+// interfaces, and a type only passive devices use is not reported at all.
+func TestPSUCheckLeavesPassiveDevicesOut(t *testing.T) {
+	iface := []models.InterfaceTemplate{{Name: "eth0", Type: "1000base-t"}}
+	panel := &models.DeviceConfig{Name: "pp-01", DeviceTypeSlug: "managed-panel"}
+	converter := &models.DeviceConfig{Name: "mc-01", DeviceTypeSlug: "poweredge-r7725"}
+	server := &models.DeviceConfig{Name: "mem-01", DeviceTypeSlug: "poweredge-r7725"}
+	ds := loader.Dataset{
+		DeviceTypes: []*models.DeviceType{
+			{Slug: "managed-panel", Model: "Managed Panel", Manufacturer: "Dell", Interfaces: iface},
+			{Slug: "poweredge-r7725", Model: "PowerEdge R7725", Manufacturer: "Dell", Interfaces: iface},
+		},
+		Devices: []*models.DeviceConfig{panel, converter, server},
+		Origins: map[any]loader.Origin{
+			any(panel):     {File: "inventory/hardware/passive/panels.yaml", Line: 2},
+			any(converter): {File: "/data/inventory/hardware/passive/racks/misc.yaml", Line: 2},
+			any(server):    {File: "inventory/hardware/active/highmem.yaml", Line: 2},
+		},
+	}
+	lib, err := loader.LoadReferenceLibrary(writeLibrary(t), makersInUse(ds))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report := checkPSUs(ds, lib)
+	var b strings.Builder
+	report.render(&b, "lib")
+	out := b.String()
+	wantLines(t, out,
+		"✗ poweredge-r7725 (1 device): no PSU bays and no power ports",
+		"2 devices under inventory/hardware/passive not looked at: passive hardware has no PSU.",
+	)
+	if strings.Contains(out, "managed-panel") || strings.Contains(out, "A guess") {
+		t.Errorf("a passive device was looked at:\n%s", out)
+	}
+	if plans, _ := report.modulePlans(ds); len(plans) != 0 {
+		t.Errorf("modulePlans() = %v; want none for a type without bays", plans)
 	}
 }
