@@ -14,7 +14,6 @@ import (
 
 	"github.com/braunma/netbox-gitops-controller/pkg/collectors"
 	"github.com/braunma/netbox-gitops-controller/pkg/discovery"
-	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
@@ -148,47 +147,11 @@ func TestCustomFieldPrefixIsConfigurable(t *testing.T) {
 	if len(names) != len(HardwareFieldNames(DefaultCustomFieldPrefix)) {
 		t.Error("changing the prefix changed how many fields there are")
 	}
-
-	if IsWritableCustomField("owner_team", DefaultCustomFieldPrefix) {
-		t.Error("a field outside the prefix was reported as writable")
-	}
-	if !IsWritableCustomField("hw_cpu_count", DefaultCustomFieldPrefix) {
-		t.Error("a field inside the prefix was reported as not writable")
-	}
-}
-
-// The whitelist is enforced where keys are queued for writing, not only by the
-// fact that today's only producer happens to respect it.
-func TestDeviceEditRefusesAnUnprefixedCustomField(t *testing.T) {
-	// Rendering the facts under one prefix and editing under another is the
-	// closest stand-in for a future producer that ignores the whitelist.
-	decl := declaredDevice("servers.yaml", 1, &models.DeviceConfig{Name: "srv-01"})
-	m := DeviceMatch{
-		Discovered: discovery.Device{Serial: "S1", HW: discovery.HardwareFacts{CPUCount: 2}},
-		Declared:   &decl,
-	}
-	edit, changed := deviceEdit(m, "hw_")
-	if !changed {
-		t.Fatal("setup: the scan should have produced an edit")
-	}
-	for _, kv := range edit.CustomFields {
-		if !IsWritableCustomField(kv.Key, "hw_") {
-			t.Errorf("%s was queued for writing but is outside the whitelist", kv.Key)
-		}
-	}
-
-	// Under a different prefix, none of the hw_ facts may be written.
-	other, _ := deviceEdit(m, "inv_")
-	for _, kv := range other.CustomFields {
-		if !strings.HasPrefix(kv.Key, "inv_") {
-			t.Errorf("%s was queued while the configured prefix is inv_", kv.Key)
-		}
-	}
 }
 
 // Every value that reaches a generated path comes from outside: a source name
-// from configuration, a serial and a hostname from a BMC answering over the
-// network. None of them may steer a write out of inventory/discovered/.
+// from configuration, a cluster name from the Proxmox API. None of them may
+// steer a write out of inventory/discovered/.
 func TestGeneratedPathsCannotEscapeTheDiscoveredDirectory(t *testing.T) {
 	hostile := []string{
 		"../../etc/passwd", "..", ".", "/", "//", "....//....",
@@ -197,10 +160,7 @@ func TestGeneratedPathsCannotEscapeTheDiscoveredDirectory(t *testing.T) {
 	}
 
 	for _, value := range hostile {
-		dev := discovery.Device{Serial: value}
 		for _, got := range []string{
-			parkedDevicePath("idrac", dev),
-			parkedDevicePath(value, discovery.Device{Serial: "S1"}),
 			generatedVMPath("pve", value),
 			generatedVMPath(value, "cluster"),
 		} {

@@ -8,37 +8,25 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/spf13/cobra"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/collectors"
 	"github.com/braunma/netbox-gitops-controller/pkg/discovery"
 	"github.com/braunma/netbox-gitops-controller/pkg/ingest"
-	"github.com/braunma/netbox-gitops-controller/pkg/ingestfmt/idracjson"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// Flags shared by `collect` and `ingest`. They are the same pipeline behind
-// two front doors — one that goes and fetches a snapshot, one that is handed
-// one — so they take the same options and print the same summary.
+// Flags of `collect`.
 var (
 	ingestDryRun           bool
 	ingestOutput           string
 	ingestDetailedExitcode bool
-	customFieldPrefix      string
 
 	collectorsConfig string
 	collectSources   []string
-
-	ingestFormat string
-	ingestInput  string
-	ingestSource string
 )
-
-// ingestFormats are the external document formats `ingest` understands.
-var ingestFormats = []string{"idrac-json"}
 
 // newCollectCommand builds the `collect` subcommand.
 func newCollectCommand() *cobra.Command {
@@ -55,8 +43,9 @@ resolved against the inventory this repository declares:
     owns;
   - a virtual machine the repository has never heard of is written as new,
     appliable YAML under ` + ingest.DiscoveredVMDir + `/<source>/;
-  - a physical machine the repository has never heard of is written as a parked
-    skeleton, because a scan cannot know where a machine stands.
+  - a dns source names the addresses the repository declares.
+
+Hardware is not read here: ` + "`scan`" + ` reads the BMCs and writes to NetBox.
 
 Nothing here writes to NetBox. The changes land in this repository, are
 reviewed as a merge request diff, and become NetBox truth through a normal
@@ -76,39 +65,7 @@ repository would change.`,
 	return cmd
 }
 
-// newIngestCommand builds the `ingest` subcommand.
-func newIngestCommand() *cobra.Command {
-	cmd := &cobra.Command{
-		Use:   "ingest",
-		Short: "Read a scan document produced elsewhere and write it into the YAML",
-		Long: `Read a scan document produced elsewhere and write it into the YAML.
-
-Where ` + "`collect`" + ` fetches a snapshot itself, this is handed one: the JSON that
-the sibling idrac-netbox-importer writes with ` + "`-output json`" + `. A CI job runs the
-importer container, keeps its output as an artifact, and passes it here.
-
-Everything after that is identical to ` + "`collect`" + `, including the rule that matters
-most: this writes YAML and nothing else. The importer has its own
-direct-to-NetBox mode; this project does not use it, because a fact that
-reaches NetBox without passing a merge request has not been reviewed.
-
-Exit codes: 0 on success, 1 on error, and with --detailed-exitcode, 2 when the
-repository would change.`,
-		RunE:         runIngest,
-		SilenceUsage: true,
-	}
-
-	addIngestFlags(cmd)
-	cmd.Flags().StringVar(&ingestFormat, "format", "",
-		fmt.Sprintf("Format of the input document (required): %s", strings.Join(ingestFormats, ", ")))
-	cmd.Flags().StringVar(&ingestInput, "input", "",
-		"Path to the input document (required; '-' reads standard input)")
-	cmd.Flags().StringVar(&ingestSource, "source", "",
-		"Source name to record on the snapshot; it names the directory generated files land in (default: the format's own)")
-	return cmd
-}
-
-// addIngestFlags registers what both commands share.
+// addIngestFlags registers the flags of `collect` that are not about its sources.
 func addIngestFlags(cmd *cobra.Command) {
 	cmd.Flags().BoolVar(&ingestDryRun, "dry-run", false,
 		"Print the file diffs and write nothing")
@@ -116,8 +73,6 @@ func addIngestFlags(cmd *cobra.Command) {
 		"Output format: 'text' or 'json' (json prints the change list to stdout and moves logs to stderr)")
 	cmd.Flags().BoolVar(&ingestDetailedExitcode, "detailed-exitcode", false,
 		"Exit with code 2 when the repository would change, so CI can decide to open a merge request")
-	cmd.Flags().StringVar(&customFieldPrefix, "custom-field-prefix", ingest.DefaultCustomFieldPrefix,
-		"Prefix of the custom fields a scan owns; nothing outside it is ever written")
 }
 
 func runCollect(cmd *cobra.Command, args []string) error {
@@ -212,64 +167,7 @@ func runCollect(cmd *cobra.Command, args []string) error {
 	return nil
 }
 
-func runIngest(cmd *cobra.Command, args []string) error {
-	if ingestFormat == "" {
-		return fmt.Errorf("--format is required (supported: %s)", strings.Join(ingestFormats, ", "))
-	}
-	if ingestFormat != "idrac-json" {
-		return fmt.Errorf("unsupported --format %q (supported: %s)", ingestFormat, strings.Join(ingestFormats, ", "))
-	}
-	if ingestInput == "" {
-		return fmt.Errorf("--input is required (a document written by `idrac-inventory -output json`, or '-' for standard input)")
-	}
-
-	logger, err := prepareIngestRun(cmd)
-	if err != nil {
-		return err
-	}
-
-	reader := io.Reader(os.Stdin)
-	if ingestInput != "-" {
-		f, err := os.Open(ingestInput) // #nosec G304 -- the path is the operator's argument
-		if err != nil {
-			logger.Error("Failed to open the input document", err)
-			return err
-		}
-		defer f.Close() //nolint:errcheck // read-only
-		reader = f
-	}
-
-	snap, err := idracjson.Parse(reader, idracjson.Options{
-		Source: ingestSource,
-		Warnf:  func(format string, args ...interface{}) { logger.Warning(format, args...) },
-	})
-	if err != nil {
-		logger.Error("Failed to read the input document", err)
-		return err
-	}
-	logger.Info("Read %d server(s) from %s", len(snap.Devices), describeInput())
-
-	// A single snapshot has no other source to conflict with, so no tracker.
-	changed, err := processSnapshot(snap, nil, logger)
-	if err != nil {
-		logger.Error("Failed to write what the scan reported", err)
-		return err
-	}
-	if ingestDetailedExitcode && changed {
-		exitCode = 2
-	}
-	return nil
-}
-
-// describeInput names the input for a log line.
-func describeInput() string {
-	if ingestInput == "-" {
-		return "standard input"
-	}
-	return ingestInput
-}
-
-// prepareIngestRun does what both commands need before they touch anything:
+// prepareIngestRun does what a run needs before it touches anything:
 // validate the shared flags, read the config file, resolve the data directory
 // and build a logger.
 func prepareIngestRun(cmd *cobra.Command) (*utils.Logger, error) {
@@ -318,9 +216,8 @@ func processSnapshot(snap *discovery.Snapshot, tracker *ingest.ConflictTracker, 
 	}
 
 	plan, err := ingest.BuildPlan(snap, inv, ingest.Options{
-		DataDir:           dataDir,
-		CustomFieldPrefix: customFieldPrefix,
-		Conflicts:         tracker,
+		DataDir:   dataDir,
+		Conflicts: tracker,
 	})
 	if err != nil {
 		return false, err
@@ -359,12 +256,12 @@ func reportIngestPlan(plan *ingest.Plan, logger *utils.Logger) {
 	if ingestDryRun {
 		logger.Warning("DRY RUN COMPLETE: No files written")
 	} else if s.HasChanges() {
-		logger.Success("INGEST COMPLETE: %d file(s) written", len(plan.Changes))
+		logger.Success("COLLECT COMPLETE: %d file(s) written", len(plan.Changes))
 	} else {
-		logger.Success("INGEST COMPLETE: the repository already says what the scan found")
+		logger.Success("COLLECT COMPLETE: the repository already says what the sources report")
 	}
-	logger.Info("Facts: %d updated, %d new VMs, %d parked devices, %d unchanged",
-		s.FactsUpdated, s.NewVMs, s.ParkedDevices, s.Unchanged)
+	logger.Info("Facts: %d updated, %d new VMs, %d unchanged",
+		s.FactsUpdated, s.NewVMs, s.Unchanged)
 	if s.CrossSourceConflicts > 0 {
 		logger.Warning("%d cross-source conflict(s): an earlier source of this run wrote different values; see the warnings above", s.CrossSourceConflicts)
 	}
@@ -393,16 +290,6 @@ func reportIngestPlan(plan *ingest.Plan, logger *utils.Logger) {
 		}
 	}
 
-	// A parked file nobody notices is a parked file nobody finishes, so they
-	// are named rather than counted.
-	if len(plan.Parked) > 0 {
-		logger.Warning("%d scanned machine(s) are not declared in this repository and were parked for completion:", len(plan.Parked))
-		for _, path := range plan.Parked {
-			logger.Warning("  %s", path)
-		}
-		logger.Warning("  Fill in the TODO fields, drop the leading underscore, and run `go run ./cmd/yamlcheck`.")
-	}
-
 	if !ingestDryRun && s.HasChanges() {
 		logger.Info("Commit these files and open a merge request; the sync applies them once it is merged.")
 	}
@@ -415,11 +302,10 @@ func writeIngestJSON(w io.Writer, snap *discovery.Snapshot, plan *ingest.Plan, d
 		Source       string            `json:"source"`
 		Summary      ingest.Summary    `json:"summary"`
 		Changes      []ingest.Change   `json:"changes"`
-		Parked       []string          `json:"parked,omitempty"`
 		DNSUnmatched []string          `json:"dns_unmatched,omitempty"`
 		DNSSkipped   []string          `json:"dns_skipped,omitempty"`
 		Conflicts    []ingest.Conflict `json:"conflicts,omitempty"`
-	}{dryRun, snap.Source, plan.Summary, plan.Changes, plan.Parked, plan.DNSUnmatched, plan.DNSSkipped, plan.Conflicts}
+	}{dryRun, snap.Source, plan.Summary, plan.Changes, plan.DNSUnmatched, plan.DNSSkipped, plan.Conflicts}
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

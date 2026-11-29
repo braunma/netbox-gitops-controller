@@ -10,44 +10,47 @@ reviewed like anything else.
 
 ```
   Proxmox API  ─┐
-                ├─→  discovery.Snapshot  →  match  →  YAML changes  →  MR  →  merge  →  sync  →  NetBox
-  iDRAC scan   ─┘
+                ├─→  collect  →  match  →  YAML changes  →  MR  →  merge  →  sync  →  NetBox
+  DNS records  ─┘
+
+  iDRAC (Redfish)  →  scan  →  NetBox      (scan --write-power: the measured draw also into the YAML)
 ```
 
 ## The one rule
 
-**Nothing on the discovery side writes to NetBox.** Not the collectors, not the
-ingest adapters, not the YAML writer. `pkg/ingest` holds no NetBox client and
-has no way to acquire one; its entire effect on the world is a set of changed
-files in this repository.
+**`collect` never writes to NetBox.** Not the collectors, not the YAML writer.
+`pkg/ingest` holds no NetBox client and has no way to acquire one; its entire
+effect on the world is a set of changed files in this repository.
 
 That is not caution for its own sake. A fact that reaches NetBox without
 passing a merge request has not been reviewed by anybody, and the whole value
-of documenting infrastructure in git is that somebody looked at the change. The
-sibling `idrac-netbox-importer` has a direct-to-NetBox mode; this project
-deliberately does not use it, and consumes its JSON instead.
+of documenting infrastructure in git is that somebody looked at the change.
 
 The corollaries hold everywhere:
 
-- ingest **never deletes** an object from the YAML — a machine that stopped
-  answering is a fact for a human to interpret, not a deletion. The single
+- `collect` **never deletes** an object from the YAML — a guest that is gone
+  from Proxmox is a fact for a human to interpret, not a deletion. The single
   exception loses nothing: a block in a *generated* file is removed once you
   declare that object in a file of your own (see
   [Adopting a discovered object](#adopting-a-discovered-object));
-- ingest **never removes a key it did not write**.
+- `collect` **never removes a key it did not write**.
 
 ### The one exception: `scan`
 
-Hardware facts read from a BMC can also be written **straight to NetBox**, with
+Hardware facts read from a BMC are written **straight to NetBox**, with
 `netbox-gitops scan`. That is a second route on purpose, not a loophole in the
 first: a CPU count is not a decision anybody reviews, the BMC is its source,
 and one scan refills it if NetBox were ever lost. Putting it through a merge
-request adds a diff every night and protects nothing.
+request adds a diff on every scan and protects nothing. `collect` does not read
+BMCs at all; hardware facts reach NetBox only this way.
 
 The route is narrow enough that it cannot collide with the reconciler; see
 [Hardware facts straight to NetBox](#hardware-facts-straight-to-netbox-scan).
-Everything else in this document — Proxmox guests, the idrac-json document,
-unknown machines — still reaches NetBox only through the YAML.
+One part of it writes YAML: `scan --write-power` also writes the measured power
+draw into the inventory entry of each device that declares none, for review in
+a merge request (see [Proposing the draw for the YAML](#proposing-the-draw-for-the-yaml)).
+Everything else in this document — Proxmox guests and DNS names — reaches
+NetBox only through the YAML.
 
 ## Several sources, one model
 
@@ -55,36 +58,20 @@ unknown machines — still reaches NetBox only through the YAML.
 |---|---|---|
 | Proxmox VE | `netbox-gitops collect` | A compiled-in collector reads `/api2/json` with GETs only. |
 | DNS zone data | `netbox-gitops collect` | A `dns` source reads a file of records, e.g. from an Ansible repository that feeds BIND. See [DNS names](#dns-names). |
-| Dell iDRAC | `netbox-gitops ingest --format idrac-json` | Reads the JSON document written by `idrac-inventory -output json`. |
 
-All of them produce a `discovery.Snapshot` (`pkg/discovery`), and everything after
-that point is source-agnostic. Adding a third source means writing one adapter,
+Both produce a `discovery.Snapshot` (`pkg/discovery`), and everything after
+that point is source-agnostic. Adding another source means writing one adapter,
 not touching the pipeline — see [Adding a source](#adding-a-source).
+
+Sources of type `idrac` in the same `collectors.yaml` are read by `scan`, not
+by `collect`; see [Hardware facts straight to NetBox](#hardware-facts-straight-to-netbox-scan).
 
 Within one `collect` run the sources are planned and applied in configuration
 order, and that order is the precedence: when two sources write different
 values to the same key of the same declared object, the later one wins and the
 run warns about the conflict instead of letting the override pass silently.
-Across runs the most recent scan wins, and the merge request diff is the
+Across runs the most recent run wins, and the merge request diff is the
 record of what it overrode.
-
-### The idrac-json contract
-
-The document is the sibling project's `-output json`: a `servers` array and a
-`stats` block. The parser (`pkg/ingestfmt/idracjson`) reproduces the same
-derivations the importer makes for its own NetBox custom fields — core count
-from the first socket, memory type and speed from the first *populated* DIMM,
-the storage summary grouped by capacity — so a device documented through either
-path reads identically.
-
-It is deliberately forgiving of that contract:
-
-- a server entry carrying an `error` is skipped and reported by name; a BMC
-  that was down during a scan must not stop the other fifty being documented;
-- an unknown `schema_version` warns rather than failing, so an importer upgrade
-  cannot break every ingest pipeline at once;
-- a `stats` block that disagrees with the entries is reported, because that is
-  what a truncated artifact looks like.
 
 ## Adding a source
 
@@ -92,33 +79,30 @@ Two very different cases hide behind that sentence, with very different costs.
 
 ### A new source of an existing fact kind
 
-OpenStack reporting its guests with the same whitelisted keys as Proxmox,
-another BMC vendor reporting device hardware: write **one adapter producing a
-`discovery.Snapshot`, and nothing else changes** — matching, the whitelist,
-the writers and the review gate are already there. Where the adapter lives
-depends on how the facts arrive:
+OpenStack reporting its guests with the same whitelisted keys as Proxmox:
+write **one adapter producing a `discovery.Snapshot`, and nothing else
+changes** — matching, the whitelist, the writers and the review gate are
+already there. The adapter is a compiled-in collector that fetches the
+snapshot itself: it lives in `pkg/collectors`, registers its `type:` in that
+package's registry, and is configured as a source in `collectors.yaml`.
 
-- a **compiled-in collector** that fetches the snapshot itself lives in
-  `pkg/collectors`, registers its `type:` in that package's registry, and is
-  configured as a source in `collectors.yaml`;
-- an **external document format** handed to `ingest` lives in
-  `pkg/ingestfmt/<name>` and becomes a new `--format` value.
+Hardware read from a BMC is not a `collect` source; it belongs to `scan`.
 
 ### A new fact kind
 
 Facts about a kind of object the pipeline does not write yet — interface-level
 facts such as observed MACs, or IP-level facts such as a DNS name — are more
 than an adapter. The per-kind shape of the pipeline is deliberate (matching,
-whitelist and editing are written out for devices and for VMs rather than
-genericized), so a new kind is added by extending each touch point additively:
+whitelist and editing are written out per kind rather than genericized), so a
+new kind is added by extending each touch point additively:
 
 - a new slice on `discovery.Snapshot`, or new fields on a kind it already has;
 - a matching rule in `pkg/ingest/match.go` that resolves the discovered object
   against the declared inventory — never a guess, same bargain as the rest;
 - a whitelist entry in `pkg/ingest/whitelist.go` naming the keys the fact may
   write;
-- rendering in the generated and parked writers, where the kind can appear in
-  a file ingest creates;
+- rendering in the generated writer, where the kind can appear in a file
+  `collect` creates;
 - custom-field definitions in `definitions/custom_fields/` if the fact is
   stored in one;
 - a row in the key table under
@@ -129,73 +113,30 @@ The first use of this recipe is `dns_name` on an IP address, fed by a DNS
 source — see [DNS names](#dns-names): `Snapshot.DNSRecords`, address matching
 in `pkg/ingest/dns.go`, and the nested `ip:` edit in `pkg/ingest/edit.go`.
 NIC data is collected into `discovery.NIC` today (the Proxmox collector fills
-each VM's `interfaces`, and generated and parked files render what was seen)
-but is **not yet written to declared objects**; interface MACs are the next
+each VM's `interfaces`, and generated files render what was seen) but is
+**not yet written to declared objects**; interface MACs are the next
 extension.
 
 ## What a collector may write
 
 **The whitelist is the heart of this design.** It lives in one place in code
-(`pkg/ingest/whitelist.go`) and is the complete list of what a machine may say
-about itself:
+(`pkg/ingest/whitelist.go`) and is the complete list of what a source may say
+about what it observed:
 
 | Object | Keys |
 |---|---|
-| Device | `serial`, `asset_tag`, and `custom_fields:` entries with the `hw_` prefix |
 | Virtual machine | `vcpus`, `memory`, `disk`, `status`, `vmid` |
 | IP address on a declared interface (device or VM), or in `definitions/ip_addresses` | `dns_name`, written by a `dns` source only |
 
-The `hw_` custom fields, in the order they are written:
-
-| Field | Type | Fact |
-|---|---|---|
-| `hw_cpu_count` | Integer | Installed processors |
-| `hw_cpu_model` | Text | Processor model name |
-| `hw_cpu_cores` | Integer | Physical cores per socket |
-| `hw_ram_total_gb` | Integer | Installed memory, GB |
-| `hw_ram_slots_total` | Integer | Memory slots the machine has |
-| `hw_ram_slots_used` | Integer | Memory slots populated |
-| `hw_ram_slots_available` | Integer | Memory slots still free |
-| `hw_memory_type` | Text | DDR4, DDR5, … |
-| `hw_memory_speed_mhz` | Integer | Operating memory speed |
-| `hw_disk_count` | Integer | Installed drives |
-| `hw_storage_summary` | Text | Drives grouped by capacity, e.g. `2x894GB, 16x14901GB` |
-| `hw_storage_total_tb` | Text | Total raw storage, two decimals |
-| `hw_gpu_count` | Integer | Installed GPUs and accelerators; `0` when there are none. Written by `scan` only |
-| `hw_gpu_model` | Text | GPUs grouped by model, e.g. `3× Tesla T4`. Written by `scan` only |
-| `hw_gpu_memory_gb` | Integer | Memory of all GPUs together, where the controller reports it. Written by `scan` only |
-| `hw_bios_version` | Text | System firmware version |
-| `hw_power_state` | Text | `On` / `Off` at the last scan |
-| `hw_power_consumed_watts` | Integer | Power draw at the last scan |
-| `hw_power_peak_watts` | Integer | Highest draw the controller has recorded |
-| `hw_psu_count` | Integer | Installed power supplies |
-| `hw_psu_capacity_watts` | Integer | Rating of one installed power supply |
-| `hw_last_inventory` | Text | RFC 3339 timestamp of the last successful scan |
-
-The prefix is configurable with `--custom-field-prefix`; nothing outside it is
-ever created, updated or reordered, so a custom field another team maintains on
-the same device is untouched.
+A device's hardware facts are not written to the YAML; `scan` writes them to
+NetBox (see [The `hw_` fields](#the-hw_-fields)).
 
 **Everything else is human-owned and never written by a machine:** names,
 sites, racks, positions, faces, roles, device types, cabling, links, tags,
-tenants, platforms, descriptions. The line is what a machine can *observe about
-itself*. A serial is burned into the hardware. Where the machine stands and
-what it is for are decisions people make, and no scan is entitled to an opinion
-about them.
-
-The definitions a fresh NetBox needs for these fields ship in
-`example/definitions/custom_fields/custom_fields.yaml`. Copy them into your
-private `definitions/custom_fields/` — the reconciler creates them in the
-foundation phase, before anything sets a value into one.
-
-If you forget, `yamlcheck` says so before anything is applied:
-
-```
-✗ device srv-01: custom field "hw_cpu_count" is not declared in this
-  repository (unknown-custom-field)
-```
-
-which is a better place to find out than a `400` partway through an apply.
+tenants, platforms, descriptions. The line is what a system can *observe*. The
+vCPUs a guest runs with are what the hypervisor reports. Where a machine stands
+and what it is for are decisions people make, and no scan is entitled to an
+opinion about them.
 
 ## Facts are written into the file you wrote
 
@@ -204,20 +145,18 @@ the existing hand-written file, at that object's block**. Not into a shadow
 file, not into a sidecar.
 
 ```diff
-   - name: "srv-01"
-     position: 10 # lowest rack unit
--    serial: "OLD-SERIAL"
-+    serial: "CN7792048K0042"
-+    asset_tag: "7XKQ2M3"
-+    custom_fields:
-+      hw_cpu_count: 1
-+      hw_cpu_model: "AMD EPYC 9354P 32-Core Processor"
+   tenant: "platform-engineering"
+   status: "active"
+-  vcpus: 4
++  vcpus: 8
+   memory: 8192                     # MB
+   disk: 100                        # GB
 ```
 
 That diff is the review gate. A fact that contradicts a declared value shows up
 as a change to that line, and **merging it is what makes the fact the truth**.
-If the scanned serial is wrong, you reject the merge request and go fix the
-machine — you do not argue with the file.
+If the reported value is wrong, you reject the merge request and go fix the
+system — you do not argue with the file.
 
 Mechanically, the editing is text surgery guided by the parsed YAML nodes,
 never a re-encode of the document: re-encoding loses blank lines and re-flows
@@ -237,61 +176,51 @@ Two properties follow, and both are covered by golden-file tests:
 
 ## Objects the repository has never heard of
 
-Discovered objects that match nothing in the repository are written as new
-files under `inventory/discovered/`, which mirrors the hand-written split so
-the reconciler picks them up with no special case:
+A VM a source reports that matches nothing in the repository is written as
+new YAML under `inventory/discovered/`, which mirrors the hand-written split so
+the reconciler picks it up with no special case:
 
 ```text
 inventory/
 ├── hardware/{active,passive}/     # yours
 ├── virtual/                       # yours
 └── discovered/
-    ├── virtual/<source>/<cluster>.yaml    # complete, appliable
-    └── hardware/<source>/_<serial>.yaml   # parked skeletons
+    └── virtual/<source>/
+        ├── <cluster>.yaml         # complete, appliable
+        └── _unclustered.yaml      # parked: guests without a cluster
 ```
 
 **Unknown VMs** become complete, appliable YAML — one file per cluster, sorted,
 with a fixed key order, and no timestamp anywhere in the header so the file is
-byte-identical on unchanged input. A NIC with one address is written with
+byte-identical on unchanged input. Each VM carries its cluster, node, platform,
+status, vcpus, memory, disk and vmid as far as the source reported them, and
+its NICs with their MAC addresses. A NIC with one address is written with
 `ip:`, one with several (a dual-stack container) with `ips:`, in the order the
 source reported them.
 
-**Unknown physical machines** become *parked* skeletons: the filename starts
-with an underscore, which is this repository's existing parking convention, so
-the loader skips them and says it did. They are parked because a scan reaches a
-BMC over the network and **cannot know** which site the machine stands in,
-which rack, which unit, which way it faces, what role it plays or which device
-type it is. Guessing any of those would put a plausible fiction into NetBox.
+Only the source knows the cluster, from the `cluster:` it declares in
+`collectors.yaml`. Guests of a source that declares none are written to
+`_unclustered.yaml` instead. The filename starts with an underscore, which is
+this repository's parking convention, so the loader skips the file and says it
+did: a VM with neither a cluster nor a site is not one NetBox accepts, and only
+a human can say where it belongs. Each VM in it gets `site: "TODO"`.
 
-The skeleton carries everything the scan does know — the name guess, serial,
-asset tag, `hw_*` fields, and the NICs it saw as comments — and explicit `TODO`
-markers for everything it does not:
+### Finishing an unclustered file
 
-```yaml
-- name: "mystery-box" # TODO: the name this device should carry in NetBox
-  site: "TODO" # TODO
-  role: "TODO" # TODO
-  device_type: "TODO" # TODO — the scan reports the model as PowerEdge R7615
-  rack: "TODO" # TODO
-  position: 0 # TODO: lowest rack unit the chassis occupies
-  face: "front" # TODO: front or rear
-  serial: "UNKNOWN-42"
-```
+Either give the source a `cluster:` in `collectors.yaml`, delete
+`_unclustered.yaml` and run `collect` again, so the guests land in
+`<cluster>.yaml`; or finish the file by hand:
 
-Every run names the parked files in its summary, because a file nobody notices
-is a file nobody finishes.
+1. Fill in the `site` of each VM.
+2. Drop the leading underscore.
+3. `go run ./cmd/yamlcheck definitions inventory` — a `site: "TODO"` left
+   behind fails it loudly.
+4. Open the merge request. The next sync creates the VMs in NetBox.
 
-### Finishing a skeleton
-
-1. Fill in the `TODO` fields.
-2. Drop the leading underscore, or move the block into the file for its rack.
-3. `go run ./cmd/yamlcheck definitions inventory` — an unfinished skeleton
-   fails it loudly (`site "TODO" is not declared in this repository`).
-4. Open the merge request. The next sync creates the device in NetBox.
-
-From then on the machine is declared, so later scans **match it and refresh its
-facts in place** rather than writing a second copy. That holds even while the
-file is still parked: a skeleton stays current until somebody finishes it.
+The guests in the file count as declared even while it is parked, so later
+runs **match them and refresh their facts in place** rather than writing a
+second copy. That is also why the file has to go before a run with a cluster
+can write them anew.
 
 ## Adopting a discovered object
 
@@ -305,9 +234,9 @@ empties the file, the file is deleted.
 That is the only circumstance in which anything is ever removed from the YAML,
 and it loses nothing: every object it takes out is, by definition, declared
 somewhere else. In particular **an object that stops answering is never
-removed.** A machine missing from a scan may have been decommissioned, or its
-BMC may be unplugged; which of those it is, is a fact for a person to
-interpret, not a deletion to apply.
+removed.** A guest missing from a run may have been deleted, or its host may
+be down; which of those it is, is a fact for a person to interpret, not a
+deletion to apply.
 
 One combination is refused rather than half-applied: a single file that has
 both new facts to write and an adopted object to remove in the same run. Both
@@ -317,45 +246,19 @@ it did write and run it again.
 
 ## How a discovered object is matched
 
-Devices, in order — the first rule that finds exactly one candidate wins:
-
-1. **the management address it was scanned on**, against a declared interface
-   carrying that address (an interface whose name reads like a management port
-   — `idrac`, `ilo`, `ipmi`, `bmc`, `mgmt`, `oob`, `cimc` — breaks a tie);
-2. **serial**;
-3. **service tag**, against the declared `asset_tag`;
-4. **name** (a BMC's fully qualified name also matches the short name in YAML).
-
-The address goes first because it is not a claim the machine makes about
-itself: it is how the scan reached *this* machine and not another one.
-
-VMs: name **and** cluster; then name alone if it is unique.
+VMs: name **and** cluster; then name alone if it is unique. (Addresses named by
+a `dns` source are matched by address; see [DNS names](#dns-names).)
 
 **Any rule that matches more than one declaration is an error listing the
 candidates and their `file:line`** — never a guess. This is the same bargain
-`rename_from` strikes elsewhere in this project. Writing an observed serial
-into the wrong device's block would be a quiet, plausible corruption of the
-inventory, and no heuristic is worth that. Two scanned machines resolving to
-one declaration is the same error seen from the other side.
+`rename_from` strikes elsewhere in this project. Writing observed facts into
+the wrong VM's block would be a quiet, plausible corruption of the inventory,
+and no heuristic is worth that. Two discovered VMs resolving to one
+declaration is the same error seen from the other side.
 
 Every object the repository declares **anywhere** is matched — including in
 parked files, and including in files a previous run generated. That is what
-keeps one machine from being declared twice.
-
-## Volatile metrics and churn
-
-`hw_power_consumed_watts`, `hw_power_state` and `hw_last_inventory` change on
-essentially every scan. They are written to git like any other fact, and the
-consequence is accepted deliberately: **every scheduled scan produces a diff.**
-
-How often that happens is a property of your CI schedule, not of this tool. A
-nightly scan gives you one merge request a night with a readable power history
-in the file's git log. An hourly one gives you twenty-four, which nobody will
-read. Pick the interval you will actually review; if you want the inventory
-facts without the churn, the honest options are to scan less often or to stop
-declaring the volatile fields in `definitions/custom_fields/`. Or take hardware
-facts out of git altogether and let [`scan`](#hardware-facts-straight-to-netbox-scan)
-write them to NetBox directly.
+keeps one guest from being declared twice.
 
 ## Hardware facts straight to NetBox (`scan`)
 
@@ -407,7 +310,7 @@ address falls into). Every key that is set must match.
 
 | | |
 |---|---|
-| Written | The draw of the device's power ports (`maximum_draw`, `allocated_draw`), unless the YAML declares `power:` for the device; see [Power draw on the power ports](#power-draw-on-the-power-ports). `--power-draw=false` turns it off. |
+| Written | The draw of the device's power ports (`maximum_draw`, `allocated_draw`), unless the device's `power:` block declares a draw; see [Power draw on the power ports](#power-draw-on-the-power-ports). `--power-draw=false` turns it off. |
 | Written | Custom fields with the `hw_` prefix (`--custom-field-prefix`), **and only the ones `definitions/custom_fields/` declares for `dcim.device`**. Declaring a field is what switches it on; a fact with no declared field is left out and named in the summary. Do not want the power draw in NetBox? Do not declare `hw_power_consumed_watts`. |
 | Never written | `serial`, `asset_tag`, the name, and every custom field outside the prefix. |
 | Never created | Devices. A device NetBox does not hold yet is reported (`not in NetBox yet; run the sync first`) and skipped. Power ports neither: the sync creates them from the device type. |
@@ -417,6 +320,44 @@ The sync, for its part, only enforces the custom fields the YAML sets and
 leaves every other custom field on a device alone. So **keep `hw_` values out
 of the YAML** and the two never touch the same field: a sync after a scan has
 nothing to do.
+
+### The `hw_` fields
+
+In the order they are written:
+
+| Field | Type | Fact |
+|---|---|---|
+| `hw_cpu_count` | Integer | Installed processors |
+| `hw_cpu_model` | Text | Processor model name |
+| `hw_cpu_cores` | Integer | Physical cores per socket |
+| `hw_ram_total_gb` | Integer | Installed memory, GB |
+| `hw_ram_slots_total` | Integer | Memory slots the machine has |
+| `hw_ram_slots_used` | Integer | Memory slots populated |
+| `hw_ram_slots_available` | Integer | Memory slots still free |
+| `hw_memory_type` | Text | DDR4, DDR5, … |
+| `hw_memory_speed_mhz` | Integer | Operating memory speed |
+| `hw_disk_count` | Integer | Installed drives |
+| `hw_storage_summary` | Text | Drives grouped by capacity, e.g. `2x894GB, 16x14901GB` |
+| `hw_storage_total_tb` | Text | Total raw storage, two decimals |
+| `hw_gpu_count` | Integer | Installed GPUs and accelerators; `0` when there are none |
+| `hw_gpu_model` | Text | GPUs grouped by model, e.g. `3× Tesla T4` |
+| `hw_gpu_memory_gb` | Integer | Memory of all GPUs together, where the controller reports it |
+| `hw_bios_version` | Text | System firmware version |
+| `hw_power_state` | Text | `On` / `Off` at the last scan |
+| `hw_power_consumed_watts` | Integer | Power draw at the last scan |
+| `hw_power_peak_watts` | Integer | Highest draw the controller has recorded |
+| `hw_psu_count` | Integer | Installed power supplies |
+| `hw_psu_capacity_watts` | Integer | Rating of one installed power supply |
+| `hw_last_inventory` | Text | RFC 3339 timestamp of the last successful scan |
+
+The prefix is configurable with `--custom-field-prefix`; nothing outside it is
+ever written, so a custom field another team maintains on the same device is
+untouched.
+
+The definitions a fresh NetBox needs for these fields ship in
+`example/definitions/custom_fields/custom_fields.yaml`. Copy the ones you want
+into your private `definitions/custom_fields/` — the reconciler creates them in
+the foundation phase, and a scan writes only the fields declared there.
 
 ### Power draw on the power ports
 
@@ -446,12 +387,43 @@ from `power_ports` on its device type (see
 [Power draw](WRITING_YAML.md#power-draw)). A scanned device without any is
 reported and its draw is not written.
 
-**The YAML wins.** A device that declares `power:` owns both fields, and the
-scan does not write them — the next sync would write the YAML values back
+**The YAML wins.** A device whose `power:` block declares `maximum_draw` or
+`allocated_draw` owns both fields, and the scan does not write them — the next sync would write the YAML values back
 anyway. Without that block the sync never touches a draw NetBox already
 holds, so the scanned values survive every sync, the same bargain the `hw_`
 fields strike. The peak is the iDRAC's own record since its counter was last
 reset, so it changes rarely and the ports do not churn from scan to scan.
+A `power:` block with only `feeds` declares no draw: the scan writes it.
+
+### Proposing the draw for the YAML
+
+`scan --write-power` also writes the derived draw into the inventory, so the
+YAML declares it and the sync sets it from then on:
+
+```bash
+./netbox-gitops scan --write-power            # NetBox and the YAML
+./netbox-gitops scan --write-power --dry-run  # the YAML only
+```
+
+Each scanned device that declares no draw gets it in its own entry, never in
+the file's `defaults:`, because no two servers draw the same:
+
+```yaml
+  - name: srv-01
+    # Power draw measured by `scan --write-power` on 2026-11-29: PSU capacity and the peak the BMC recorded.
+    power: { maximum_draw: 1400, allocated_draw: 660 }
+```
+
+An entry with a `power:` block (`feeds`, for one) gets the two fields added to
+it, in its style. A device that declares a draw is not changed, and where the
+measurement differs the run says so, so a reviewer can decide. An entry
+written as part of a name range cannot be edited; it is named, with the line
+to add by hand. The manual `idrac_scan` CI job runs this and opens a merge
+request with what was written (see [CI_CD.md](../CI_CD.md#measuring-the-power-draw)).
+
+Once the values are in the YAML they are fixed: a later scan no longer
+writes the draw of that device. Leave `--write-power` off, and the YAML
+without a draw, to have every scan keep NetBox current instead.
 
 ### PSU parts
 
@@ -507,8 +479,8 @@ be copied in.
 ### When a BMC does not answer
 
 A host that cannot be reached, or rejects the credentials, is reported by name
-and does not stop the others; the run still exits `0`, because a BMC being down
-should not turn a nightly pipeline red. `--strict` makes it exit `1` instead,
+and does not stop the others; the run still exits `0`, because one BMC being
+down should not turn a pipeline red. `--strict` makes it exit `1` instead,
 for when it should.
 
 A BMC that answers for the system but not for one part (the power readings on
@@ -681,24 +653,21 @@ netbox-gitops collect --source pve-prod
 # Proxmox and the DNS names of what it found, in configuration order
 netbox-gitops collect --source pve-prod,dns-ansible
 
-# An importer artifact from a CI job
-netbox-gitops ingest --format idrac-json --input scan.json
+# See the diffs, write nothing (also: make ingest-preview)
+netbox-gitops collect --dry-run
 
-# See the diffs, write nothing
-netbox-gitops ingest --format idrac-json --input scan.json --dry-run
-
-# Exit 2 when the repository would change, so CI can decide to open an MR
+# Exit 2 when the repository would change
 netbox-gitops collect --detailed-exitcode
 ```
 
 Every flag is in [`CONFIGURATION.md`](CONFIGURATION.md).
 
-Each `collect` or `ingest` run ends with a summary in the sync's own shape, and `--detailed-exitcode`
-exits `2` when the repository would change — which is how a scheduled CI job
-decides whether to open a merge request at all:
+Each `collect` run ends with a summary in the sync's own shape, and
+`--detailed-exitcode` exits `2` when the repository would change, for a script
+that has to decide whether there is anything to review:
 
 ```text
-Facts: 12 updated, 3 new VMs, 2 parked devices, 41 unchanged
+Facts: 12 updated, 3 new VMs, 41 unchanged
 ```
 
 ### Configuring sources
@@ -729,26 +698,48 @@ scans nothing.
 
 ## In CI
 
-The pipeline shape, for both commands, is the same:
+Two jobs of the `propose` stage in [`.gitlab-ci.yml`](../.gitlab-ci.yml) run
+these commands. Like every job of that stage they run only on the default
+branch and only when started by hand; nothing runs them on a schedule.
 
-1. a **scheduled** job produces a snapshot (run the importer container, or let
-   `collect` fetch it);
-2. `netbox-gitops … --detailed-exitcode` writes the YAML;
-3. exit `2` means the repository changed → commit to a branch and open a merge
-   request; exit `0` means nothing changed → the job ends and opens nothing;
+**`collect_proxmox`** runs `netbox-gitops collect`, with
+`--source $COLLECT_SOURCES` when that variable is set (empty: every collect
+source, Proxmox then dns, in configuration order). Then:
+
+1. it stages `definitions/` and `inventory/` with `git add -f` (both are in
+   `.gitignore`; a dns source can write into `definitions/ip_addresses`);
+2. nothing changed → the job ends and opens nothing;
+3. otherwise it commits to the branch `chore/collect-<pipeline id>`, pushes it
+   and opens a merge request into the default branch;
 4. a human reviews the diff and merges;
 5. the normal apply pipeline syncs it to NetBox.
 
-Commented, runnable examples for both are in
-[`.gitlab-ci.ingest.example.yml`](../.gitlab-ci.ingest.example.yml). They are
-not enabled by default: a job that opens merge requests on a schedule should be
-switched on deliberately.
+Pushing needs `GITOPS_PUSH_TOKEN` (a project access token with
+`write_repository` and `api` scope). Without it the change is kept as
+`collect.patch` in the job artifacts, next to the report
+`collect-report.txt`; apply it with `git apply`. Each source's token is the CI
+variable its `token_env` names (e.g. `PROXMOX_TOKEN`); mask it. The job reads
+those systems only and does not use `NETBOX_TOKEN`: `collect` never talks to
+NetBox.
+
+**`idrac_scan`** runs `netbox-gitops scan --write-power` on the runner
+`SCAN_RUNNER_TAG`, which must reach the BMCs and NetBox. Unlike
+`collect_proxmox` it uses `NETBOX_TOKEN`: the `hw_` fields and the power port
+draw go to NetBox right away (not with `SCAN_DRY_RUN="true"`). The draw it
+writes into the YAML goes to a merge request from
+`chore/scan-power-<job>-<pipeline id>`, under the same `GITOPS_PUSH_TOKEN`
+rule (artifacts: `scan-power.patch`, `scan-report.txt`). `SCAN_SOURCES` limits
+it to some sources; a source only another runner reaches gets a job of its own
+that extends `idrac_scan`. See
+[Measuring the power draw](../CI_CD.md#measuring-the-power-draw).
 
 **DNS records from another repository.** When the zone data lives in a
-different GitLab project (the Ansible repository that feeds BIND), the example
-jobs fetch it themselves: set `DNS_REPO_URL`, `DNS_REPO_PATH` and a read token
-(`DNS_REPO_TOKEN`, or the job's own `CI_JOB_TOKEN` if that project allows this
-one), and `.fetch_dns_source` makes a shallow, sparse clone of that one file
+different GitLab project (the Ansible repository that feeds BIND),
+`collect_proxmox` fetches it itself: set `DNS_REPO_URL`, `DNS_REPO_PATH` and a
+read token (`DNS_REPO_TOKEN` with `read_repository`, or the job's own
+`CI_JOB_TOKEN` if that project allows this one). `DNS_REPO_REF` (default
+`main`) picks the branch, `DNS_REPO_USER` (default `gitlab-ci-token`) the user
+name. `.fetch_dns_source` makes a shallow, sparse clone of that one file
 before `collect` runs. It exports the file's location as `DNS_SOURCE_FILE`,
 which the source names:
 
@@ -762,31 +753,25 @@ The commit that opens the merge request records which commit of that
 repository the names came from. On your own machine, set `DNS_SOURCE_FILE` to
 the file in your checkout.
 
-The credentials involved are read-only ones for the scanned systems. The
-ingestion jobs need **no** `NETBOX_TOKEN` — they never talk to NetBox.
-
-`scan` is the exception here as well: its job does hold a `NETBOX_TOKEN`, and
-opens no merge request. The example file has one scan job per source at its
-end.
-
 ## Seeing it work
 
-`tests/e2e/ingest.sh` walks the whole path against the committed sample data,
-and needs no NetBox, no credentials and no network — which is the claim it
-exists to make:
+`tests/e2e/ingest.sh` walks the `collect` path against the committed sample
+data, and needs no NetBox, no credentials and no network — which is the claim
+it exists to make:
 
 ```bash
 make e2e-ingest
 ```
 
-It starts a fake Proxmox, feeds a recorded importer document through `ingest`,
-and asserts each of the properties above: the facts land inside the
-hand-written file and disturb nothing else in it; an unknown machine becomes a
-parked skeleton that fails `yamlcheck` loudly if unparked unfinished; an
-unknown guest becomes generated YAML that `yamlcheck` accepts as it stands; and
-a re-run of an unchanged scan is byte-identical. It runs on every branch in
-both pipelines.
+It covers the two collect sources, Proxmox through a fake Proxmox server and
+a `dns` source, and asserts the properties above: a declared guest's facts land
+inside its hand-written file; an unknown guest becomes generated YAML that
+`yamlcheck` accepts as it stands; declaring it yourself takes it back out of
+the generated file; a re-run on unchanged input is byte-identical; and a dns
+source run after Proxmox names the addresses Proxmox reported, and only those
+the repository declares. It runs in both pipelines (`ingest_check` in GitLab).
+`scan` has its own test, `tests/e2e/scan.sh`.
 
 The one step it cannot take is the last one, because that one needs a NetBox:
-merge the branch and run a normal sync, and the serial, the `hw_*` fields, the
-new VM and the completed device are all there.
+merge the branch and run a normal sync, and the new facts, the new VMs and
+their DNS names are all there.

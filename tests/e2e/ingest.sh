@@ -1,22 +1,18 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Walk the whole ingestion path end to end, on the repository's own sample data.
+# Walk the collect path end to end, on the repository's own sample data.
 #
 # Unlike its neighbours this needs no NetBox and no credentials, because the
-# claim it checks is precisely that ingestion never touches one: everything on
+# claim it checks is precisely that collect never touches one: everything on
 # this path ends at a changed file in a working copy. It is the demonstration
 # docs/INGEST.md describes, run rather than written down.
 #
-# It asserts the four things the design rests on:
+# It asserts what the design rests on:
 #
-#   1. a scan updates a declared device's serial and hw_* fields INSIDE the
-#      hand-written file, disturbing nothing else in it;
-#   2. a scanned machine the repository does not declare lands as a parked
-#      skeleton, and an unfinished one fails yamlcheck loudly when unparked;
-#   3. a Proxmox guest absent from the YAML appears as generated, appliable
-#      YAML, and declaring it yourself takes it back out again;
-#   4. re-running an unchanged scan changes nothing at all;
-#   5. a DNS source run after Proxmox names the addresses Proxmox reported,
+#   1. a Proxmox guest absent from the YAML appears as generated, appliable
+#      YAML, and re-running an unchanged collect changes nothing at all;
+#   2. declaring a discovered guest yourself takes it back out again;
+#   3. a DNS source run after Proxmox names the addresses Proxmox reported,
 #      and only those the repository declares.
 #
 #   E2E_KEEP   set to 1 to leave the work directory in place for inspection
@@ -58,112 +54,8 @@ go build -o "${BIN}" ./cmd/netbox-gitops/ || { echo "build failed"; exit 1; }
 
 # A throwaway copy of the committed sample data, so the repository is untouched.
 cp -r example "${DATA}"
-SERVERS="${DATA}/inventory/hardware/active/servers.yaml"
-ORIGINAL="${WORK}/servers.yaml.orig"
-cp "${SERVERS}" "${ORIGINAL}"
-
-# A scan of two machines: one the sample data declares, one it has never heard
-# of. The first is matched on its hostname, the second on nothing at all.
-cat > "${WORK}/scan.json" <<'JSON'
-{
-  "servers": [
-    {"host": "10.0.100.11", "hostname": "example-server-01",
-     "collected_at": "2026-08-23T06:14:02Z",
-     "model": "PowerEdge R650", "manufacturer": "Dell Inc.",
-     "serial_number": "CN7792048K0042", "service_tag": "7XKQ2M3",
-     "bios_version": "1.14.2", "power_state": "On",
-     "cpus": [{"cores": 32}], "cpu_count": 2, "cpu_model": "Intel Xeon Gold 6338",
-     "memory": [{"type": "DDR4", "speed_mhz": 3200, "state": "Enabled"}],
-     "total_memory_gib": 512, "memory_slots_total": 32,
-     "memory_slots_used": 16, "memory_slots_free": 16,
-     "drives": [{"capacity_gb": 894}, {"capacity_gb": 894}],
-     "drive_count": 2, "total_storage_tb": 1.75,
-     "power_consumed_watts": 284, "power_peak_watts": 612},
-
-    {"host": "10.0.9.9", "hostname": "mystery-box",
-     "collected_at": "2026-08-23T06:14:05Z",
-     "model": "PowerEdge R7615", "manufacturer": "Dell Inc.",
-     "serial_number": "UNKNOWN-42", "service_tag": "ZZ9PLURAL",
-     "bios_version": "2.0.1", "power_state": "Off",
-     "cpus": [{"cores": 64}], "cpu_count": 1, "cpu_model": "AMD EPYC 9554",
-     "memory": [{"type": "DDR5", "speed_mhz": 4800, "state": "Enabled"}],
-     "total_memory_gib": 768, "memory_slots_total": 24,
-     "memory_slots_used": 12, "memory_slots_free": 12,
-     "drives": [], "drive_count": 0, "total_storage_tb": 0},
-
-    {"host": "10.0.9.10", "collected_at": "2026-08-23T06:14:07Z",
-     "error": "dial tcp 10.0.9.10:443: connect: connection refused"}
-  ],
-  "stats": {"total_servers": 3, "successful_count": 2, "failed_count": 1}
-}
-JSON
-
-INGEST=("${BIN}" ingest --data-dir "${DATA}" --format idrac-json --input "${WORK}/scan.json")
-
 echo
-echo "── A dry run writes nothing ─────────────────────────────────"
-"${INGEST[@]}" --dry-run --detailed-exitcode > "${WORK}/dry-run.log" 2>&1
-[ $? -eq 2 ] && ok "--detailed-exitcode reports pending changes" \
-             || fail "--detailed-exitcode reports pending changes" "expected exit 2"
-if cmp -s "${SERVERS}" "${ORIGINAL}"; then ok "the declared file is untouched"; else fail "the declared file is untouched"; fi
-if [ -d "${DATA}/inventory/discovered" ]; then fail "no discovered/ directory is created"; else ok "no discovered/ directory is created"; fi
-contains "the diff names the new serial" "${WORK}/dry-run.log" '+    serial: "CN7792048K0042"'
-
-echo
-echo "── Applying ─────────────────────────────────────────────────"
-"${INGEST[@]}" --detailed-exitcode > "${WORK}/apply.log" 2>&1
-[ $? -eq 2 ] && ok "the run reports what it changed" || fail "the run reports what it changed" "expected exit 2"
-contains "the failed BMC is reported, not fatal" "${WORK}/apply.log" "10.0.9.10"
-contains "the summary reads like the sync's plan line" "${WORK}/apply.log" "Facts: 1 updated"
-
-echo
-echo "── 1. Facts land inside the hand-written file ───────────────"
-contains "the scanned serial replaced the declared one" "${SERVERS}" 'serial: "CN7792048K0042"'
-contains "the service tag became the asset tag"         "${SERVERS}" 'asset_tag: "7XKQ2M3"'
-contains "the hw_ custom fields were written"           "${SERVERS}" "hw_cpu_count: 2"
-contains "including the volatile ones"                  "${SERVERS}" "hw_power_consumed_watts: 284"
-# The whitelist: nothing the scan also knows may appear.
-absent  "the scan did not impose a device name"         "${SERVERS}" "mystery-box"
-absent  "the scan did not write a model"                "${SERVERS}" "PowerEdge R650"
-absent  "the scan did not write a manufacturer"         "${SERVERS}" "Dell Inc."
-# The file around the edit is intact.
-contains "the file's own comments survived"             "${SERVERS}" "# Example Server Inventory for Testing"
-contains "the defaults block survived"                  "${SERVERS}" 'device_type: "example-server-r100"'
-contains "cabling survived"                             "${SERVERS}" 'peer_port: "GigabitEthernet1/0/1"'
-# Only the edited device's block moved.
-if diff "${ORIGINAL}" "${SERVERS}" | grep -q '^< '; then
-  fail "the edit removed nothing" "$(diff "${ORIGINAL}" "${SERVERS}" | grep '^< ' | head -3)"
-else
-  ok "the edit removed nothing"
-fi
-
-echo
-echo "── 2. The unknown machine is parked ─────────────────────────"
-SKELETON="${DATA}/inventory/discovered/hardware/idrac/_unknown-42.yaml"
-if [ -f "${SKELETON}" ]; then ok "a parked skeleton was written" "${SKELETON#${DATA}/}"; else fail "a parked skeleton was written"; fi
-contains "the run named it in the summary"        "${WORK}/apply.log" "_unknown-42.yaml"
-contains "it says it is not applied"              "${SKELETON}" "NOT APPLIED"
-contains "it carries what the scan knew"          "${SKELETON}" 'serial: "UNKNOWN-42"'
-contains "and the hardware facts"                 "${SKELETON}" "hw_cpu_cores: 64"
-contains "it marks the site as unknown"           "${SKELETON}" 'site: "TODO"'
-contains "and the rack"                           "${SKELETON}" 'rack: "TODO"'
-contains "and the role"                           "${SKELETON}" 'role: "TODO"'
-contains "and the device type"                    "${SKELETON}" 'device_type: "TODO"'
-contains "it records the address it answered on"  "${SKELETON}" "management address: 10.0.9.9"
-
-# Parked, so the reconciler's loader never sees it.
-go run ./cmd/yamlcheck "${DATA}" > "${WORK}/yamlcheck-parked.log" 2>&1
-if [ $? -eq 0 ]; then ok "yamlcheck passes with the skeleton parked"; else fail "yamlcheck passes with the skeleton parked" "see ${WORK}/yamlcheck-parked.log"; fi
-
-# Unparked but unfinished, it fails loudly rather than reaching NetBox.
-cp "${SKELETON}" "${DATA}/inventory/discovered/hardware/idrac/unknown-42.yaml"
-go run ./cmd/yamlcheck "${DATA}" > "${WORK}/yamlcheck-unparked.log" 2>&1
-if [ $? -ne 0 ]; then ok "an unfinished skeleton fails yamlcheck when unparked"; else fail "an unfinished skeleton fails yamlcheck when unparked"; fi
-contains "and says which field is unfinished" "${WORK}/yamlcheck-unparked.log" 'site "TODO" is not declared'
-rm "${DATA}/inventory/discovered/hardware/idrac/unknown-42.yaml"
-
-echo
-echo "── 3. An undeclared VM becomes appliable YAML ───────────────"
+echo "── 1. An undeclared VM becomes appliable YAML ───────────────"
 # A fake Proxmox serving the three endpoints the collector reads, so `collect`
 # runs for real rather than against a mock inside the test binary. Two guests:
 # one the sample data declares (web-01) and one it has never heard of.
@@ -259,7 +151,7 @@ trap cleanup EXIT
 rm "${DATA}/collectors.yaml"
 
 echo
-echo "── 3b. Adopting a discovered VM removes it from the file ────"
+echo "── 2. Adopting a discovered VM removes it from the file ────"
 mkdir -p "${DATA}/inventory/virtual/prod"
 cat > "${DATA}/inventory/virtual/prod/cache-01.yaml" <<'YAML'
 # Adopted from the generated file by declaring it here. The generated file is
@@ -305,7 +197,7 @@ trap cleanup EXIT
 rm -f "${DATA}/collectors.yaml"
 
 echo
-echo "── 3c. DNS names land on what Proxmox found, in one run ─────"
+echo "── 3. DNS names land on what Proxmox found, in one run ─────"
 # The cluster gains a container with a static address. The DNS source comes
 # after Proxmox in the configuration, so it sees the file Proxmox just wrote
 # and names the new guest's address in the same run.
@@ -372,32 +264,6 @@ PROXMOX_TOKEN="root@pam!e2e=unused" NO_PROXY='*' no_proxy='*' \
 kill "${PVE_PID}" 2>/dev/null
 trap cleanup EXIT
 rm -f "${DATA}/collectors.yaml"
-
-echo
-echo "── 4. Re-running an unchanged scan changes nothing ──────────"
-cp "${SERVERS}" "${WORK}/servers.yaml.after"
-"${INGEST[@]}" --detailed-exitcode > "${WORK}/rerun.log" 2>&1
-[ $? -eq 0 ] && ok "the second run reports nothing to do" || fail "the second run reports nothing to do" "expected exit 0"
-if cmp -s "${SERVERS}" "${WORK}/servers.yaml.after"; then ok "the declared file is byte-identical"; else fail "the declared file is byte-identical"; fi
-if cmp -s "${SKELETON}" "${SKELETON}"; then ok "the skeleton is byte-identical"; fi
-contains "and counts the device as unchanged" "${WORK}/rerun.log" "Facts: 0 updated"
-
-echo
-echo "── A changed fact moves one line ────────────────────────────"
-python3 - "${WORK}/scan.json" <<'PY'
-import json, sys
-path = sys.argv[1]
-doc = json.load(open(path))
-doc["servers"][0]["power_consumed_watts"] = 999
-json.dump(doc, open(path, "w"), indent=2)
-PY
-"${INGEST[@]}" --dry-run > "${WORK}/onefact.log" 2>&1
-CHANGED=$(grep -c '^[-+]      ' "${WORK}/onefact.log")
-if [ "${CHANGED}" = "2" ]; then
-  ok "one changed watt reading is a one-line diff"
-else
-  fail "one changed watt reading is a one-line diff" "${CHANGED} changed lines"
-fi
 
 echo
 if [ "${FAILURES}" -eq 0 ]; then

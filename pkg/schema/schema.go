@@ -38,7 +38,7 @@ type Kind struct {
 
 // Kinds lists every kind of file the loader reads.
 var Kinds = []Kind{
-	{"device", reflect.TypeOf(models.DeviceConfig{}), []string{"inventory/hardware", "inventory/discovered/hardware"}, []string{"items", "devices"}},
+	{"device", reflect.TypeOf(models.DeviceConfig{}), []string{"inventory/hardware"}, []string{"items", "devices"}},
 	{"virtual-machine", reflect.TypeOf(models.VMConfig{}), []string{"inventory/virtual", "inventory/discovered/virtual"}, []string{"items", "devices"}},
 	{"device-type", reflect.TypeOf(models.DeviceType{}), []string{"definitions/device_types"}, []string{"items", "devices"}},
 	{"module-type", reflect.TypeOf(models.ModuleType{}), []string{"definitions/module_types"}, []string{"items", "devices"}},

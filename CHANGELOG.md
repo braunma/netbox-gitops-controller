@@ -14,6 +14,20 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **`scan --write-power` and the `idrac_scan` job.** A scan can write the
+  draw it derives (PSU capacity as `maximum_draw`, the recorded peak as
+  `allocated_draw`) into the inventory: into the entry of each scanned device
+  that declares no draw, as `power: { maximum_draw, allocated_draw }` or as
+  two fields added to the `power:` block it has. A device that declares a
+  draw is not changed; the run lists where the measurement differs. The
+  manual `idrac_scan` CI job runs it on `SCAN_RUNNER_TAG` (optionally for
+  `SCAN_SOURCES`, or with `SCAN_DRY_RUN=true` to leave NetBox alone) and
+  opens a merge request. Once merged, the YAML owns the draw of those
+  devices and a scan no longer writes it.
+- **A `propose` stage for the jobs that open merge requests.**
+  `netbox_export`, `psu_defaults`, `rack_defaults`, `idrac_scan` and
+  `collect_proxmox` are there. All of them run only when started by hand.
+
 - **Rack power: panels, feeds and the cables from the PSUs.** A rack
   declares `power: { panel, feeds, voltage, watts }` (or `amperage` instead
   of `watts`), usually once in its file's `defaults:`. The sync creates the
@@ -244,6 +258,34 @@ are about to run before applying a sync with pruning enabled.
   of prefixes and VLANs instead of leaving it out.
 
 ### Changed
+
+- **`collect_proxmox` is a job of `.gitlab-ci.yml`, like the other propose
+  jobs.** It runs by hand on the default branch, pushes
+  `chore/collect-<pipeline>` and opens a merge request; `COLLECT_SOURCES`
+  picks sources, and the `DNS_REPO_*` fetch moved with it.
+  `.gitlab-ci.ingest.example.yml` is gone, and with it `INGEST_SCHEDULE`,
+  `INGEST_BRANCH` and `ingest_preview` (run `collect --dry-run` instead).
+  The per-source `scan_idrac_*` jobs are replaced by `idrac_scan`; a source
+  on another runner gets a job that extends it. **On upgrade:** remove the
+  `include:` of `.gitlab-ci.ingest.example.yml`; a job that extended
+  `.scan_base` or `.ingest_base` extends `idrac_scan` or `collect_proxmox`.
+
+### Removed
+
+- **`netbox-gitops ingest` and the iDRAC importer route.** The command read
+  the JSON of the sibling idrac-netbox-importer (`--format idrac-json`) and
+  wrote it into the YAML; the `scan_idrac` and `ingest_idrac` CI jobs ran
+  it. `scan` replaces it: it reads the iDRACs itself and writes the hardware
+  facts to NetBox (and, with `--write-power`, the measured draw into the
+  YAML). **On upgrade:** a pipeline or script calling `ingest` fails with
+  an unknown command; `hw_` fields an earlier `ingest` wrote into the YAML
+  stay there and are owned by the YAML until you remove them, after which
+  `scan` maintains them in NetBox. The code behind it went with it: matching
+  scanned servers to the YAML, parked server skeletons, writing
+  `custom_fields` into the YAML, and `collect --custom-field-prefix`
+  (`scan` keeps its own). `inventory/discovered/hardware/` is no longer
+  loaded; **on upgrade**, move a finished device from there into
+  `inventory/hardware/` first, or a `--prune` sync deletes it.
 
 - **IP addresses are pruned only when the `devices`, `virtualization` and
   `network` phases all ran.** Before, `--only devices --prune` (or `--only

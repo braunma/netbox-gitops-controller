@@ -594,6 +594,7 @@ func (tc *psuTypeCheck) checkModules(catalog *psuCatalog, missing map[string]*ps
 var knownPSUs = map[string]*models.ModuleType{
 	"poweredgexe9680": {
 		Model:        "PowerEdge XE9680 PSU 2800W",
+		Slug:         "poweredge-xe9680-psu-2800w",
 		Manufacturer: "Dell",
 		Description:  "2800 W power supply of the PowerEdge XE9680",
 		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", Type: "iec-60320-c20", MaximumDraw: 2800}},
@@ -796,7 +797,11 @@ func declareKnownPSU(path string, mt *models.ModuleType) error {
 		b.WriteString("# and add part_number: with the Dell part `netbox-gitops scan` reports, so\n")
 		b.WriteString("# the scan can compare it with the machine.\n")
 	}
-	fmt.Fprintf(&b, "- model: %q\n  manufacturer: %q\n  description: %q\n  power_ports:\n", mt.Model, mt.Manufacturer, mt.Description)
+	fmt.Fprintf(&b, "- model: %q\n", mt.Model)
+	if mt.Slug != "" {
+		fmt.Fprintf(&b, "  slug: %q\n", mt.Slug)
+	}
+	fmt.Fprintf(&b, "  manufacturer: %q\n  description: %q\n  power_ports:\n", mt.Manufacturer, mt.Description)
 	for _, p := range mt.PowerPorts {
 		fmt.Fprintf(&b, "    - { name: %q, type: %q, maximum_draw: %d }\n", p.Name, p.Type, p.MaximumDraw)
 	}

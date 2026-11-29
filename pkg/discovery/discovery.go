@@ -26,18 +26,17 @@ import "time"
 // Snapshot is one source's observation of one point in time.
 type Snapshot struct {
 	// Source names the adapter and the instance it read, e.g. "pve-prod" for a
-	// configured Proxmox source or "idrac-json" for an ingested document. It
+	// configured Proxmox source or "dns-ansible" for a dns source. It
 	// is used in generated file paths, so keep it filesystem-safe.
 	Source string `json:"source"`
 	// SourceVersion is the version of the system that produced the facts (the
-	// Proxmox release, the importer build). Recorded for provenance only.
+	// Proxmox release). Recorded for provenance only.
 	SourceVersion string `json:"source_version,omitempty"`
 	// CollectedAt is when the source observed these facts, not when they were
 	// ingested.
 	CollectedAt time.Time `json:"collected_at"`
 
-	Devices []Device `json:"devices,omitempty"`
-	VMs     []VM     `json:"vms,omitempty"`
+	VMs []VM `json:"vms,omitempty"`
 	// DNSRecords are the address records a DNS source reports. They describe
 	// IP addresses, not machines: ingest matches each one to an address the
 	// repository declares and writes nothing for an address it does not.
@@ -126,10 +125,7 @@ type PowerSupply struct {
 // physical machine. Each field maps to one `hw_*` custom field in NetBox; the
 // mapping and the whitelist that governs it live in pkg/ingest.
 //
-// Some of these are volatile by nature — the power draw and the last-inventory
-// timestamp change on every scan — and are written to git anyway, so the diff
-// is the record. How often that churns is a property of the CI schedule, not
-// of this tool.
+// `scan` writes them straight to NetBox; none of them goes into the YAML.
 type HardwareFacts struct {
 	CPUCount int    `json:"cpu_count,omitempty"`
 	CPUModel string `json:"cpu_model,omitempty"`

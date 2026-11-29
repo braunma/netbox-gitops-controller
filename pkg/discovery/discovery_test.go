@@ -17,18 +17,7 @@ func TestSnapshotJSONFieldNames(t *testing.T) {
 		Source:        "pve-prod",
 		SourceVersion: "8.2.2",
 		CollectedAt:   time.Date(2026, 8, 23, 10, 0, 0, 0, time.UTC),
-		Devices: []Device{{
-			Name:       "srv-01",
-			Serial:     "ABC123",
-			ServiceTag: "ABC123",
-			MgmtIP:     "10.0.0.5",
-			HW: HardwareFacts{
-				CPUCount:       2,
-				StorageTotalTB: 1.5,
-				LastInventory:  time.Date(2026, 8, 23, 9, 0, 0, 0, time.UTC),
-			},
-		}},
-		VMs: []VM{{Name: "web-01", VMID: 101, MemoryMB: 8192, DiskGB: 100}},
+		VMs:           []VM{{Name: "web-01", VMID: 101, MemoryMB: 8192, DiskGB: 100}},
 	}
 
 	data, err := json.Marshal(snap)
@@ -39,8 +28,6 @@ func TestSnapshotJSONFieldNames(t *testing.T) {
 
 	for _, want := range []string{
 		`"source":"pve-prod"`, `"source_version":"8.2.2"`, `"collected_at":`,
-		`"service_tag":"ABC123"`, `"mgmt_ip":"10.0.0.5"`,
-		`"cpu_count":2`, `"storage_total_tb":1.5`, `"last_inventory":`,
 		`"vmid":101`, `"memory_mb":8192`, `"disk_gb":100`,
 	} {
 		if !strings.Contains(got, want) {
@@ -52,12 +39,12 @@ func TestSnapshotJSONFieldNames(t *testing.T) {
 // A fact a source did not report must not appear at all, so that a consumer
 // can tell "not reported" from "reported as zero".
 func TestUnreportedFactsAreOmitted(t *testing.T) {
-	data, err := json.Marshal(Snapshot{Source: "idrac-json"})
+	data, err := json.Marshal(Snapshot{Source: "pve-prod"})
 	if err != nil {
 		t.Fatalf("marshal: %v", err)
 	}
 	got := string(data)
-	for _, absent := range []string{"devices", "vms", "source_version"} {
+	for _, absent := range []string{"vms", "source_version"} {
 		if strings.Contains(got, absent) {
 			t.Errorf("empty snapshot should not carry %q: %s", absent, got)
 		}

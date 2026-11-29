@@ -29,11 +29,10 @@ Then, once: an object the controller does not manage (no `gitops` tag)
 
 ## The one that needs no NetBox
 
-`ingest.sh` is the odd one out and deliberately so. It walks the whole fact
-ingestion path — a scan updating a declared device inside its hand-written
-file, an unknown machine becoming a parked skeleton, an unknown guest becoming
-generated YAML, a re-run changing nothing — against a fake Proxmox it starts
-itself and a recorded importer document.
+`ingest.sh` is the odd one out and deliberately so. It walks the `collect`
+path — an unknown guest becoming generated YAML, adopting it, DNS names on
+what Proxmox found, a re-run changing nothing — against a fake Proxmox it
+starts itself and a dns file.
 
 It needs **no NetBox, no credentials and no network**, because that is exactly
 the claim it exists to make: nothing on the ingestion path can reach NetBox.

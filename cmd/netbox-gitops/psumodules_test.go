@@ -181,6 +181,9 @@ func TestDeclareKnownPSU(t *testing.T) {
 	if err != nil || len(types) != 1 {
 		t.Fatalf("LoadModuleTypes() = %v, %v", types, err)
 	}
+	if types[0].Slug != "poweredge-xe9680-psu-2800w" {
+		t.Errorf("slug = %q, want one so yamlcheck has nothing to warn about", types[0].Slug)
+	}
 	if p := types[0].PowerPorts; types[0].Model != "PowerEdge XE9680 PSU 2800W" || len(p) != 1 || p[0].MaximumDraw != 2800 || p[0].Name != "PSU-{module}" {
 		t.Errorf("declared module type = %+v", types[0])
 	}

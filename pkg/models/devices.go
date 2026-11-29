@@ -365,8 +365,9 @@ type DeviceConfig struct {
 	// written; a field NetBox holds but the YAML does not mention is left
 	// alone, so a value somebody set in the UI survives a sync.
 	//
-	// This is where the `hw_*` hardware inventory lands when facts are
-	// ingested from an out-of-band scan; see docs/INGEST.md.
+	// Keep the `hw_*` hardware fields out of it: `scan` writes them to
+	// NetBox, and a value set here is the YAML's, which a scan then leaves
+	// alone. See docs/INGEST.md.
 	CustomFields map[string]interface{} `yaml:"custom_fields,omitempty" json:"custom_fields,omitempty"`
 	// CableDefaults, on a patch panel, are the cable type and colour the
 	// segments of a `link.via` path get at this panel unless the path says

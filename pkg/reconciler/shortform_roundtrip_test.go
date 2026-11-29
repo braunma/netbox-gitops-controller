@@ -5,18 +5,15 @@ package reconciler
 import (
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
-	"github.com/braunma/netbox-gitops-controller/pkg/discovery"
-	"github.com/braunma/netbox-gitops-controller/pkg/ingest"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
 // The short field names and per-interface defaults, end to end: a file
-// written in the compact form is edited by ingest, loaded, and synced, and
+// written in the compact form is loaded and synced, and
 // NetBox ends up holding every reference and every defaulted interface value.
 // The loader tests prove the compact form decodes to the same models; this
 // proves nothing downstream of the loader depends on the spelling.
@@ -52,7 +49,7 @@ func TestCompactFormReachesNetBox(t *testing.T) {
 devices:
   - name: "srv-01"
     position: 10
-    serial: "STALE"
+    serial: "CN-0042"
     interfaces:
       - name: "idrac"
         ip: "10.0.10.1/24"
@@ -61,28 +58,7 @@ devices:
 		t.Fatal(err)
 	}
 
-	// Ingest edits the compact file in place without disturbing it.
 	dl := loader.NewDataLoader(root, utils.NewLogger(false))
-	inv, err := dl.LoadInventoryWithProvenance()
-	if err != nil {
-		t.Fatalf("LoadInventoryWithProvenance() error = %v", err)
-	}
-	snap := &discovery.Snapshot{Source: "idrac", Devices: []discovery.Device{{Name: "srv-01", Serial: "CN-0042"}}}
-	plan, err := ingest.BuildPlan(snap, inv, ingest.Options{DataDir: root})
-	if err != nil {
-		t.Fatalf("BuildPlan() error = %v", err)
-	}
-	if err := ingest.Apply(plan); err != nil {
-		t.Fatalf("Apply() error = %v", err)
-	}
-	written, err := os.ReadFile(servers)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := strings.Replace(original, `"STALE"`, `"CN-0042"`, 1); string(written) != want {
-		t.Fatalf("ingest rewrote more than the serial:\n%s", written)
-	}
-
 	devices, err := dl.LoadDevices("inventory/hardware/active")
 	if err != nil {
 		t.Fatalf("LoadDevices() error = %v", err)
@@ -104,7 +80,7 @@ devices:
 		}
 	}
 	if device["serial"] != "CN-0042" {
-		t.Errorf("serial = %v, want the ingested one", device["serial"])
+		t.Errorf("serial = %v, want the declared one", device["serial"])
 	}
 
 	ifaces := f.objects("dcim", "interfaces")

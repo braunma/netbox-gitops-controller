@@ -17,28 +17,20 @@ package ingest
 
 import (
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/discovery"
 )
 
 // DefaultCustomFieldPrefix is the prefix of the custom fields an out-of-band
-// hardware scan owns. It matches the sibling idrac-netbox-importer's default,
-// so a device documented by either path carries the same field names.
+// hardware scan (`netbox-gitops scan`) owns.
 const DefaultCustomFieldPrefix = "hw_"
 
-// Collector-writable device keys. Nothing outside this list is ever created,
-// updated or reordered by ingest.
-//
-// The line is drawn at what a machine can observe about itself. A serial and a
-// service tag are burned into the hardware; a name, a site, a rack, a
-// position, a role, a device type, a cable are decisions people make, and no
-// scan is entitled to an opinion about them.
+// Device keys `scan` compares with what the BMC reports. It never writes
+// them: a mismatch is reported, and a human decides.
 const (
-	KeyDeviceSerial       = "serial"
-	KeyDeviceAssetTag     = "asset_tag"
-	KeyDeviceCustomFields = "custom_fields"
+	KeyDeviceSerial   = "serial"
+	KeyDeviceAssetTag = "asset_tag"
 )
 
 // Collector-writable VM keys.
@@ -49,9 +41,6 @@ const (
 	KeyVMStatus = "status"
 	KeyVMVMID   = "vmid"
 )
-
-// DeviceWritableKeys are the top-level device keys ingest may touch.
-var DeviceWritableKeys = []string{KeyDeviceSerial, KeyDeviceAssetTag, KeyDeviceCustomFields}
 
 // VMWritableKeys are the top-level VM keys ingest may touch.
 var VMWritableKeys = []string{KeyVMVCPUs, KeyVMMemory, KeyVMDisk, KeyVMStatus, KeyVMVMID}
@@ -119,7 +108,7 @@ var hardwareFields = []hardwareField{
 	}},
 }
 
-// HardwareFieldNames returns the full set of custom field names ingest may
+// HardwareFieldNames returns the full set of custom field names `scan` may
 // write, in output order, for a given prefix. It is what the documentation and
 // the custom-field definitions are checked against.
 func HardwareFieldNames(prefix string) []string {
@@ -161,11 +150,4 @@ func HardwareFieldValues(hw discovery.HardwareFacts, prefix string) map[string]i
 type keyValue struct {
 	Key   string
 	Value interface{}
-}
-
-// IsWritableCustomField reports whether a custom field name is one ingest owns.
-// Every other custom field on a device belongs to somebody else and is never
-// touched, whatever a snapshot says.
-func IsWritableCustomField(name, prefix string) bool {
-	return strings.HasPrefix(name, prefix)
 }

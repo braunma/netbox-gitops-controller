@@ -94,7 +94,6 @@ func main() {
 
 	rootCmd.AddCommand(newValidateCommand())
 	rootCmd.AddCommand(newCollectCommand())
-	rootCmd.AddCommand(newIngestCommand())
 	rootCmd.AddCommand(newScanCommand())
 	rootCmd.AddCommand(newPSUCommand())
 	rootCmd.AddCommand(newRackPowerCommand())

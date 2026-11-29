@@ -94,9 +94,6 @@ func TestProxmoxCollect(t *testing.T) {
 	if snap.CollectedAt.IsZero() {
 		t.Error("CollectedAt was not set")
 	}
-	if len(snap.Devices) != 0 {
-		t.Errorf("a Proxmox scan reported %d devices; it knows only about guests", len(snap.Devices))
-	}
 
 	// The template and the storage entry are both filtered out, and the rest
 	// come back sorted by name regardless of the API's order.

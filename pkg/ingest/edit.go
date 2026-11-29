@@ -17,9 +17,8 @@ import (
 // objectEdit is everything ingest wants to write into one declared object.
 //
 // Nothing outside the whitelist ever reaches here: the planner puts only
-// whitelisted keys into Scalars and only prefixed custom fields into
-// CustomFields, and this file's job is to place them without disturbing
-// anything else.
+// whitelisted keys into Scalars, and this file's job is to place them without
+// disturbing anything else.
 type objectEdit struct {
 	// Label names the object in errors and in the change list, e.g.
 	// `device "srv-01"`.
@@ -27,8 +26,6 @@ type objectEdit struct {
 	Prov  loader.Provenance
 	// Scalars are top-level keys of the object's mapping.
 	Scalars []keyValue
-	// CustomFields are entries of the object's `custom_fields:` mapping.
-	CustomFields []keyValue
 	// IPNames set dns_name on the ip of named interfaces of the object.
 	IPNames []ipNameEdit
 }
@@ -91,19 +88,6 @@ func editFile(path, content string, edits []objectEdit) (*FileChange, error) {
 			if did {
 				wrote = true
 				writtenKeys[kv.Key] = true
-			}
-		}
-
-		if len(edit.CustomFields) > 0 {
-			did, err := placeCustomFields(path, edit, lines, node, replacements, insertions)
-			if err != nil {
-				return nil, err
-			}
-			if did {
-				wrote = true
-				for _, kv := range edit.CustomFields {
-					writtenKeys[KeyDeviceCustomFields+"."+kv.Key] = true
-				}
 			}
 		}
 
@@ -202,61 +186,6 @@ func placeKey(path string, edit objectEdit, lines []string, mapping *yaml.Node, 
 	}
 	replacements[valueNode.Line] = &lineReplacement{start: start, end: end, text: text}
 	return true, nil
-}
-
-// placeCustomFields writes the `hw_*` entries, creating the `custom_fields:`
-// block if the object has none.
-func placeCustomFields(path string, edit objectEdit, lines []string, object *yaml.Node,
-	replacements map[int]*lineReplacement, insertions map[int][]string) (bool, error) {
-
-	keyNode, valueNode := mappingEntry(object, KeyDeviceCustomFields)
-
-	// No block, or an empty one: write the whole thing.
-	if keyNode == nil || valueNode.Kind == yaml.ScalarNode {
-		indent := object.Column - 1
-		anchor := 0
-		var block []string
-
-		if keyNode == nil {
-			var err error
-			anchor, err = insertionAnchor(object)
-			if err != nil {
-				return false, fmt.Errorf("%s: %s: cannot place %s: %w", path, edit.Label, KeyDeviceCustomFields, err)
-			}
-			block = append(block, strings.Repeat(" ", indent)+KeyDeviceCustomFields+":")
-		} else {
-			// `custom_fields:` with nothing under it. Keep the existing line and
-			// hang the entries off it.
-			anchor = keyNode.Line
-			indent = keyNode.Column - 1
-		}
-
-		for _, kv := range edit.CustomFields {
-			line, err := renderKeyLine(indent+2, kv)
-			if err != nil {
-				return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
-			}
-			block = append(block, line)
-		}
-		insertions[anchor] = append(insertions[anchor], block...)
-		return true, nil
-	}
-
-	if valueNode.Kind != yaml.MappingNode || valueNode.Style&yaml.FlowStyle != 0 {
-		return false, fmt.Errorf(
-			"%s:%d: %s: custom_fields is not a plain block mapping, so its entries cannot be rewritten in place",
-			path, keyNode.Line, edit.Label)
-	}
-
-	wrote := false
-	for _, kv := range edit.CustomFields {
-		did, err := placeKey(path, edit, lines, valueNode, kv, replacements, insertions, valueNode.Column)
-		if err != nil {
-			return false, err
-		}
-		wrote = wrote || did
-	}
-	return wrote, nil
 }
 
 // ipTarget is where one address of an interface is written in a block.
@@ -617,18 +546,6 @@ func applyExpected(object map[string]interface{}, edit objectEdit) map[string]in
 	}
 	for _, kv := range edit.Scalars {
 		updated[kv.Key] = kv.Value
-	}
-	if len(edit.CustomFields) > 0 {
-		fields := map[string]interface{}{}
-		if existing, ok := updated[KeyDeviceCustomFields].(map[string]interface{}); ok {
-			for key, value := range existing {
-				fields[key] = value
-			}
-		}
-		for _, kv := range edit.CustomFields {
-			fields[kv.Key] = kv.Value
-		}
-		updated[KeyDeviceCustomFields] = fields
 	}
 	if len(edit.IPNames) > 0 {
 		updated["interfaces"] = withIPNames(updated["interfaces"], edit.IPNames)

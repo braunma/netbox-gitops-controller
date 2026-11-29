@@ -24,8 +24,7 @@ managed tag slug, API page size, retry counts and the HTTP timeout.
 
 ## More discovery sources
 
-`netbox-gitops collect` has two compiled-in collectors (Proxmox, DNS) and `ingest`
-reads one external document format (the sibling iDRAC importer's JSON). Both
+`netbox-gitops collect` has two compiled-in collectors (Proxmox, DNS). Both
 funnel into one normalized snapshot, so a third source is one adapter and no
 change to the pipeline — see [INGEST.md](INGEST.md).
 

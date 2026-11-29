@@ -207,9 +207,50 @@ func TestDNSNameMergesWithOtherFacts(t *testing.T) {
 	}
 }
 
+// handWrittenDevices is a device file in the shape real inventory takes:
+// interfaces with addresses, one of them already named.
+const handWrittenDevices = `# Server Inventory - Berlin DC
+#
+# One defaults block per rack keeps each device down to its own facts.
+
+defaults:
+  site_slug: "berlin-dc"
+  role_slug: "server"
+  device_type_slug: "example-server"
+  rack_slug: "rack-a-01"
+  face: "front"
+  status: "active"
+  tags: ["gitops", "production"]
+
+devices:
+  - name: "srv-01"
+    position: 10 # lowest rack unit
+    serial: "OLD-SERIAL"
+
+    interfaces:
+      - name: "idrac"
+        description: "Dell iDRAC interface"
+        ip:
+          address: "10.0.1.11/24"
+          dns_name: "srv-01-idrac.example.com"
+
+      - name: "eth0"
+        description: "Primary production interface"
+        ip:
+          address: "10.0.100.11/24"
+        address_role: "primary"
+        link:
+          peer_device: "sw-01"
+          peer_port: "Eth1/1"
+
+  - name: "srv-02"
+    position: 12
+    serial: "S2"
+`
+
 func TestDNSNamesOnDevices(t *testing.T) {
 	const file = "inventory/hardware/active/servers.yaml"
-	root := repo(t, map[string]string{file: handWritten})
+	root := repo(t, map[string]string{file: handWrittenDevices})
 	plan := run(t, root, dnsSnapshot(
 		a("srv-01.example.com", "10.0.100.11"),
 		a("srv-01-idrac.example.com", "10.0.1.11"), // already says so
