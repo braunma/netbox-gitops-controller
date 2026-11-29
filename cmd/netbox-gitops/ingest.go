@@ -182,7 +182,11 @@ func runCollect(cmd *cobra.Command, args []string) error {
 			continue
 		}
 
-		logger.Info("Collecting from %s (%s)...", src.Name, src.URL)
+		from := src.URL
+		if src.IsFile() {
+			from = src.Path
+		}
+		logger.Info("Collecting from %s (%s)...", src.Name, from)
 		snap, err := collector.Collect(cmd.Context())
 		if err != nil {
 			logger.Error("Failed to collect from "+src.Name, err)
@@ -367,7 +371,27 @@ func reportIngestPlan(plan *ingest.Plan, logger *utils.Logger) {
 	if s.Adopted > 0 {
 		logger.Info("Adopted: %d object(s) removed from a generated file because you now declare them yourself", s.Adopted)
 	}
+	if s.DNSNamesUnmatched > 0 || s.DNSNamesSkipped > 0 {
+		logger.Info("DNS: %d named address(es) not declared here, %d left alone", s.DNSNamesUnmatched, s.DNSNamesSkipped)
+	}
 	logger.Info("═══════════════════════════════════════════════════════")
+
+	// An address DNS names that was not written is listed with the reason,
+	// because the fix is in the zone or in the inventory, never here.
+	for _, line := range plan.DNSSkipped {
+		logger.Warning("DNS name not written: %s", line)
+	}
+	if n := len(plan.DNSUnmatched); n > 0 {
+		logger.Info("%d address(es) have a name in DNS but are not declared on any interface here; nothing is created for them:", n)
+		const shown = 20
+		for i, line := range plan.DNSUnmatched {
+			if i == shown {
+				logger.Info("  ... and %d more (--output json lists all of them)", n-shown)
+				break
+			}
+			logger.Info("  %s", line)
+		}
+	}
 
 	// A parked file nobody notices is a parked file nobody finishes, so they
 	// are named rather than counted.
@@ -387,13 +411,15 @@ func reportIngestPlan(plan *ingest.Plan, logger *utils.Logger) {
 // writeIngestJSON emits the change list for a pipeline to act on.
 func writeIngestJSON(w io.Writer, snap *discovery.Snapshot, plan *ingest.Plan, dryRun bool) error {
 	out := struct {
-		DryRun    bool              `json:"dry_run"`
-		Source    string            `json:"source"`
-		Summary   ingest.Summary    `json:"summary"`
-		Changes   []ingest.Change   `json:"changes"`
-		Parked    []string          `json:"parked,omitempty"`
-		Conflicts []ingest.Conflict `json:"conflicts,omitempty"`
-	}{dryRun, snap.Source, plan.Summary, plan.Changes, plan.Parked, plan.Conflicts}
+		DryRun       bool              `json:"dry_run"`
+		Source       string            `json:"source"`
+		Summary      ingest.Summary    `json:"summary"`
+		Changes      []ingest.Change   `json:"changes"`
+		Parked       []string          `json:"parked,omitempty"`
+		DNSUnmatched []string          `json:"dns_unmatched,omitempty"`
+		DNSSkipped   []string          `json:"dns_skipped,omitempty"`
+		Conflicts    []ingest.Conflict `json:"conflicts,omitempty"`
+	}{dryRun, snap.Source, plan.Summary, plan.Changes, plan.Parked, plan.DNSUnmatched, plan.DNSSkipped, plan.Conflicts}
 
 	enc := json.NewEncoder(w)
 	enc.SetIndent("", "  ")

@@ -301,6 +301,12 @@
         "serial": {
           "type": "string"
         },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfig"
+          },
+          "type": "array"
+        },
         "site": {
           "description": "Short for site_slug.",
           "type": "string"
@@ -455,6 +461,12 @@
         },
         "serial": {
           "type": "string"
+        },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfigEntry"
+          },
+          "type": "array"
         },
         "site": {
           "description": "Short for site_slug.",
@@ -629,6 +641,12 @@
         "serial": {
           "type": "string"
         },
+        "services": {
+          "items": {
+            "$ref": "#/definitions/ServiceConfigEntry"
+          },
+          "type": "array"
+        },
         "site": {
           "description": "Short for site_slug.",
           "type": "string"
@@ -740,6 +758,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -748,7 +767,28 @@
         "dns_name": {
           "type": "string"
         },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp. Not address_role, which picks the primary IP.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
         "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
           "type": "string"
         },
         "tags": {
@@ -774,6 +814,7 @@
           "type": "string"
         },
         "address_role": {
+          "description": "\"primary\" makes this address the primary IP of its family, even when the interface has several.",
           "type": "string"
         },
         "description": {
@@ -782,7 +823,28 @@
         "dns_name": {
           "type": "string"
         },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp. Not address_role, which picks the primary IP.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
         "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
           "type": "string"
         },
         "tags": {
@@ -802,7 +864,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "description": {
@@ -822,6 +884,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfig"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"
@@ -877,7 +954,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "description": {
@@ -897,6 +974,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"
@@ -949,7 +1041,7 @@
       "additionalProperties": false,
       "properties": {
         "address_role": {
-          "description": "\"primary\" makes this interface's address the device's primary IP (one per address family).",
+          "description": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
           "type": "string"
         },
         "always": {
@@ -973,6 +1065,21 @@
             }
           ],
           "description": "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags."
+        },
+        "ips": {
+          "description": "Several addresses (IPv4 and IPv6, secondaries), each a string or a mapping like ip. Set ip or ips, not both.",
+          "items": {
+            "anyOf": [
+              {
+                "description": "The address with prefix length, e.g. 10.0.0.1/24.",
+                "type": "string"
+              },
+              {
+                "$ref": "#/definitions/IPConfigEntry"
+              }
+            ]
+          },
+          "type": "array"
         },
         "label": {
           "type": "string"
@@ -1302,6 +1409,91 @@
         },
         "type": {
           "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ServiceConfig": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ip_addresses": {
+          "description": "Addresses this object declares on its interfaces that the service listens on; omit for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "description": "Port numbers, e.g. [80, 443].",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "tcp",
+            "udp",
+            "sctp"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "ports",
+        "protocol"
+      ],
+      "type": "object"
+    },
+    "ServiceConfigEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "ip_addresses": {
+          "description": "Addresses this object declares on its interfaces that the service listens on; omit for all.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "ports": {
+          "description": "Port numbers, e.g. [80, 443].",
+          "items": {
+            "type": "integer"
+          },
+          "type": "array"
+        },
+        "protocol": {
+          "enum": [
+            "tcp",
+            "udp",
+            "sctp"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"

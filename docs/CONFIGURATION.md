@@ -228,12 +228,29 @@ sources:
 | Key | Required | Default | What it does |
 |---|---|---|---|
 | `name` | yes | — | Identifies the source in logs, in `--source`, in the run summary and in the path of any file generated from it. Must be unique and must not contain a path separator. |
-| `type` | yes | — | Selects the collector: `proxmox` (read by `collect`) or `idrac` (read by `scan`, keys below). An unknown type is an error listing the ones that exist. |
+| `type` | yes | — | Selects the collector: `proxmox` or `dns` (read by `collect`; `dns` keys below) or `idrac` (read by `scan`, keys below). An unknown type is an error listing the ones that exist. |
 | `url` | yes | — | The source's API base URL, e.g. `https://pve.example.com:8006`. |
 | `token_env` | yes | — | The **name** of the environment variable holding the token, never the token. For Proxmox that variable holds `user@realm!tokenid=secret`; `PVEAuditor` on `/` is enough, since every request is a GET. An unset variable is an error naming the variable. |
 | `verify_tls` | no | `true` | `false` skips TLS certificate verification for this source only, and logs a warning naming the source on every run — the same bargain `IGNORE_SSL_ERRORS` strikes for the NetBox client. |
 | `timeout_seconds` | no | `30` | Bounds a single API request. A whole scan may take longer: one request per guest is made to read its NICs. |
 | `cluster` | no | — | The NetBox cluster the source's guests belong to. Proxmox reports no name a NetBox cluster can be matched on, so it is declared rather than guessed. Guests from a source without one are written to a *parked* file, since a VM needs a cluster or a site. |
+
+A source of type `dns` reads a file instead of an API, so it takes `name`,
+`type` and these instead of `url`, `token_env`, `cluster`, `verify_tls` and
+`timeout_seconds`. What it writes is in
+[INGEST.md](INGEST.md#dns-names).
+
+```yaml
+sources:
+  - name: dns-ansible
+    type: dns
+    path: ../ansible/dns/zones.yml
+```
+
+| Key | Required | Default | What it does |
+|---|---|---|---|
+| `path` | yes | — | The file to read. A relative path is relative to the directory of `collectors.yaml`, so the file reads the same whichever directory the command runs from. `$VAR` and `${VAR}` are replaced from the environment, so a file in another repository can sit in a different place on a CI runner and on your machine (`path: ${DNS_SOURCE_FILE}`); a variable that is empty or unset is an error naming it. |
+| `format` | no | `records` | The layout of the file. `records` is the only one so far: zones, each with a list of `name`/`type`/`value` records. |
 
 A source of type `idrac` takes `name`, `type`, `verify_tls` and
 `timeout_seconds` as above, and these instead of `url`, `token_env` and

@@ -212,6 +212,157 @@ devices:
 The classic form — a plain YAML list of devices — is still fully supported;
 `defaults` is just a shortcut, and every field can still be set per device.
 
+### Several addresses on one interface
+
+`ip:` holds one address. An interface with more — IPv4 and IPv6, or a
+secondary address — lists them under `ips:` instead, each entry in either
+spelling `ip:` takes:
+
+```yaml
+      - name: "eth0"
+        address_role: "primary"       # primary_ip4 AND primary_ip6
+        ips:
+          - "10.0.20.50/24"
+          - address: "2001:db8:20::50/64"
+            dns_name: "srv-web-01.example.com"
+          - address: "10.0.20.60/24"  # a secondary: not primary,
+            description: "service IP" # the first IPv4 above is
+```
+
+  * Set `ip` or `ips` on an interface, not both.
+  * `address_role: primary` on the interface makes its first address **of each
+    family** the primary IP, so a dual-stack interface sets both
+    `primary_ip4` and `primary_ip6`. To pick a different one, put
+    `address_role: primary` on that address instead; a marked address wins in
+    its family. Two IPv4 addresses on a primary interface with neither marked
+    is `ambiguous-primary-ip`.
+  * An `ip:` default under `defaults.interfaces` (a VRF, a status) applies to
+    every `ips` entry, and a VRF is derived per entry from its prefix, just as
+    for `ip`.
+  * `export` writes an interface with several addresses in NetBox as `ips`,
+    each primary one marked on the address.
+
+### IP roles
+
+Every address — `ip`, an `ips` entry, or one on no interface (below) — takes
+NetBox's IP `role`: `loopback`, `secondary`, `anycast`, `vip`, `vrrp`, `hsrp`,
+`glbp` or `carp`.
+
+```yaml
+      - name: "lo0"
+        type: "virtual"
+        ips:
+          - { address: "10.255.0.1/32", role: "loopback" }
+          - { address: "10.255.1.1/32", role: "anycast" }
+```
+
+`role` is not `address_role`: `address_role: primary` says an address is the
+object's primary IP, `role` says what kind of address it is. `status` takes
+`active` (the default), `reserved`, `deprecated`, `dhcp` or `slaac`.
+
+### Addresses on no interface
+
+A virtual IP that moves between cluster members, a gateway, an address kept
+free for later — an address that belongs to no single interface is declared in
+`definitions/ip_addresses/`:
+
+```yaml
+# definitions/ip_addresses/ip_addresses.yaml
+- address: "10.0.200.10/24"
+  role: "vip"
+  dns_name: "web.berlin.example.com"
+  description: "keepalived VIP in front of the web servers"
+
+- address: "10.0.200.1/24"
+  role: "vrrp"
+  description: "default gateway of the production network"
+
+- address: "10.0.200.250/24"
+  status: "reserved"
+```
+
+  * Keys: `address` (required), `vrf`, `status`, `role`, `dns_name`,
+    `description`, `tenant`, `tags`. `defaults:` works as in every other file.
+  * The VRF is derived from the enclosing prefix when not given, like an
+    interface address's.
+  * An address is identified by its address within its VRF. Declaring one
+    both here and on an interface is `duplicate-ip`; an address that an
+    interface uses belongs on that interface.
+  * The sync never changes an address's assignment: one NetBox already has on
+    an interface stays there.
+  * Removing an entry deletes the address on a full sync with `--prune`.
+  * `export` writes the addresses NetBox has on no interface here (not in a
+    site-filtered export, since an address has no site).
+  * A [`dns` source](INGEST.md#dns-names) writes `dns_name` onto these too.
+
+### The rest of IPAM
+
+Each kind has a folder of its own under `definitions/`, takes `defaults:` like
+every other file, and is reconciled in the network phase in the order its
+references need: RIRs and route targets, then VRFs, VLANs, aggregates,
+prefixes, ASNs, IP ranges and addresses.
+
+```yaml
+# definitions/rirs/rirs.yaml — what aggregates and ASNs are allocated from
+- { name: "RFC 1918", slug: "rfc1918", is_private: true }
+
+# definitions/aggregates/aggregates.yaml — the blocks prefixes are carved from
+- { prefix: "10.0.0.0/8", rir: "rfc1918", date_added: "2024-01-15" }
+
+# definitions/asns/asns.yaml
+- { asn: 4200000001, rir: "rfc6996", sites: ["berlin-dc"] }
+
+# definitions/route_targets/route_targets.yaml — named by their value
+- { name: "65000:100" }
+
+# definitions/vrfs/vrfs.yaml — a VRF lists the targets it uses
+- { name: "Production", rd: "65000:100", import_targets: ["65000:100"], export_targets: ["65000:100"] }
+
+# definitions/ip_ranges/ip_ranges.yaml — a DHCP or address pool
+- start_address: "10.0.200.100/24"   # `start` and `end` also work
+  end_address: "10.0.200.199/24"
+  mark_utilized: true
+```
+
+  * **RIR**: `name`, `slug`, `is_private`, `description`, `tags`;
+    `rename_from` renames by slug.
+  * **Aggregate**: identified by `prefix` (a network, no host bits) and needs
+    an `rir`. NetBox allows no aggregate inside another (`aggregate-overlap`).
+  * **ASN**: identified by `asn` (1 to 4294967294); needs an `rir`; `sites`
+    names the sites that use it.
+  * **Route target**: identified by `name` (its value, at most 21
+    characters); `tenant`, `description`, `tags`.
+  * **IP range**: identified by its two ends within its `vrf`. Both ends need
+    the same prefix length and family, start before end. The VRF is derived
+    from the prefix the range starts in. `role` names an IPAM role by slug,
+    which must already exist in NetBox. Ranges in one VRF must not overlap
+    (`ip-range-overlap`).
+  * `export` writes all of these, and the VRFs' targets. Aggregates and IP
+    ranges have no site, so a site-filtered export leaves them out; an ASN is
+    exported there when one of its sites is in the filter.
+
+### Services
+
+A device or VM lists the services it offers:
+
+```yaml
+- name: "web-01"
+  # ...
+  services:
+    - { name: "ssh", protocol: "tcp", ports: [22], ip_addresses: ["10.0.100.21/24"] }
+    - { name: "https", protocol: "tcp", ports: [443, 8443] }
+```
+
+  * `protocol` is `tcp`, `udp` or `sctp`; `ports` are 1 to 65535.
+  * A service is identified by its `name` on its device or VM, so a name
+    appears once per object.
+  * `ip_addresses` narrows the service to some of the object's own addresses,
+    which must be declared on its interfaces (`unknown-service-ip`); leave it
+    out for all of them.
+  * On NetBox 4.3 and later a service is attached through its parent object,
+    before that through `device`/`virtual_machine`; the controller writes
+    whichever the connected NetBox expects, and `export` reads both.
+
 ### Interface defaults
 
 Under `defaults`, `interfaces` is a mapping from an interface **name** to the
@@ -413,7 +564,8 @@ position, its serial and asset tag, and its addresses.
     role off). The role may sit on the interface or inside its `ip:` mapping;
     both spellings mean the same thing. Two interfaces claiming it is
     `duplicate-primary-ip`, since NetBox would keep whichever one was written
-    last.
+    last. A dual-stack interface claims both families at once; see
+    [Several addresses on one interface](#several-addresses-on-one-interface).
   * **Declare each cable on one end only.** Pick a convention (e.g. the
     server/endpoint side owns the `link:`) — the reconciler wires both ends
     from a single declaration. Declaring the same cable from both sides works

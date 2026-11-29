@@ -82,6 +82,24 @@ func indexDeclared(ds *loader.Dataset, all bool) declaredIndex {
 	for _, o := range ds.Prefixes {
 		add(kindPrefix, o.Prefix)
 	}
+	for _, o := range ds.IPAddresses {
+		add(kindIPAddress, o.VRF+"/"+o.Address)
+	}
+	for _, o := range ds.RIRs {
+		add(kindRIR, o.Slug)
+	}
+	for _, o := range ds.RouteTargets {
+		add(kindRouteTarget, o.Name)
+	}
+	for _, o := range ds.Aggregates {
+		add(kindAggregate, o.Prefix)
+	}
+	for _, o := range ds.ASNs {
+		add(kindASN, strconv.FormatInt(o.ASN, 10))
+	}
+	for _, o := range ds.IPRanges {
+		add(kindIPRange, o.VRF+"/"+o.StartAddress+"-"+o.EndAddress)
+	}
 	for _, o := range ds.DeviceTypes {
 		add(kindDeviceType, o.Slug)
 	}
@@ -122,6 +140,12 @@ const (
 	kindVLANGroup    = "VLAN group"
 	kindVLAN         = "VLAN"
 	kindPrefix       = "prefix"
+	kindIPAddress    = "IP address"
+	kindRIR          = "RIR"
+	kindRouteTarget  = "route target"
+	kindAggregate    = "aggregate"
+	kindASN          = "ASN"
+	kindIPRange      = "IP range"
 	kindDeviceType   = "device type"
 	kindModuleType   = "module type"
 	kindClusterType  = "cluster type"
@@ -134,7 +158,8 @@ const (
 // Kinds lists every kind in the order a summary should print them.
 var Kinds = []string{
 	kindTag, kindCustomField, kindRole, kindPlatform, kindTenantGroup, kindTenant,
-	kindSite, kindRack, kindVRF, kindVLANGroup, kindVLAN, kindPrefix,
+	kindSite, kindRack, kindRIR, kindRouteTarget, kindVRF, kindVLANGroup, kindVLAN,
+	kindAggregate, kindPrefix, kindASN, kindIPRange, kindIPAddress,
 	kindModuleType, kindDeviceType, kindClusterType, kindClusterGroup, kindCluster,
 	kindDevice, kindVM,
 }

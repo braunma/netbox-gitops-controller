@@ -8,6 +8,8 @@
 
 - name: "Production"
   rd: "65000:100"
+  import_targets: ["65000:100"]
+  export_targets: ["65000:100"]
   description: "Production VRF - isolated routing for production workloads"
   enforce_unique: true
   tags: ["production"]

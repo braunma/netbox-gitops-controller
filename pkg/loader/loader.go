@@ -195,6 +195,30 @@ func (dl *DataLoader) LoadPrefixes(folder string) ([]*models.Prefix, error) {
 	return prefixes, nil
 }
 
+// IPAddressFolder is where the addresses that sit on no interface are
+// declared.
+const IPAddressFolder = "definitions/ip_addresses"
+
+// LoadIPAddresses loads the addresses that sit on no interface.
+func (dl *DataLoader) LoadIPAddresses(folder string) ([]*models.IPAddress, error) {
+	addresses, err := loadKind[*models.IPAddress](dl, folder)
+	if err != nil {
+		return nil, err
+	}
+	dl.logger.Debug("Loaded %d IP addresses from %s", len(addresses), folder)
+	return addresses, nil
+}
+
+// loadDefinitions loads one definitions kind from a folder and logs the count.
+func loadDefinitions[T models.Validator](dl *DataLoader, folder string) ([]T, error) {
+	items, err := loadKind[T](dl, folder)
+	if err != nil {
+		return nil, err
+	}
+	dl.logger.Debug("Loaded %d object(s) from %s", len(items), folder)
+	return items, nil
+}
+
 // LoadDeviceTypes loads device type definitions from a folder
 func (dl *DataLoader) LoadDeviceTypes(folder string) ([]*models.DeviceType, error) {
 	deviceTypes, err := loadKind[*models.DeviceType](dl, folder)

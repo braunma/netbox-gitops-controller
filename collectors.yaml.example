@@ -28,6 +28,15 @@ sources:
   #   timeout_seconds: 60
   #   cluster: lab-cluster
 
+  # DNS names from zone data kept in a file, e.g. in the Ansible repository
+  # that feeds BIND. Listed after Proxmox, it names the addresses Proxmox just
+  # wrote in the same run. It writes `dns_name` on declared IP addresses and
+  # nothing else; see docs/INGEST.md#dns-names.
+  # - name: dns-ansible
+  #   type: dns
+  #   path: ../ansible/dns/zones.yml # relative to this file
+  #   format: records                # the default, and for now the only one
+
   # ---------------------------------------------------------------------------
   # Scan sources (type: idrac), read by `netbox-gitops scan`.
   #

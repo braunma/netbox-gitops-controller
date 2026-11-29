@@ -21,6 +21,12 @@ import (
 // a 4.5 instance unwired and re-PATCHed on every run.
 var PortMappingsVersion = NetBoxVersion{Major: 4, Minor: 5}
 
+// ServiceParentVersion is the release where a service's `device` and
+// `virtual_machine` fields were replaced by a generic parent
+// (`parent_object_type` and `parent_object_id`), so services could also be
+// attached to FHRP groups.
+var ServiceParentVersion = NetBoxVersion{Major: 4, Minor: 3}
+
 // MinSupportedNetBoxVersion is the oldest NetBox release this controller is
 // known to work against. The reconcilers write `role` on devices rather than
 // the pre-3.6 `device_role`, so anything older fails with confusing field
@@ -141,6 +147,16 @@ func (c *NetBoxClient) UsesPortMappings() bool {
 		return false
 	}
 	return c.version.AtLeast(PortMappingsVersion)
+}
+
+// UsesServiceParent reports whether the connected NetBox attaches a service
+// to its device or VM through parent_object_type/parent_object_id. Unknown
+// versions keep the older device/virtual_machine fields.
+func (c *NetBoxClient) UsesServiceParent() bool {
+	if c.version.Major == 0 {
+		return false
+	}
+	return c.version.AtLeast(ServiceParentVersion)
 }
 
 // SetVersionForTesting pins the detected version without contacting a server.

@@ -1,0 +1,324 @@
+{
+  "$id": "https://github.com/braunma/netbox-gitops-controller/schema/ip-range.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "A list of ip-ranges.",
+      "items": {
+        "$ref": "#/definitions/IPRange"
+      },
+      "type": "array"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Grouped form: shared fields under defaults, the objects under items (or devices).",
+      "properties": {
+        "defaults": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/IPRangeDefaults"
+            }
+          ],
+          "description": "Fields merged into every entry below. Entry values win; tags are combined."
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/definitions/IPRangeEntry"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/definitions/IPRangeEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    {
+      "$ref": "#/definitions/IPRange"
+    }
+  ],
+  "definitions": {
+    "IPRange": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "anyOf": [
+            {
+              "required": [
+                "start_address"
+              ]
+            },
+            {
+              "required": [
+                "start"
+              ]
+            }
+          ]
+        },
+        {
+          "anyOf": [
+            {
+              "required": [
+                "end_address"
+              ]
+            },
+            {
+              "required": [
+                "end"
+              ]
+            }
+          ]
+        },
+        {
+          "not": {
+            "required": [
+              "end",
+              "end_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "start",
+              "start_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "end": {
+          "description": "Short for end_address.",
+          "type": "string"
+        },
+        "end_address": {
+          "description": "Last address of the range, same prefix length as start_address.",
+          "type": "string"
+        },
+        "mark_utilized": {
+          "type": "boolean"
+        },
+        "role": {
+          "description": "Slug of an IPAM role (as prefixes and VLANs use); it must exist in NetBox.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Short for start_address.",
+          "type": "string"
+        },
+        "start_address": {
+          "description": "First address of the range with its prefix length, e.g. \"10.0.100.100/24\".",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the prefix the range starts in when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "IPRangeDefaults": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "end",
+              "end_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "start",
+              "start_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "end": {
+          "description": "Short for end_address.",
+          "type": "string"
+        },
+        "end_address": {
+          "description": "Last address of the range, same prefix length as start_address.",
+          "type": "string"
+        },
+        "mark_utilized": {
+          "type": "boolean"
+        },
+        "role": {
+          "description": "Slug of an IPAM role (as prefixes and VLANs use); it must exist in NetBox.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Short for start_address.",
+          "type": "string"
+        },
+        "start_address": {
+          "description": "First address of the range with its prefix length, e.g. \"10.0.100.100/24\".",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the prefix the range starts in when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "IPRangeEntry": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "end",
+              "end_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "start",
+              "start_address"
+            ]
+          }
+        },
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "end": {
+          "description": "Short for end_address.",
+          "type": "string"
+        },
+        "end_address": {
+          "description": "Last address of the range, same prefix length as start_address.",
+          "type": "string"
+        },
+        "mark_utilized": {
+          "type": "boolean"
+        },
+        "role": {
+          "description": "Slug of an IPAM role (as prefixes and VLANs use); it must exist in NetBox.",
+          "type": "string"
+        },
+        "start": {
+          "description": "Short for start_address.",
+          "type": "string"
+        },
+        "start_address": {
+          "description": "First address of the range with its prefix length, e.g. \"10.0.100.100/24\".",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the prefix the range starts in when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "netbox-gitops: a file under definitions/ip_ranges. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
+  "title": "ip-range file"
+}

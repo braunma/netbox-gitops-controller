@@ -81,6 +81,13 @@ type Summary struct {
 	// Unchanged counts discovered objects that already read the way the scan
 	// found them.
 	Unchanged int `json:"unchanged"`
+	// DNSNamesUnmatched counts addresses a DNS source names that no file in
+	// this repository declares. Nothing is written for them.
+	DNSNamesUnmatched int `json:"dns_names_unmatched"`
+	// DNSNamesSkipped counts declared addresses a DNS source names that were
+	// left alone: several names and no PTR to choose, an address declared
+	// twice, an ip that comes from defaults. Plan.DNSSkipped says why.
+	DNSNamesSkipped int `json:"dns_names_skipped"`
 	// CrossSourceConflicts counts keys an earlier source of the same run had
 	// already written with a different value. The later source's value is the
 	// one in the file.
@@ -99,6 +106,12 @@ type Plan struct {
 	// Parked lists the skeleton files the run would write, so the summary can
 	// name them: a file nobody notices is a file nobody finishes.
 	Parked []string `json:"parked,omitempty"`
+	// DNSUnmatched lists the addresses counted in Summary.DNSNamesUnmatched,
+	// each with the names DNS gives it.
+	DNSUnmatched []string `json:"dns_unmatched,omitempty"`
+	// DNSSkipped lists the addresses counted in Summary.DNSNamesSkipped, each
+	// with the reason.
+	DNSSkipped []string `json:"dns_skipped,omitempty"`
 	// Conflicts lists the keys this snapshot rewrote after an earlier snapshot
 	// of the same run wrote a different value to them (Options.Conflicts).
 	Conflicts []Conflict `json:"conflicts,omitempty"`
@@ -143,6 +156,16 @@ func BuildPlan(snap *discovery.Snapshot, inv loader.Inventory, opts Options) (*P
 		}
 		editsByFile[m.Declared.Prov.File] = append(editsByFile[m.Declared.Prov.File], edit)
 	}
+
+	// DNS names are facts about addresses, matched by address rather than by
+	// machine, and land in the same per-file edits as everything else.
+	dns := planDNSNames(snap.DNSRecords, inv)
+	for _, edit := range dns.edits {
+		editsByFile[edit.Prov.File] = mergeEdit(editsByFile[edit.Prov.File], edit)
+	}
+	unchanged += dns.unchanged
+	plan.DNSUnmatched, plan.DNSSkipped = dns.unmatched, dns.skipped
+	plan.Summary.DNSNamesUnmatched, plan.Summary.DNSNamesSkipped = len(dns.unmatched), len(dns.skipped)
 
 	// Cross-source bookkeeping happens on the planned edits, before any of
 	// them can be abandoned: a value another source disagrees with is worth
@@ -193,6 +216,20 @@ func BuildPlan(snap *discovery.Snapshot, inv loader.Inventory, opts Options) (*P
 
 	sort.SliceStable(plan.Changes, func(i, j int) bool { return plan.Changes[i].Path < plan.Changes[j].Path })
 	return plan, nil
+}
+
+// mergeEdit adds an edit to a file's list, folding it into the edit already
+// planned for the same object so one object is rewritten, and counted, once.
+func mergeEdit(edits []objectEdit, edit objectEdit) []objectEdit {
+	for i := range edits {
+		if edits[i].Prov.Index == edit.Prov.Index {
+			edits[i].Scalars = append(edits[i].Scalars, edit.Scalars...)
+			edits[i].CustomFields = append(edits[i].CustomFields, edit.CustomFields...)
+			edits[i].IPNames = append(edits[i].IPNames, edit.IPNames...)
+			return edits
+		}
+	}
+	return append(edits, edit)
 }
 
 // countPlannedButUnchanged counts objects whose file needed no rewrite after

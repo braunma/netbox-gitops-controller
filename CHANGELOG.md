@@ -12,7 +12,84 @@ are about to run before applying a sync with pruning enabled.
 
 ## [Unreleased]
 
+### Added
+
+- **The rest of IPAM.** RIRs (`definitions/rirs`), aggregates
+  (`definitions/aggregates`), ASNs (`definitions/asns`), route targets
+  (`definitions/route_targets`, with `import_targets`/`export_targets` on
+  VRFs) and IP ranges (`definitions/ip_ranges`) are declared, reconciled in
+  the network phase in dependency order, pruned, exported, and checked:
+  `aggregate-overlap`, `ip-range-overlap`, `ip-range-outside-prefix`,
+  `unknown-rir`, `unknown-route-target`, and duplicate RIRs, route targets and
+  ASNs. An IP range's VRF is derived from its prefix.
+- **Services on devices and VMs** (`services:` with `name`, `protocol`,
+  `ports`, `ip_addresses`, `description`, `tags`). They are written with the
+  parent fields the connected NetBox expects (`parent_object_*` from 4.3,
+  `device`/`virtual_machine` before), exported in both shapes, pruned when the
+  devices and virtualization phases both ran, and an address a service names
+  must be the object's own (`unknown-service-ip`). See
+  docs/WRITING_YAML.md#services.
+
+- **Addresses on no interface: `definitions/ip_addresses/`.** VIPs, gateways
+  and reservations are declared with `address`, `vrf`, `status`, `role`,
+  `dns_name`, `description`, `tenant` and `tags`, reconciled in the network
+  phase, pruned, exported (from the addresses NetBox has unassigned), checked
+  by yamlcheck (`duplicate-ip` against interface addresses, VRF, prefix,
+  tenant, tags) and validate, and counted in change-based syncs as part of the
+  network group. The VRF is derived from the prefix when not given. A `dns`
+  source names them too. See docs/WRITING_YAML.md#addresses-on-no-interface.
+- **IP `role` on every address** (`loopback`, `secondary`, `anycast`, `vip`,
+  `vrrp`, `hsrp`, `glbp`, `carp`), on `ip`, `ips` entries and addresses on no
+  interface; synced and exported. An address's `status` and `role` are now
+  checked against NetBox's choices before anything is written.
+
+- **An interface can carry several IP addresses.** `ips:` lists them, each
+  entry a string or a mapping like `ip:`, on device and VM interfaces alike;
+  an interface sets `ip` or `ips`, not both, and `ip:` keeps working
+  unchanged. Every address is synced, pruned, exported, validated and linted
+  (duplicates, VRFs, prefixes, tags). `address_role: primary` on a dual-stack
+  interface sets both `primary_ip4` and `primary_ip6`; `address_role: primary`
+  on one address picks it within its family. The new `ambiguous-primary-ip`
+  check reports a primary interface with two addresses of one family and
+  neither marked, and `duplicate-primary-ip` now also covers VMs.
+  `ip:` defaults under `defaults.interfaces` apply to every `ips` entry.
+  `export` writes an interface with several addresses in NetBox as `ips`
+  instead of declaring the primary one and warning about the rest; generated
+  Proxmox VMs list every address of a NIC instead of a comment; and the `dns`
+  source names each address of a dual-stack interface. See
+  docs/WRITING_YAML.md#several-addresses-on-one-interface.
+
+- **A `dns` source for `collect` writes `dns_name` onto declared IP
+  addresses.** It reads a file of zone records (`format: records` for now; a
+  parser for Ansible group_vars follows) and matches A, AAAA and PTR records to
+  the addresses interfaces declare, on devices and VMs. Listed after a Proxmox
+  source, it names the guests Proxmox wrote in the same run. It writes
+  `dns_name` and nothing else; undeclared addresses are reported and never
+  created, an address with several names and no PTR record is skipped, and a
+  missing record removes nothing. The short `ip: "10.0.0.5/24"` form is
+  expanded where a name is added. See docs/INGEST.md#dns-names.
+- **The example ingest jobs fetch DNS records from another repository.** With
+  `DNS_REPO_URL` and `DNS_REPO_PATH` set, `.gitlab-ci.ingest.example.yml`
+  sparse-clones that one file (read token in a header, never in the URL) and
+  exports `DNS_SOURCE_FILE`; the merge request's commit names the source
+  commit. `path:` in `collectors.yaml` now expands `$VAR`/`${VAR}`, and an
+  unset variable is an error naming it.
+
+### Fixed
+
+- **A `role` on a prefix or a VLAN no longer fails the sync.** It is an IPAM
+  role, which NetBox takes by ID; the slug was sent as written and answered
+  with a 400 that stopped the run. It is now resolved to the role's ID, an
+  unknown role skips that object with a warning, and `export` writes the role
+  of prefixes and VLANs instead of leaving it out.
+
 ### Changed
+
+- **IP addresses are pruned only when the `devices`, `virtualization` and
+  `network` phases all ran.** Before, `--only devices --prune` (or `--only
+  virtualization --prune`) pruned the ip-addresses endpoint too, and so deleted
+  the managed addresses of the phase that did not run: every VM's addresses,
+  or every device's. A full sync prunes as before.
 
 - **`export` adds to an earlier export instead of colliding with it.** A file
   that already exists is kept and the new export is written next to it

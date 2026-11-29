@@ -5,6 +5,7 @@ package ingest
 import (
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"sort"
 	"strings"
 
@@ -28,6 +29,8 @@ type objectEdit struct {
 	Scalars []keyValue
 	// CustomFields are entries of the object's `custom_fields:` mapping.
 	CustomFields []keyValue
+	// IPNames set dns_name on the ip of named interfaces of the object.
+	IPNames []ipNameEdit
 }
 
 // FileChange is a rewritten file, before it is written to disk.
@@ -101,6 +104,17 @@ func editFile(path, content string, edits []objectEdit) (*FileChange, error) {
 				for _, kv := range edit.CustomFields {
 					writtenKeys[KeyDeviceCustomFields+"."+kv.Key] = true
 				}
+			}
+		}
+
+		for _, e := range edit.IPNames {
+			did, err := placeIPName(path, edit, lines, node, e, replacements, insertions)
+			if err != nil {
+				return nil, err
+			}
+			if did {
+				wrote = true
+				writtenKeys[writtenIPNameKey] = true
 			}
 		}
 
@@ -243,6 +257,172 @@ func placeCustomFields(path string, edit objectEdit, lines []string, object *yam
 		wrote = wrote || did
 	}
 	return wrote, nil
+}
+
+// ipTarget is where one address of an interface is written in a block.
+type ipTarget struct {
+	// key is the `ip` key node for the single-address form, nil for an
+	// entry of `ips`.
+	key *yaml.Node
+	// value is the address itself: a scalar (`ip: "10.0.0.5/24"` or an `ips`
+	// entry `- "10.0.0.5/24"`) or a block mapping with an address key.
+	value *yaml.Node
+}
+
+// locateIP finds one address of a named interface in an object's own block,
+// under `ip` or among the entries of `ips`, by its host address. Only an
+// interface written out in the block itself can be edited: one that comes
+// from the file's defaults or from the device type has no line of its own to
+// put a name on.
+func locateIP(object *yaml.Node, iface, address string) (ipTarget, error) {
+	_, interfaces := mappingEntry(object, "interfaces")
+	if interfaces == nil {
+		return ipTarget{}, fmt.Errorf("the block lists no interfaces of its own; its addresses come from the file's defaults")
+	}
+	if interfaces.Kind != yaml.SequenceNode || interfaces.Style&yaml.FlowStyle != 0 {
+		return ipTarget{}, fmt.Errorf("interfaces is not a plain block list, so it cannot be edited in place")
+	}
+	want, ok := hostAddress(address)
+	if !ok {
+		return ipTarget{}, fmt.Errorf("%q is not an address", address)
+	}
+	for _, item := range interfaces.Content {
+		if item.Kind != yaml.MappingNode {
+			continue
+		}
+		if _, name := mappingEntry(item, "name"); name == nil || name.Value != iface {
+			continue
+		}
+		if key, value := mappingEntry(item, "ip"); key != nil {
+			if !addressNodeIs(value, want) {
+				break
+			}
+			if isPlainScalarOnLine(value, key.Line) || isBlockMapping(value) {
+				return ipTarget{key: key, value: value}, nil
+			}
+			return ipTarget{}, fmt.Errorf("the ip of interface %q is neither a plain address nor a block mapping, so it cannot be edited in place", iface)
+		}
+		if key, list := mappingEntry(item, "ips"); key != nil {
+			if list.Kind != yaml.SequenceNode || list.Style&yaml.FlowStyle != 0 {
+				return ipTarget{}, fmt.Errorf("the ips of interface %q are not a plain block list, so they cannot be edited in place", iface)
+			}
+			for _, entry := range list.Content {
+				if !addressNodeIs(entry, want) {
+					continue
+				}
+				if isPlainScalarOnLine(entry, entry.Line) || isBlockMapping(entry) {
+					return ipTarget{value: entry}, nil
+				}
+				return ipTarget{}, fmt.Errorf("the ips entry %s of interface %q is neither a plain address nor a block mapping, so it cannot be edited in place", address, iface)
+			}
+		}
+		break
+	}
+	return ipTarget{}, fmt.Errorf("address %s of interface %q is not written in the block; it comes from the file's defaults", address, iface)
+}
+
+// addressNodeIs reports whether an ip node (scalar or mapping) holds the
+// given host address.
+func addressNodeIs(node *yaml.Node, want netip.Addr) bool {
+	value := node
+	if node.Kind == yaml.MappingNode {
+		_, value = mappingEntry(node, "address")
+		if value == nil {
+			return false
+		}
+	}
+	got, ok := hostAddress(value.Value)
+	return value.Kind == yaml.ScalarNode && ok && got == want
+}
+
+func isPlainScalarOnLine(node *yaml.Node, line int) bool {
+	return node.Kind == yaml.ScalarNode && node.Line == line &&
+		node.Style&(yaml.LiteralStyle|yaml.FoldedStyle) == 0
+}
+
+func isBlockMapping(node *yaml.Node) bool {
+	return node.Kind == yaml.MappingNode && node.Style&yaml.FlowStyle == 0
+}
+
+// checkIPLocatable reports, before anything is planned, whether a dns_name
+// could be written onto an address. Planning skips such an address with the
+// reason instead of abandoning the whole file at edit time.
+func checkIPLocatable(prov loader.Provenance, iface, address string) error {
+	if prov.Node == nil || prov.Node.Kind != yaml.MappingNode {
+		return fmt.Errorf("cannot locate the object's block in the file")
+	}
+	_, err := locateIP(prov.Node, iface, address)
+	return err
+}
+
+// placeIPName writes dns_name onto one address of an interface.
+//
+// An address written as a mapping gets the key like any other mapping. An
+// address in the short form is turned into the long form, with the address
+// token carried over exactly as it was written:
+//
+//	ip: "10.0.0.5/24"           ip:
+//	                     →        address: "10.0.0.5/24"
+//	                              dns_name: "web01.example.com"
+//
+//	ips:                        ips:
+//	  - "10.0.0.5/24"    →        - address: "10.0.0.5/24"
+//	                                dns_name: "web01.example.com"
+func placeIPName(path string, edit objectEdit, lines []string, object *yaml.Node, e ipNameEdit,
+	replacements map[int]*lineReplacement, insertions map[int][]string) (bool, error) {
+
+	target, err := locateIP(object, e.Interface, e.Address)
+	if err != nil {
+		return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
+	}
+	kv := keyValue{Key: KeyIPDNSName, Value: e.DNSName}
+
+	if target.value.Kind == yaml.MappingNode {
+		return placeKey(path, edit, lines, target.value, kv, replacements, insertions, target.value.Column)
+	}
+
+	value := target.value
+	if value.Line-1 >= len(lines) {
+		return false, fmt.Errorf("%s: %s: the address %s points past the end of the file", path, edit.Label, e.Address)
+	}
+	if _, taken := replacements[value.Line]; taken {
+		return false, fmt.Errorf("%s:%d: %s: two facts want to rewrite the same line", path, value.Line, edit.Label)
+	}
+	line := lines[value.Line-1]
+	start, end, err := scalarSpan(line, value.Column)
+	if err != nil {
+		return false, fmt.Errorf("%s:%d: %s: %s: %w", path, value.Line, edit.Label, e.Address, err)
+	}
+	token := line[start:end]
+
+	if target.key == nil {
+		// An ips entry: the scalar becomes the entry's first key, and the
+		// name goes on the next line at the same column.
+		nameLine, err := renderKeyLine(value.Column-1, kv)
+		if err != nil {
+			return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
+		}
+		replacements[value.Line] = &lineReplacement{start: start, end: end, text: "address: " + token}
+		insertions[value.Line] = append(insertions[value.Line], nameLine)
+		return true, nil
+	}
+
+	key := target.key
+	colon := strings.Index(line[key.Column-1:start], ":")
+	if colon < 0 {
+		return false, fmt.Errorf("%s:%d: %s: cannot find the colon after ip", path, key.Line, edit.Label)
+	}
+	indent := key.Column - 1 + 2
+	nameLine, err := renderKeyLine(indent, kv)
+	if err != nil {
+		return false, fmt.Errorf("%s: %s: %w", path, edit.Label, err)
+	}
+	// Everything from the colon to the end of the address goes; a comment
+	// after the address stays on the `ip:` line.
+	replacements[key.Line] = &lineReplacement{start: key.Column - 1 + colon + 1, end: end, text: ""}
+	insertions[key.Line] = append(insertions[key.Line],
+		strings.Repeat(" ", indent)+"address: "+token, nameLine)
+	return true, nil
 }
 
 // insertionAnchor returns the line a new key of this mapping should follow:
@@ -450,7 +630,81 @@ func applyExpected(object map[string]interface{}, edit objectEdit) map[string]in
 		}
 		updated[KeyDeviceCustomFields] = fields
 	}
+	if len(edit.IPNames) > 0 {
+		updated["interfaces"] = withIPNames(updated["interfaces"], edit.IPNames)
+	}
 	return updated
+}
+
+// withIPNames returns a copy of a decoded interfaces list with dns_name set
+// on the named addresses, a short-form address expanded into the mapping the
+// edit writes. The input is not modified.
+func withIPNames(value interface{}, names []ipNameEdit) interface{} {
+	list, ok := value.([]interface{})
+	if !ok {
+		return value
+	}
+	out := make([]interface{}, len(list))
+	copy(out, list)
+	for _, e := range names {
+		want, ok := hostAddress(e.Address)
+		if !ok {
+			continue
+		}
+		for i, item := range out {
+			iface, ok := item.(map[string]interface{})
+			if !ok || fmt.Sprintf("%v", iface["name"]) != e.Interface {
+				continue
+			}
+			updated := make(map[string]interface{}, len(iface))
+			for k, v := range iface {
+				updated[k] = v
+			}
+			if _, single := iface["ip"]; single {
+				updated["ip"] = namedAddress(iface["ip"], e.DNSName)
+			} else if entries, ok := iface["ips"].([]interface{}); ok {
+				named := make([]interface{}, len(entries))
+				copy(named, entries)
+				for k, entry := range named {
+					if decodedAddressIs(entry, want) {
+						named[k] = namedAddress(entry, e.DNSName)
+					}
+				}
+				updated["ips"] = named
+			}
+			out[i] = updated
+		}
+	}
+	return out
+}
+
+// namedAddress returns a decoded address (string or mapping) as a mapping
+// carrying dns_name.
+func namedAddress(value interface{}, name string) map[string]interface{} {
+	ip := map[string]interface{}{}
+	switch existing := value.(type) {
+	case map[string]interface{}:
+		for k, v := range existing {
+			ip[k] = v
+		}
+	case nil:
+	default:
+		ip["address"] = existing
+	}
+	ip[KeyIPDNSName] = name
+	return ip
+}
+
+func decodedAddressIs(entry interface{}, want netip.Addr) bool {
+	if m, ok := entry.(map[string]interface{}); ok {
+		entry = m["address"]
+	}
+	s, ok := entry.(string)
+	if !ok {
+		return false
+	}
+	got, ok := hostAddress(s)
+	return ok && got == want
 }
 
 // rawObjects decodes a file's objects as plain maps, without merging defaults:

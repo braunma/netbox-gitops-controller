@@ -49,14 +49,15 @@ The route is narrow enough that it cannot collide with the reconciler; see
 Everything else in this document — Proxmox guests, the idrac-json document,
 unknown machines — still reaches NetBox only through the YAML.
 
-## Two sources, one model
+## Several sources, one model
 
 | Source | Command | How it gets its facts |
 |---|---|---|
 | Proxmox VE | `netbox-gitops collect` | A compiled-in collector reads `/api2/json` with GETs only. |
+| DNS zone data | `netbox-gitops collect` | A `dns` source reads a file of records, e.g. from an Ansible repository that feeds BIND. See [DNS names](#dns-names). |
 | Dell iDRAC | `netbox-gitops ingest --format idrac-json` | Reads the JSON document written by `idrac-inventory -output json`. |
 
-Both produce a `discovery.Snapshot` (`pkg/discovery`), and everything after
+All of them produce a `discovery.Snapshot` (`pkg/discovery`), and everything after
 that point is source-agnostic. Adding a third source means writing one adapter,
 not touching the pipeline — see [Adding a source](#adding-a-source).
 
@@ -124,11 +125,13 @@ genericized), so a new kind is added by extending each touch point additively:
   [What a collector may write](#what-a-collector-may-write);
 - an assertion in `tests/e2e/ingest.sh` proving the fact lands.
 
-The first uses of this recipe are already in sight: NIC data is collected into
-`discovery.NIC` today (the Proxmox collector fills each VM's `interfaces`, and
-generated and parked files render what was seen) but is **not yet written to
-declared objects**. Interface MACs, and `dns_name` on an IP address fed by a
-DNS source, are the designated first extensions.
+The first use of this recipe is `dns_name` on an IP address, fed by a DNS
+source — see [DNS names](#dns-names): `Snapshot.DNSRecords`, address matching
+in `pkg/ingest/dns.go`, and the nested `ip:` edit in `pkg/ingest/edit.go`.
+NIC data is collected into `discovery.NIC` today (the Proxmox collector fills
+each VM's `interfaces`, and generated and parked files render what was seen)
+but is **not yet written to declared objects**; interface MACs are the next
+extension.
 
 ## What a collector may write
 
@@ -140,6 +143,7 @@ about itself:
 |---|---|
 | Device | `serial`, `asset_tag`, and `custom_fields:` entries with the `hw_` prefix |
 | Virtual machine | `vcpus`, `memory`, `disk`, `status`, `vmid` |
+| IP address on a declared interface (device or VM), or in `definitions/ip_addresses` | `dns_name`, written by a `dns` source only |
 
 The `hw_` custom fields, in the order they are written:
 
@@ -246,7 +250,9 @@ inventory/
 
 **Unknown VMs** become complete, appliable YAML — one file per cluster, sorted,
 with a fixed key order, and no timestamp anywhere in the header so the file is
-byte-identical on unchanged input.
+byte-identical on unchanged input. A NIC with one address is written with
+`ip:`, one with several (a dual-stack container) with `ips:`, in the order the
+source reported them.
 
 **Unknown physical machines** become *parked* skeletons: the filename starts
 with an underscore, which is this repository's existing parking convention, so
@@ -451,6 +457,96 @@ request it sends to a BMC is a GET, so a read-only iDRAC user is enough.
 source type belongs to exactly one command, so a `collectors.yaml` holding both
 kinds is fine.
 
+## DNS names
+
+A `dns` source reads the names a DNS zone gives to addresses and writes them as
+`dns_name` onto the `ip:` of the interfaces this repository declares. It is
+meant for a setup where the zones live somewhere else — an Ansible repository
+whose group_vars render BIND's zone files, say — and NetBox should show the
+same names without anyone typing them twice.
+
+```yaml
+# collectors.yaml
+sources:
+  - name: pve-prod                 # first: VMs, NICs and their addresses
+    type: proxmox
+    url: https://pve.example.com:8006
+    token_env: PROXMOX_TOKEN
+    cluster: berlin-prod-cluster
+  - name: dns-ansible              # then: the names of those addresses
+    type: dns
+    path: ../ansible/dns/zones.yml # relative to this file
+    format: records                # the default
+```
+
+The repository is re-read between sources, so a DNS source listed after
+Proxmox names the addresses of guests Proxmox wrote in the same run. Under
+`--dry-run` nothing is written, so a guest Proxmox finds for the first time
+gets its name on the first real run instead.
+
+A name is written onto a declared address and nowhere else:
+
+- **Matched by address.** `10.0.100.21` in DNS matches an interface declaring
+  `10.0.100.21/24` under `ip` or as one of its `ips`, on a device or a VM, in
+  a hand-written, generated or parked file, or an address on no interface in
+  `definitions/ip_addresses` (a VIP gets its name there). A dual-stack
+  interface gets each address its own name, from its A and AAAA records. The
+  prefix length and the VRF are not compared; DNS has neither.
+- **Undeclared addresses are reported, never created.** A name says nothing
+  about which machine holds the address or where it stands. The run lists them
+  (all of them with `--output json`).
+- **One name per address.** NetBox's `dns_name` holds one. With several names
+  for one address, the PTR record decides; with several names and no PTR, or
+  with two PTRs, nothing is written and the run says why.
+- **An address declared twice is left alone** and reported, because one of the
+  two declarations is a mistake.
+- **A missing record removes nothing.** An address with no name in DNS keeps
+  the `dns_name` it has.
+- Only A, AAAA and PTR records are read. CNAME, MX, TXT and the rest have
+  nothing in this model to attach to and are counted as ignored.
+
+The short `ip:` form is expanded where a name is added, with the address token
+kept exactly as written:
+
+```diff
+     - name: "eth0"
+-      ip: "10.0.100.21/24" # front end
++      ip: # front end
++        address: "10.0.100.21/24"
++        dns_name: "web-01.example.com"
+```
+
+An `ips` entry in the short form becomes a mapping the same way
+(`- "10.0.100.21/24"` → `- address: "10.0.100.21/24"` plus `dns_name`). An
+interface whose addresses the block does not spell out itself (they come from
+the file's defaults or the device type), or an address in flow style
+(`ip: { address: ... }`, `ips: [ ... ]`), is skipped with the reason rather
+than rewritten.
+
+### The `records` format
+
+The interim format until the layout of the Ansible group_vars is known: zones,
+each with records written the way a zone file writes them. A name ending in a
+dot is absolute, `@` is the zone, anything else is relative to the zone. A PTR
+record's owner name is decoded into its address (`in-addr.arpa` and
+`ip6.arpa`; classless RFC 2317 names are refused).
+
+```yaml
+zones:
+  - name: example.com
+    records:
+      - { name: web-01, type: A, value: 10.0.100.21 }
+      - { name: www, type: CNAME, value: web-01 }      # ignored
+  - name: 100.0.10.in-addr.arpa
+    records:
+      - { name: "21", type: PTR, value: web-01.example.com. }
+```
+
+A record that should name an address and cannot be read — an A record holding
+something other than an IPv4 address, a PTR owner that does not spell an
+address — fails the source with the zone and the record named. Another layout
+is one parser in `pkg/collectors/dns.go` and a new `format:` value.
+
 ## Commands
 
 ```bash
@@ -459,6 +555,9 @@ netbox-gitops collect
 
 # One source only
 netbox-gitops collect --source pve-prod
+
+# Proxmox and the DNS names of what it found, in configuration order
+netbox-gitops collect --source pve-prod,dns-ansible
 
 # An importer artifact from a CI job
 netbox-gitops ingest --format idrac-json --input scan.json
@@ -522,6 +621,24 @@ Commented, runnable examples for both are in
 [`.gitlab-ci.ingest.example.yml`](../.gitlab-ci.ingest.example.yml). They are
 not enabled by default: a job that opens merge requests on a schedule should be
 switched on deliberately.
+
+**DNS records from another repository.** When the zone data lives in a
+different GitLab project (the Ansible repository that feeds BIND), the example
+jobs fetch it themselves: set `DNS_REPO_URL`, `DNS_REPO_PATH` and a read token
+(`DNS_REPO_TOKEN`, or the job's own `CI_JOB_TOKEN` if that project allows this
+one), and `.fetch_dns_source` makes a shallow, sparse clone of that one file
+before `collect` runs. It exports the file's location as `DNS_SOURCE_FILE`,
+which the source names:
+
+```yaml
+  - name: dns-ansible
+    type: dns
+    path: ${DNS_SOURCE_FILE}
+```
+
+The commit that opens the merge request records which commit of that
+repository the names came from. On your own machine, set `DNS_SOURCE_FILE` to
+the file in your checkout.
 
 The credentials involved are read-only ones for the scanned systems. The
 ingestion jobs need **no** `NETBOX_TOKEN` — they never talk to NetBox.

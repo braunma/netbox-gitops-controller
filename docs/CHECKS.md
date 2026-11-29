@@ -52,8 +52,9 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 | Check | What it catches |
 |---|---|
 | `duplicate-device`, `duplicate-vm`, `duplicate-interface` | the same name declared twice, where the second declaration silently overwrites the first |
-| `duplicate-ip` | one address on two interfaces in the same VRF (the global table counts as one) |
-| `duplicate-primary-ip` | two interfaces claiming the primary IP for one address family, where NetBox keeps only the one written last |
+| `duplicate-ip` | one address declared twice in the same VRF — on two interfaces, or on an interface and in `definitions/ip_addresses` (the global table counts as one) |
+| `duplicate-primary-ip` | two interfaces, or two addresses of one interface's `ips`, claiming the primary IP for one address family, where NetBox keeps only the one written last (devices and VMs) |
+| `ambiguous-primary-ip` | an interface marked `address_role: primary` with several addresses of one family and none of them marked, so which one becomes primary is not written down |
 | `rack-collision` | two devices occupying the same rack unit, computed from each device type's `u_height` |
 | `cable-conflict` | a port claimed by two different cables (a patch panel's front port and rear port of the same name are two ports, resolved by role as the reconciler does) |
 | `unknown-peer-port` | a cable to a port its peer's device type does not have |
@@ -65,6 +66,12 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 | `unknown-tag` | a `tags:` entry that names no tag in `definitions/extras` (the managed `gitops` tag is always accepted; silent when the repository defines no tags at all) |
 | `unknown-custom-field`, `custom-field-wrong-type` | a device setting a custom field this repository does not declare, or declares for another content type — the mistake a repository makes when it ingests `hw_*` facts without copying the definitions in |
 | `invalid-ip`, `network-address`, `broadcast-address` | an address that is not a host address (a /31 point-to-point link is not flagged) |
+| `duplicate-rir`, `duplicate-route-target`, `duplicate-asn` | the same RIR slug, route target or ASN declared twice |
+| `aggregate-overlap` | two aggregates where one contains the other, which NetBox refuses |
+| `unknown-rir`, `unknown-route-target` | an aggregate or ASN naming an RIR, or a VRF a route target, that is not declared (silent when the repository declares none of that kind); an ASN's `sites` are checked as `unknown-site` |
+| `ip-range-overlap` | two IP ranges in one VRF that share an address, which NetBox refuses |
+| `ip-range-outside-prefix` (warning) | an IP range that lies in no single declared prefix |
+| `unknown-service-ip` | a service whose `ip_addresses` names an address its device or VM does not declare on an interface |
 | `ip-vrf-mismatch` | an address whose VRF differs from the VRF of the most specific declared prefix it falls into (an address with no VRF gets its prefix's VRF, see [What the controller fills in](WRITING_YAML.md#what-the-controller-fills-in)) |
 
 **Warnings** — legitimate in some repositories, so they only fail under

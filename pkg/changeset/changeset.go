@@ -183,6 +183,31 @@ var definitionKinds = []kind{
 		return each(ds.Prefixes, func(p *models.Prefix) string { return scoped(f.vrf(p.VRFName), p.Prefix) },
 			func(p *models.Prefix) string { return renamed(p.VRFName, p.RenameFrom) })
 	}, true},
+	{"RIR", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		return each(ds.RIRs, func(r *models.RIR) string { return r.Slug },
+			func(r *models.RIR) string { return r.RenameFrom })
+	}, true},
+	{"route target", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		return each(ds.RouteTargets, func(r *models.RouteTarget) string { return r.Name },
+			func(r *models.RouteTarget) string { return "" })
+	}, true},
+	{"aggregate", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		return each(ds.Aggregates, func(a *models.Aggregate) string { return a.Prefix },
+			func(a *models.Aggregate) string { return "" })
+	}, true},
+	{"ASN", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		return each(ds.ASNs, func(a *models.ASN) string { return strconv.FormatInt(a.ASN, 10) },
+			func(a *models.ASN) string { return "" })
+	}, true},
+	{"IP range", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		return each(ds.IPRanges, func(r *models.IPRange) string { return scoped(f.vrf(r.VRF), r.StartAddress+"-"+r.EndAddress) },
+			func(r *models.IPRange) string { return "" })
+	}, true},
+	{"IP address", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
+		// NetBox identity: the address within its VRF. There is no rename.
+		return each(ds.IPAddresses, func(a *models.IPAddress) string { return scoped(f.vrf(a.VRF), a.Address) },
+			func(a *models.IPAddress) string { return "" })
+	}, true},
 
 	{"module type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ModuleTypes, moduleTypeKey,
@@ -612,8 +637,10 @@ func deviceParts(d *models.DeviceConfig, earlier *renames, f forward) []part {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
 		parts = append(parts, p)
-		if i.IP != nil && i.IP.Address != "" {
-			parts = append(parts, ipPart(i.IP, f))
+		for _, ip := range i.Addresses() {
+			if ip.Address != "" {
+				parts = append(parts, ipPart(ip, f))
+			}
 		}
 		if i.Link != nil {
 			parts = append(parts, cablePart(i.Name, i.RenameFrom, i.Link, earlier))
@@ -631,6 +658,9 @@ func deviceParts(d *models.DeviceConfig, earlier *renames, f forward) []part {
 			parts = append(parts, cablePart(p.Name, "", p.Link, earlier))
 		}
 	}
+	for _, s := range d.Services {
+		parts = append(parts, part{"service " + s.Name, []string{"service " + s.Name}})
+	}
 	return parts
 }
 
@@ -642,8 +672,10 @@ func vmParts(vm *models.VMConfig, f forward) []part {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
 		parts = append(parts, p)
-		if i.IP != nil && i.IP.Address != "" {
-			parts = append(parts, ipPart(i.IP, f))
+		for _, ip := range i.Addresses() {
+			if ip.Address != "" {
+				parts = append(parts, ipPart(ip, f))
+			}
 		}
 		if i.MACAddress != "" {
 			// A MAC address is an object of its own in NetBox; one that is
@@ -651,6 +683,9 @@ func vmParts(vm *models.VMConfig, f forward) []part {
 			label := "MAC address " + utils.CanonicalMAC(i.MACAddress)
 			parts = append(parts, part{label, []string{label}})
 		}
+	}
+	for _, s := range vm.Services {
+		parts = append(parts, part{"service " + s.Name, []string{"service " + s.Name}})
 	}
 	return parts
 }

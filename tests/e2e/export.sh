@@ -60,7 +60,7 @@ if ${FIX} compare "${WORK}/before.json" "${WORK}/after-export.json" >"${WORK}/cm
 else
   fail "export wrote nothing to NetBox" "$(tail -1 "${WORK}/cmp-export.txt")"
 fi
-for w in "10.0.0.20/24 is in the global table" "has 2 IP addresses" "platform"; do
+for w in "10.0.0.20/24 is in the global table" "platform"; do
   if grep -q "${w}" "${WORK}/export.log"; then ok "reported: ${w}"; else fail "reported: ${w}" "not in the report"; fi
 done
 
@@ -113,6 +113,13 @@ case $? in
   0) ok "the address left out stays unmanaged" ;;
   *) fail "the address left out stays unmanaged" "it was adopted or is gone" ;;
 esac
+
+# Both addresses of srv-01's eth0 are declared now, as ips.
+if grep -rq '10.0.0.11/24' "${DIR}/inventory"; then ok "the second address of an interface is exported"; else fail "the second address of an interface is exported" "not in the YAML"; fi
+for f in rirs aggregates asns route_targets ip_ranges ip_addresses; do
+  if ls "${DIR}/definitions/${f}"/imported*.yaml >/dev/null 2>&1; then ok "exported definitions/${f}"; else fail "exported definitions/${f}" "no file"; fi
+done
+if grep -rq 'name: "ssh"\|name: ssh' "${DIR}/inventory"; then ok "a device service is exported"; else fail "a device service is exported" "not in the YAML"; fi
 
 echo ">>> converged"
 "${BIN}" --data-dir "${DIR}" --dry-run --full --prune --detailed-exitcode >"${WORK}/second.log" 2>&1

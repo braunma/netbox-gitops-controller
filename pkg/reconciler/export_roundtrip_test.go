@@ -188,6 +188,40 @@ func seedHandMadeInstance(f *fakeNetBox) {
 		"dns_name": "", "description": "", "assigned_object_type": "virtualization.vminterface",
 		"assigned_object_id": vmIf["id"], "family": val("4"), "tags": tagRefs()})
 	vm["primary_ip4"] = ref(vmIP)
+	// Dual stack: a second address on the same interface, primary for IPv6.
+	// It must come back as an ips list with both primaries where they were.
+	vmIP6 := f.seed("ipam", "ip-addresses", client.Object{"address": "2001:db8::5/64", "vrf": nil, "status": val("active"),
+		"dns_name": "web-01.example.net", "description": "", "assigned_object_type": "virtualization.vminterface",
+		"assigned_object_id": vmIf["id"], "family": map[string]interface{}{"value": 6.0}, "tags": tagRefs()})
+	vm["primary_ip6"] = ref(vmIP6)
+	vmIP6["role"] = val("anycast")
+
+	// An address on no interface: a VIP in a VRF. It is exported to
+	// definitions/ip_addresses and must come back unchanged.
+	f.seed("ipam", "ip-addresses", client.Object{"address": "10.0.0.50/24", "vrf": ref(vrf), "status": val("active"),
+		"role": val("vip"), "dns_name": "vip.example.net", "description": "web VIP", "tenant": ref(tenant),
+		"assigned_object_type": nil, "assigned_object_id": nil, "family": val("4"), "tags": tagRefs(prod)})
+
+	// The rest of IPAM: a registry with an aggregate and an ASN, a route
+	// target the VRF imports and exports, a range with an IPAM role, and
+	// services on a device (bound to one of its addresses) and on a VM.
+	rir := f.seed("ipam", "rirs", client.Object{"name": "RFC 1918", "slug": "rfc1918", "is_private": true, "description": "", "tags": tagRefs()})
+	f.seed("ipam", "aggregates", client.Object{"prefix": "10.0.0.0/8", "rir": ref(rir), "tenant": nil,
+		"date_added": "2024-01-15", "description": "private space", "tags": tagRefs()})
+	f.seed("ipam", "asns", client.Object{"asn": 65001.0, "rir": ref(rir), "tenant": ref(tenant),
+		"sites": []interface{}{ref(site)}, "description": "", "tags": tagRefs()})
+	rt := f.seed("ipam", "route-targets", client.Object{"name": "65000:1", "tenant": nil, "description": "", "tags": tagRefs()})
+	vrf["import_targets"] = []interface{}{ref(rt)}
+	vrf["export_targets"] = []interface{}{ref(rt)}
+	pools := f.seed("ipam", "roles", client.Object{"name": "Pools", "slug": "pools"})
+	f.seed("ipam", "ip-ranges", client.Object{"start_address": "10.0.0.100/24", "end_address": "10.0.0.150/24",
+		"vrf": ref(vrf), "status": val("active"), "role": ref(pools), "tenant": nil, "mark_utilized": true,
+		"description": "DHCP pool", "tags": tagRefs()})
+	f.seed("ipam", "services", client.Object{"name": "ssh", "protocol": val("tcp"), "ports": []interface{}{22.0},
+		"device": ref(srv), "virtual_machine": nil, "description": "",
+		"ipaddresses": []interface{}{map[string]interface{}{"id": ip["id"], "address": ip["address"]}}, "tags": tagRefs()})
+	f.seed("ipam", "services", client.Object{"name": "https", "protocol": val("tcp"), "ports": []interface{}{443.0, 8443.0},
+		"device": nil, "virtual_machine": ref(vm), "description": "web", "ipaddresses": []interface{}{}, "tags": tagRefs()})
 }
 
 // The promise `export` makes: merge what it writes, sync, and NetBox is
@@ -231,15 +265,42 @@ func TestExportedYAMLAdoptsTheInstanceUnchanged(t *testing.T) {
 		"sites": len(ds.Sites), "racks": len(ds.Racks), "vlans": len(ds.VLANs), "prefixes": len(ds.Prefixes),
 		"device types": len(ds.DeviceTypes), "module types": len(ds.ModuleTypes),
 		"devices": len(ds.Devices), "clusters": len(ds.Clusters), "vms": len(ds.VMs),
+		"ip addresses": len(ds.IPAddresses), "rirs": len(ds.RIRs), "aggregates": len(ds.Aggregates),
+		"asns": len(ds.ASNs), "route targets": len(ds.RouteTargets), "ip ranges": len(ds.IPRanges),
 	}
 	want := map[string]int{
 		"tags": 2, "roles": 3, "custom fields": 2, "sites": 1, "racks": 1, "vlans": 2, "prefixes": 1,
 		"device types": 3, "module types": 1, "devices": 3, "clusters": 1, "vms": 1,
+		"ip addresses": 1, "rirs": 1, "aggregates": 1, "asns": 1, "route targets": 1, "ip ranges": 1,
 	}
 	for k, n := range want {
 		if counts[k] != n {
 			t.Errorf("exported %d %s, want %d", counts[k], k, n)
 		}
+	}
+
+	// The dual-stack VM interface reads back as ips, each primary marked on
+	// its own address.
+	if eth0 := ds.VMs[0].Interfaces[0]; eth0.IP != nil || len(eth0.IPs) != 2 ||
+		eth0.IPs[0].Address != "10.0.1.5/24" || eth0.IPs[0].AddressRole != "primary" ||
+		eth0.IPs[1].Address != "2001:db8::5/64" || eth0.IPs[1].AddressRole != "primary" ||
+		eth0.IPs[1].DNSName != "web-01.example.net" || eth0.IPs[1].Role != "anycast" {
+		dumpFiles(t, res)
+		t.Errorf("web-01 eth0 = ip %+v ips %+v, want both addresses under ips, each marked primary", eth0.IP, eth0.IPs)
+	}
+
+	// VRF targets and services come back where they were.
+	if v := ds.VRFs[0]; len(v.ImportTargets) != 1 || v.ImportTargets[0] != "65000:1" || len(v.ExportTargets) != 1 {
+		t.Errorf("VRF targets = import %v export %v, want 65000:1 on both", v.ImportTargets, v.ExportTargets)
+	}
+	for _, d := range ds.Devices {
+		if d.Name == "srv-01" && (len(d.Services) != 1 || d.Services[0].Name != "ssh" ||
+			len(d.Services[0].IPAddresses) != 1 || d.Services[0].IPAddresses[0] != "10.0.0.10/24") {
+			t.Errorf("srv-01 services = %+v, want ssh on 10.0.0.10/24", d.Services)
+		}
+	}
+	if s := ds.VMs[0].Services; len(s) != 1 || s[0].Name != "https" || len(s[0].Ports) != 2 {
+		t.Errorf("web-01 services = %+v, want https on two ports", s)
 	}
 
 	// The tenant of every kind that can have one is carried into the YAML.
@@ -412,7 +473,13 @@ func syncDataset(t *testing.T, c *client.NetBoxClient, ds loader.Dataset) {
 	must("vrfs", nr.ReconcileVRFs(ds.VRFs))
 	must("vlan groups", nr.ReconcileVLANGroups(ds.VLANGroups))
 	must("vlans", nr.ReconcileVLANs(ds.VLANs))
+	must("rirs", nr.ReconcileRIRs(ds.RIRs))
+	must("route targets", nr.ReconcileRouteTargets(ds.RouteTargets))
+	must("aggregates", nr.ReconcileAggregates(ds.Aggregates))
 	must("prefixes", nr.ReconcilePrefixes(ds.Prefixes))
+	must("asns", nr.ReconcileASNs(ds.ASNs))
+	must("ip ranges", nr.ReconcileIPRanges(ds.IPRanges))
+	must("ip addresses", nr.ReconcileIPAddresses(ds.IPAddresses))
 	dtr := NewDeviceTypeReconciler(c)
 	must("module types", dtr.ReconcileModuleTypes(ds.ModuleTypes))
 	must("device types", dtr.ReconcileDeviceTypes(ds.DeviceTypes))

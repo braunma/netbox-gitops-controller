@@ -135,7 +135,7 @@ go run ./cmd/yamlcheck definitions inventory
 | **Safe next to manual work** | Everything the tool creates gets a `gitops` tag, and `--prune` deletes only tagged objects. One exception: a cable that blocks a declared connection is replaced, tagged or not. [Details](docs/USAGE.md#pruning-orphans) |
 | **Auto-wiring** | Cables and LAG members are configured from the YAML, with each cable declared on one end. [Details](docs/WRITING_YAML.md#cabling-through-patch-panels) |
 | **Renames in place** | `rename_from` renames an existing object when you correct its name, slug or other identifying field. [Details](docs/CONCEPTS.md#renaming-an-object-fixing-a-typo) |
-| **Coverage** | DCIM, IPAM, platforms and tenants, custom fields, and virtualization (clusters, VMs and their interfaces). |
+| **Coverage** | DCIM, IPAM (RIRs, aggregates, ASNs, route targets, VRFs, VLANs, prefixes, IP ranges, addresses, services), platforms and tenants, custom fields, and virtualization (clusters, VMs and their interfaces). |
 | **Type libraries** | Reads the community `devicetype-library` layout alongside the native format; local definitions win. [Details](docs/WRITING_YAML.md#reusing-the-community-device-type-library) |
 | **Fact ingestion** | `collect` and `ingest` write discovered facts (Proxmox guests, iDRAC inventory) into the YAML for review in a merge request. [Details](docs/INGEST.md) |
 | **Hardware scan** | `scan` reads the iDRACs of the declared servers over Redfish and writes their hardware facts to NetBox as `hw_` custom fields. [Details](docs/INGEST.md#hardware-facts-straight-to-netbox-scan) |
@@ -179,7 +179,7 @@ YAML declares. See [Fact ingestion](docs/INGEST.md) and
 
 ```text
 .
-├── definitions/     # Sites, roles, device types, VLANs, prefixes, tenants, ...
+├── definitions/     # Sites, roles, device types, VLANs, prefixes, IP addresses, tenants, ...
 ├── inventory/
 │   ├── hardware/    # active/ (servers, switches) and passive/ (patch panels, PDUs)
 │   ├── virtual/     # Virtual machines
@@ -215,7 +215,9 @@ tests and as a format reference. It covers two sites (Berlin DC, Test Lab) and a
 few objects of each supported type:
 
 - 2 sites, 5 device roles, 2 platforms, 1 tenant (+ group)
-- 2 VRFs, 2 VLAN groups, 3 VLANs, 3 prefixes, 3 racks
+- 2 RIRs, 1 aggregate, 1 ASN, 1 route target, 2 VRFs, 2 VLAN groups,
+  3 VLANs, 3 prefixes, 1 IP range, 3 addresses on no interface (a VIP, a
+  gateway, a reservation), 3 racks
 - 6 device types (native format) + 1 in the community library format,
   2 module types + 2 in the library format, 22 custom fields (2 for VMs:
   `vmid`, `vm_template_id`; 20 `hw_*` hardware facts)

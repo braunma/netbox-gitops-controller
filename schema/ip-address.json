@@ -1,0 +1,251 @@
+{
+  "$id": "https://github.com/braunma/netbox-gitops-controller/schema/ip-address.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "A list of ip-addresss.",
+      "items": {
+        "$ref": "#/definitions/IPAddress"
+      },
+      "type": "array"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Grouped form: shared fields under defaults, the objects under items (or devices).",
+      "properties": {
+        "defaults": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/IPAddressDefaults"
+            }
+          ],
+          "description": "Fields merged into every entry below. Entry values win; tags are combined."
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/definitions/IPAddressEntry"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/definitions/IPAddressEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    {
+      "$ref": "#/definitions/IPAddress"
+    }
+  ],
+  "definitions": {
+    "IPAddress": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "address": {
+          "description": "An address on no interface (a VIP, a gateway, a reservation) with its prefix length, e.g. \"10.0.100.10/24\". Addresses on an interface are declared there.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "dns_name": {
+          "type": "string"
+        },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the enclosing prefix when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "address"
+      ],
+      "type": "object"
+    },
+    "IPAddressDefaults": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "address": {
+          "description": "An address on no interface (a VIP, a gateway, a reservation) with its prefix length, e.g. \"10.0.100.10/24\". Addresses on an interface are declared there.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "dns_name": {
+          "type": "string"
+        },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the enclosing prefix when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "IPAddressEntry": {
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "not": {
+            "required": [
+              "vrf_name",
+              "vrf"
+            ]
+          }
+        }
+      ],
+      "properties": {
+        "address": {
+          "description": "An address on no interface (a VIP, a gateway, a reservation) with its prefix length, e.g. \"10.0.100.10/24\". Addresses on an interface are declared there.",
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "dns_name": {
+          "type": "string"
+        },
+        "role": {
+          "description": "NetBox IP role: loopback, secondary, anycast, vip, vrrp, hsrp, glbp or carp.",
+          "enum": [
+            "loopback",
+            "secondary",
+            "anycast",
+            "vip",
+            "vrrp",
+            "hsrp",
+            "glbp",
+            "carp"
+          ],
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "reserved",
+            "deprecated",
+            "dhcp",
+            "slaac"
+          ],
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        },
+        "vrf": {
+          "description": "VRF name. Derived from the enclosing prefix when not given.",
+          "type": "string"
+        },
+        "vrf_name": {
+          "description": "Short for vrf.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "netbox-gitops: a file under definitions/ip_addresses. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
+  "title": "ip-address file"
+}

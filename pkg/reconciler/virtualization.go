@@ -273,6 +273,9 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		if err := vr.reconcileVMInterfaces(vmID, effectiveSiteID, vm); err != nil {
 			return fmt.Errorf("failed to reconcile interfaces for VM %s: %w", vm.Name, err)
 		}
+		if err := reconcileServices(vr.client, vmServiceParent(vmID, vm), vm.Services); err != nil {
+			return fmt.Errorf("failed to reconcile services for VM %s: %w", vm.Name, err)
+		}
 	}
 
 	return nil
@@ -361,9 +364,12 @@ func (vr *VirtualizationReconciler) reconcileVMInterfaces(vmID, siteID int, vm *
 			}
 		}
 
-		if iface.IP != nil && ifaceID > 0 {
-			if err := vr.reconcileVMIP(vmID, ifaceID, &iface); err != nil {
-				return fmt.Errorf("failed to reconcile IP for %s: %w", iface.Name, err)
+		if ifaceID > 0 {
+			primary := iface.PrimaryAddresses()
+			for _, ip := range iface.Addresses() {
+				if err := vr.reconcileVMIP(vmID, ifaceID, ip, containsAddress(primary, ip)); err != nil {
+					return fmt.Errorf("failed to reconcile IP %s for %s: %w", ip.Address, iface.Name, err)
+				}
 			}
 		}
 	}
@@ -421,8 +427,7 @@ func (vr *VirtualizationReconciler) reconcileVMMAC(ifaceID int, ifaceObj client.
 // reconcileVMIP reconciles an IP address bound to a VM interface, and
 // optionally promotes it to the VM's primary IP. Mirrors the device
 // reconciler's reconcileIPAddress.
-func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, iface *models.VMInterfaceConfig) error {
-	ipConfig := iface.IP
+func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *models.IPConfig, primary bool) error {
 
 	payload := map[string]interface{}{
 		"address":              ipConfig.Address,
@@ -437,6 +442,9 @@ func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, iface *mode
 	}
 	if ipConfig.Description != "" {
 		payload["description"] = ipConfig.Description
+	}
+	if ipConfig.Role != "" {
+		payload["role"] = ipConfig.Role
 	}
 	if ipConfig.VRF != "" {
 		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
@@ -457,7 +465,7 @@ func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, iface *mode
 		return fmt.Errorf("failed to apply IP address: %w", err)
 	}
 
-	if iface.IsPrimaryIP() {
+	if primary {
 		if ipID := utils.GetIDFromObject(ipObj); ipID > 0 {
 			if err := vr.setVMPrimaryIP(vmID, ipID); err != nil {
 				return fmt.Errorf("failed to set primary IP: %w", err)

@@ -309,6 +309,8 @@ e2e:
     - tests/e2e/changed.sh
     - echo "🔁 Applying this repository's own data and checking its conventions..."
     - tests/e2e/repo-data.sh
+    - echo "🔁 IPAM through its lifecycle: renames, change-based and full syncs, drift, every prune path..."
+    - tests/e2e/ipam.sh
   rules:
     - if: $RUN_E2E != "true"
       when: never

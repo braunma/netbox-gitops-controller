@@ -130,6 +130,15 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 		if key == "dcim/cables" {
 			f.setCableRefLocked(obj, map[string]interface{}{"id": f.nextID})
 		}
+		// NetBox derives an IP address's family from the address; the
+		// primary IP logic reads it to pick primary_ip4 or primary_ip6.
+		if key == "ipam/ip-addresses" {
+			family := 4
+			if address, _ := obj["address"].(string); strings.Contains(address, ":") {
+				family = 6
+			}
+			obj["family"] = map[string]interface{}{"value": family}
+		}
 		w.WriteHeader(http.StatusCreated)
 		json.NewEncoder(w).Encode(obj)
 
@@ -198,7 +207,13 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 		}
 
 		if val, ok := obj[k]; ok {
-			if fmt.Sprintf("%v", val) != want {
+			got := fmt.Sprintf("%v", val)
+			// Numbers come back from JSON as float64; a large one would
+			// otherwise print as 4.2e+09 and never match its filter.
+			if f, isFloat := val.(float64); isFloat {
+				got = strconv.FormatFloat(f, 'f', -1, 64)
+			}
+			if got != want {
 				return false
 			}
 			continue

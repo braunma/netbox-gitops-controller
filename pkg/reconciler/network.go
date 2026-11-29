@@ -3,6 +3,8 @@
 package reconciler
 
 import (
+	"strconv"
+
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -39,6 +41,14 @@ func (nr *NetworkReconciler) ReconcileVRFs(vrfs []*models.VRF) error {
 			payload["description"] = vrf.Description
 		}
 		setTenant(nr.client, payload, vrf.Tenant, "VRF", vrf.Name)
+		for field, names := range map[string][]string{"import_targets": vrf.ImportTargets, "export_targets": vrf.ExportTargets} {
+			if len(names) == 0 {
+				continue
+			}
+			if ids, ok := nr.routeTargetIDs(vrf.Name, names); ok {
+				payload[field] = ids
+			}
+		}
 
 		if _, err := ensure(nr.client, "ipam", "vrfs", ensureSpec{
 			kind:        "VRF",
@@ -166,7 +176,11 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		}
 
 		if vlan.Role != "" {
-			payload["role"] = vlan.Role
+			id, ok := nr.ipamRoleID(vlan.Role, "VLAN", vlan.Name, "vlans")
+			if !ok {
+				continue
+			}
+			payload["role"] = id
 		}
 		if vlan.Description != "" {
 			payload["description"] = vlan.Description
@@ -255,7 +269,11 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		}
 
 		if prefix.Role != "" {
-			payload["role"] = prefix.Role
+			id, ok := nr.ipamRoleID(prefix.Role, "prefix", prefix.Prefix, "prefixes")
+			if !ok {
+				continue
+			}
+			payload["role"] = id
 		}
 		if prefix.Description != "" {
 			payload["description"] = prefix.Description
@@ -284,5 +302,253 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		}
 	}
 
+	return nil
+}
+
+// ReconcileIPAddresses reconciles the addresses that sit on no interface
+// (definitions/ip_addresses): VIPs, gateways, reservations. An address is
+// found by its address within its VRF. Its assignment is never touched, so
+// an address NetBox has on an interface keeps it; the lint rejects declaring
+// one address both here and on an interface.
+func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
+	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
+
+	for _, a := range addresses {
+		payload := map[string]interface{}{
+			"address": a.Address,
+			"status":  defaultStatus(a.Status),
+		}
+		lookup := map[string]interface{}{"address": a.Address}
+		if a.VRF != "" {
+			// A VRF only planned in a --dry-run has id 0, which NetBox
+			// rejects both as a value and as a filter.
+			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok && vrfID != 0 {
+				payload["vrf"] = vrfID
+				lookup["vrf_id"] = vrfID
+			}
+		}
+		if a.Role != "" {
+			payload["role"] = a.Role
+		}
+		if a.DNSName != "" {
+			payload["dns_name"] = a.DNSName
+		}
+		if a.Description != "" {
+			payload["description"] = a.Description
+		}
+		setTenant(nr.client, payload, a.Tenant, "IP address", a.Address)
+
+		if _, err := ensure(nr.client, "ipam", "ip-addresses", ensureSpec{
+			kind:    "IP address",
+			name:    a.Address,
+			lookup:  lookup,
+			payload: payload,
+			tags:    a.Tags,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileRIRs reconciles regional Internet registries. They come first in
+// the network phase: aggregates and ASNs are allocated from one.
+func (nr *NetworkReconciler) ReconcileRIRs(rirs []*models.RIR) error {
+	nr.logger.Info("Reconciling %d RIRs...", len(rirs))
+	for _, rir := range rirs {
+		payload := map[string]interface{}{"name": rir.Name, "slug": rir.Slug, "is_private": rir.IsPrivate}
+		if rir.Description != "" {
+			payload["description"] = rir.Description
+		}
+		if _, err := ensure(nr.client, "ipam", "rirs", ensureSpec{
+			kind: "RIR", name: rir.Slug,
+			lookup:      map[string]interface{}{"slug": rir.Slug},
+			renameField: "slug", renameFrom: nonEmpty(rir.RenameFrom),
+			payload: payload, tags: rir.Tags,
+			register: func(id int) { nr.client.Cache().Register("rirs", id, rir.Slug, rir.Name) },
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileRouteTargets reconciles route targets, before the VRFs that
+// import and export them.
+func (nr *NetworkReconciler) ReconcileRouteTargets(targets []*models.RouteTarget) error {
+	nr.logger.Info("Reconciling %d route targets...", len(targets))
+	for _, rt := range targets {
+		payload := map[string]interface{}{"name": rt.Name}
+		if rt.Description != "" {
+			payload["description"] = rt.Description
+		}
+		setTenant(nr.client, payload, rt.Tenant, "route target", rt.Name)
+		if _, err := ensure(nr.client, "ipam", "route-targets", ensureSpec{
+			kind: "route target", name: rt.Name,
+			lookup:  map[string]interface{}{"name": rt.Name},
+			payload: payload, tags: rt.Tags,
+			register: func(id int) { nr.client.Cache().Register("route_targets", id, rt.Name) },
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// routeTargetIDs resolves a VRF's import or export targets. It returns false
+// when one does not resolve, or is only planned in this --dry-run; the field
+// is then left out of the payload rather than written short of a target.
+func (nr *NetworkReconciler) routeTargetIDs(vrf string, names []string) ([]int, bool) {
+	ids := make([]int, 0, len(names))
+	for _, name := range names {
+		id, ok := resolveRef(nr.client, reference{
+			app: "ipam", endpoint: "route-targets", cacheKind: "route_targets", value: name,
+			kind: "Route target", forKind: "VRF", forName: vrf,
+			consumerApp: "ipam", consumerEndpoint: "vrfs",
+		})
+		if !ok || id == 0 {
+			return nil, false
+		}
+		ids = append(ids, id)
+	}
+	return ids, true
+}
+
+// ipamRoleID resolves an IPAM role (ipam/roles) by slug, or by name, for a
+// VLAN, prefix or IP range. NetBox takes it as an ID; the slug sent as it was
+// is a 400 that stopped the whole sync. On a miss the object is skipped with
+// a warning and its endpoint kept out of pruning.
+//
+// The client's reference bookkeeping reads a payload's "role" as a device
+// role; at worst that keeps one orphaned device role of the same ID from
+// being pruned in this run.
+func (nr *NetworkReconciler) ipamRoleID(role, forKind, forName, consumer string) (int, bool) {
+	return resolveRef(nr.client, reference{
+		app: "ipam", endpoint: "roles", cacheKind: "ipam_roles", value: role,
+		kind: "IPAM role", forKind: forKind, forName: forName,
+		consumerApp: "ipam", consumerEndpoint: consumer,
+	})
+}
+
+// rirID resolves the RIR an aggregate or ASN is allocated from.
+func (nr *NetworkReconciler) rirID(rir, forKind, forName, consumer string) (int, bool) {
+	return resolveRef(nr.client, reference{
+		app: "ipam", endpoint: "rirs", cacheKind: "rirs", value: rir,
+		kind: "RIR", forKind: forKind, forName: forName,
+		consumerApp: "ipam", consumerEndpoint: consumer,
+	})
+}
+
+// ReconcileAggregates reconciles aggregates, identified by their prefix.
+func (nr *NetworkReconciler) ReconcileAggregates(aggregates []*models.Aggregate) error {
+	nr.logger.Info("Reconciling %d aggregates...", len(aggregates))
+	for _, a := range aggregates {
+		rirID, ok := nr.rirID(a.RIR, "aggregate", a.Prefix, "aggregates")
+		if !ok {
+			continue
+		}
+		payload := map[string]interface{}{"prefix": a.Prefix}
+		if rirID != 0 {
+			payload["rir"] = rirID
+		}
+		if a.DateAdded != "" {
+			payload["date_added"] = a.DateAdded
+		}
+		if a.Description != "" {
+			payload["description"] = a.Description
+		}
+		setTenant(nr.client, payload, a.Tenant, "aggregate", a.Prefix)
+		if _, err := ensure(nr.client, "ipam", "aggregates", ensureSpec{
+			kind: "aggregate", name: a.Prefix,
+			lookup:  map[string]interface{}{"prefix": a.Prefix},
+			payload: payload, tags: a.Tags,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileASNs reconciles autonomous system numbers, identified by the
+// number.
+func (nr *NetworkReconciler) ReconcileASNs(asns []*models.ASN) error {
+	nr.logger.Info("Reconciling %d ASNs...", len(asns))
+	for _, a := range asns {
+		name := strconv.FormatInt(a.ASN, 10)
+		rirID, ok := nr.rirID(a.RIR, "ASN", name, "asns")
+		if !ok {
+			continue
+		}
+		payload := map[string]interface{}{"asn": int(a.ASN)}
+		if rirID != 0 {
+			payload["rir"] = rirID
+		}
+		if a.Description != "" {
+			payload["description"] = a.Description
+		}
+		setTenant(nr.client, payload, a.Tenant, "ASN", name)
+		if len(a.Sites) > 0 {
+			sites := make([]int, 0, len(a.Sites))
+			complete := true
+			for _, slug := range a.Sites {
+				id, ok := nr.client.Cache().GetGlobalID("sites", slug)
+				if !ok || id == 0 {
+					nr.logger.Warning("Site %s not found for ASN %s; its sites are left as they are", slug, name)
+					complete = false
+					break
+				}
+				sites = append(sites, id)
+			}
+			if complete {
+				payload["sites"] = sites
+			}
+		}
+		if _, err := ensure(nr.client, "ipam", "asns", ensureSpec{
+			kind: "ASN", name: name,
+			lookup:  map[string]interface{}{"asn": int(a.ASN)},
+			payload: payload, tags: a.Tags,
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReconcileIPRanges reconciles IP ranges, identified by their two ends
+// within their VRF.
+func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
+	nr.logger.Info("Reconciling %d IP ranges...", len(ranges))
+	for _, r := range ranges {
+		name := r.StartAddress + "-" + r.EndAddress
+		payload := map[string]interface{}{
+			"start_address": r.StartAddress,
+			"end_address":   r.EndAddress,
+			"status":        defaultStatus(r.Status),
+			"mark_utilized": r.MarkUtilized,
+		}
+		lookup := map[string]interface{}{"start_address": r.StartAddress, "end_address": r.EndAddress}
+		if r.VRF != "" {
+			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", r.VRF); ok && vrfID != 0 {
+				payload["vrf"] = vrfID
+				lookup["vrf_id"] = vrfID
+			}
+		}
+		if r.Role != "" {
+			id, ok := nr.ipamRoleID(r.Role, "IP range", name, "ip-ranges")
+			if !ok {
+				continue
+			}
+			payload["role"] = id
+		}
+		if r.Description != "" {
+			payload["description"] = r.Description
+		}
+		setTenant(nr.client, payload, r.Tenant, "IP range", name)
+		if _, err := ensure(nr.client, "ipam", "ip-ranges", ensureSpec{
+			kind: "IP range", name: name, lookup: lookup, payload: payload, tags: r.Tags,
+		}); err != nil {
+			return err
+		}
+	}
 	return nil
 }

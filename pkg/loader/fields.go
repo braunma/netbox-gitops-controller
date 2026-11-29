@@ -314,7 +314,7 @@ func applyInterfaceDefaults(item map[string]interface{}, defaults map[string]map
 			continue
 		}
 		used[name] = true
-		merged = append(merged, withoutIncompleteBlocks(deepMerge(def, iface)))
+		merged = append(merged, withoutIncompleteBlocks(withIPDefaultsOnList(def, deepMerge(def, iface))))
 	}
 	// An `always` interface the object did not list is added from the
 	// default alone: its name and whatever the default says.
@@ -326,6 +326,37 @@ func applyInterfaceDefaults(item map[string]interface{}, defaults map[string]map
 		merged = append(merged, withoutIncompleteBlocks(deepMerge(defaults[name], map[string]interface{}{"name": name})))
 	}
 	item["interfaces"] = merged
+}
+
+// withIPDefaultsOnList applies an `ip` default to every entry of an
+// interface's `ips` list, the same way it applies to a single `ip`: the
+// entry's own values win. The `ip` block the merge produced from the default
+// alone is then dropped by withoutIncompleteBlocks, since it has no address.
+func withIPDefaultsOnList(def, out map[string]interface{}) map[string]interface{} {
+	defIP, ok := def["ip"].(map[string]interface{})
+	if !ok {
+		return out
+	}
+	list, ok := out["ips"].([]interface{})
+	if !ok {
+		return out
+	}
+	shared := make(map[string]interface{}, len(defIP))
+	for k, v := range defIP {
+		if k != "address" {
+			shared[k] = v
+		}
+	}
+	entries := make([]interface{}, len(list))
+	for i, entry := range list {
+		if m, ok := widenIP(entry).(map[string]interface{}); ok {
+			entries[i] = deepMerge(shared, m)
+		} else {
+			entries[i] = entry
+		}
+	}
+	out["ips"] = entries
+	return out
 }
 
 // withoutIncompleteBlocks drops a nested block a default supplied when the

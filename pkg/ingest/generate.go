@@ -124,15 +124,17 @@ func renderVM(vm discovery.VM, needsSite bool) string {
 			if !nic.Enabled {
 				b.WriteString("      enabled: false\n")
 			}
-			// The interface model carries one `ip:` mapping, so a NIC with
-			// several addresses gets its first one written and the rest listed
-			// as a comment rather than silently dropped.
-			if len(nic.IPs) > 0 {
+			// One address is written as `ip:`, several as `ips:` in the
+			// order the source reported them.
+			switch {
+			case len(nic.IPs) == 1:
 				b.WriteString("      ip:\n")
 				b.WriteString("        address: " + quoted(nic.IPs[0]) + "\n")
-			}
-			if len(nic.IPs) > 1 {
-				b.WriteString("      # also seen on this NIC: " + strings.Join(nic.IPs[1:], ", ") + "\n")
+			case len(nic.IPs) > 1:
+				b.WriteString("      ips:\n")
+				for _, ip := range nic.IPs {
+					b.WriteString("        - address: " + quoted(ip) + "\n")
+				}
 			}
 		}
 	}

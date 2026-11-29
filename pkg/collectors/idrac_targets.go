@@ -148,12 +148,28 @@ func selectsDevice(sel Selector, dev *models.DeviceConfig) bool {
 }
 
 // interfaceAddress returns the address a device declares on the named
-// interface.
+// interface. With several, the first IPv4 address is the one a BMC is
+// reached on, and the first address of any family otherwise.
 func interfaceAddress(dev *models.DeviceConfig, name string) (string, bool) {
 	for i := range dev.Interfaces {
 		iface := &dev.Interfaces[i]
-		if iface.Name == name && iface.IP != nil && iface.IP.Address != "" {
-			return iface.IP.Address, true
+		if iface.Name != name {
+			continue
+		}
+		var first string
+		for _, ip := range iface.Addresses() {
+			if ip.Address == "" {
+				continue
+			}
+			if ip.Family() == 4 {
+				return ip.Address, true
+			}
+			if first == "" {
+				first = ip.Address
+			}
+		}
+		if first != "" {
+			return first, true
 		}
 	}
 	return "", false

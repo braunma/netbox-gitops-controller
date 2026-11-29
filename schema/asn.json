@@ -1,0 +1,147 @@
+{
+  "$id": "https://github.com/braunma/netbox-gitops-controller/schema/asn.json",
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "anyOf": [
+    {
+      "description": "A list of asns.",
+      "items": {
+        "$ref": "#/definitions/ASN"
+      },
+      "type": "array"
+    },
+    {
+      "additionalProperties": false,
+      "description": "Grouped form: shared fields under defaults, the objects under items (or devices).",
+      "properties": {
+        "defaults": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/ASNDefaults"
+            }
+          ],
+          "description": "Fields merged into every entry below. Entry values win; tags are combined."
+        },
+        "devices": {
+          "items": {
+            "$ref": "#/definitions/ASNEntry"
+          },
+          "type": "array"
+        },
+        "items": {
+          "items": {
+            "$ref": "#/definitions/ASNEntry"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    {
+      "$ref": "#/definitions/ASN"
+    }
+  ],
+  "definitions": {
+    "ASN": {
+      "additionalProperties": false,
+      "properties": {
+        "asn": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the number was allocated from.",
+          "type": "string"
+        },
+        "sites": {
+          "description": "Slugs of the sites that use this ASN.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "asn",
+        "rir"
+      ],
+      "type": "object"
+    },
+    "ASNDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "asn": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the number was allocated from.",
+          "type": "string"
+        },
+        "sites": {
+          "description": "Slugs of the sites that use this ASN.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "ASNEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "asn": {
+          "type": "integer"
+        },
+        "description": {
+          "type": "string"
+        },
+        "rir": {
+          "description": "Slug of the RIR (definitions/rirs) the number was allocated from.",
+          "type": "string"
+        },
+        "sites": {
+          "description": "Slugs of the sites that use this ASN.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "tenant": {
+          "type": "string"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "description": "netbox-gitops: a file under definitions/asns. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
+  "title": "asn file"
+}

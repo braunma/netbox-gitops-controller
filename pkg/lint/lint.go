@@ -13,6 +13,7 @@ import (
 	"net/netip"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -126,6 +127,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkModules()
 	c.checkRackPositions()
 	c.checkIPAddresses()
+	c.checkIPAM()
 	c.checkCables()
 	c.checkVMs()
 	c.checkTenants()
@@ -271,6 +273,24 @@ func (c *checker) locate() {
 	}
 	for _, p := range c.ds.Prefixes {
 		labels["prefix "+p.Prefix] = p
+	}
+	for _, a := range c.ds.IPAddresses {
+		labels["IP address "+a.Address] = a
+	}
+	for _, r := range c.ds.RIRs {
+		labels["RIR "+r.Slug] = r
+	}
+	for _, a := range c.ds.Aggregates {
+		labels["aggregate "+a.Prefix] = a
+	}
+	for _, a := range c.ds.ASNs {
+		labels["ASN "+strconv.FormatInt(a.ASN, 10)] = a
+	}
+	for _, rt := range c.ds.RouteTargets {
+		labels["route target "+rt.Name] = rt
+	}
+	for _, r := range c.ds.IPRanges {
+		labels["IP range "+r.StartAddress+"-"+r.EndAddress] = r
 	}
 	for _, dt := range c.ds.DeviceTypes {
 		labels["device type "+dt.Slug] = dt
@@ -693,8 +713,16 @@ func (c *checker) checkInterfaceVLANs(d *models.DeviceConfig, iface models.Inter
 			c.reference(ref, "unknown-vlan", "VLAN", vlan+" (at site "+d.SiteSlug+")", declared, keys(siteVLANs)...)
 		}
 	}
-	if iface.IP != nil && iface.IP.VRF != "" && !c.vrfs[iface.IP.VRF] {
-		c.reference(ref, "unknown-vrf", "VRF", iface.IP.VRF, len(c.ds.VRFs), keys(c.vrfs)...)
+	c.checkAddressVRFs(ref, iface.Addresses())
+}
+
+// checkAddressVRFs reports a VRF an interface address names that is not
+// declared.
+func (c *checker) checkAddressVRFs(ref string, addrs []*models.IPConfig) {
+	for _, ip := range addrs {
+		if ip.VRF != "" && !c.vrfs[ip.VRF] {
+			c.reference(ref, "unknown-vrf", "VRF", ip.VRF, len(c.ds.VRFs), keys(c.vrfs)...)
+		}
 	}
 }
 
@@ -886,31 +914,87 @@ func (c *checker) checkIPAddresses() {
 	}
 
 	for _, d := range c.ds.Devices {
-		primaries := make(map[bool]string)
+		primaries := primaryTracker{c: c, object: deviceRef(d.Name), seen: map[int]string{}}
 		for _, iface := range d.Interfaces {
 			ref := ifaceRef(d.Name, iface.Name)
-			record(ref, iface.IP)
-			if !iface.IsPrimaryIP() || iface.IP == nil {
-				continue
+			for _, ip := range iface.Addresses() {
+				record(ref, ip)
 			}
-			addr, err := netip.ParsePrefix(iface.IP.Address)
-			if err != nil {
-				continue
-			}
-			if prev, dup := primaries[addr.Addr().Is4()]; dup {
-				c.add(Error, "duplicate-primary-ip", deviceRef(d.Name),
-					"interfaces %s and %s are both marked primary for the same address family; NetBox holds one primary IP per family",
-					prev, iface.Name)
-				continue
-			}
-			primaries[addr.Addr().Is4()] = iface.Name
+			primaries.observe(ref, iface.Name, iface.AddressRole, iface.Addresses(), iface.PrimaryAddresses())
 		}
 	}
 
+	// Addresses on no interface share the uniqueness, prefix and VRF rules:
+	// one declared both here and on an interface is a duplicate-ip.
+	for _, a := range c.ds.IPAddresses {
+		ref := "IP address " + a.Address
+		record(ref, a.AsIPConfig())
+		c.checkAddressVRFs(ref, []*models.IPConfig{a.AsIPConfig()})
+	}
+
 	for _, vm := range c.ds.VMs {
+		primaries := primaryTracker{c: c, object: "virtual machine " + vm.Name, seen: map[int]string{}}
 		for _, iface := range vm.Interfaces {
-			record(fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name), iface.IP)
+			ref := fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name)
+			for _, ip := range iface.Addresses() {
+				record(ref, ip)
+			}
+			primaries.observe(ref, iface.Name, iface.AddressRole, iface.Addresses(), iface.PrimaryAddresses())
 		}
+	}
+}
+
+// primaryTracker checks the primary IP claims of one device or VM: NetBox
+// holds one primary IP per address family, so two claims in one family mean
+// one of them is silently lost.
+type primaryTracker struct {
+	c      *checker
+	object string
+	// seen maps an address family to the interface (and address) that
+	// claimed it.
+	seen map[int]string
+}
+
+func (p *primaryTracker) observe(ref, iface, ifaceRole string, addrs, primary []*models.IPConfig) {
+	// Two addresses of one interface marked primary in the same family.
+	marked := map[int]int{}
+	for _, ip := range addrs {
+		if strings.EqualFold(ip.AddressRole, "primary") && ip.Family() != 0 {
+			marked[ip.Family()]++
+		}
+	}
+	for family, n := range marked {
+		if n > 1 {
+			p.c.add(Error, "duplicate-primary-ip", ref,
+				"%d IPv%d addresses are marked primary; NetBox holds one primary IP per family", n, family)
+		}
+	}
+
+	// An interface marked primary with several addresses of one family and
+	// none of them marked: which one becomes primary is not written down.
+	if strings.EqualFold(ifaceRole, "primary") {
+		count := map[int]int{}
+		for _, ip := range addrs {
+			count[ip.Family()]++
+		}
+		for family, n := range count {
+			if family != 0 && n > 1 && marked[family] == 0 {
+				p.c.add(Error, "ambiguous-primary-ip", ref,
+					"the interface is marked primary and has %d IPv%d addresses; put address_role: primary on the one that is", n, family)
+			}
+		}
+	}
+
+	for _, ip := range primary {
+		family := ip.Family()
+		claim := iface + " (" + ip.Address + ")"
+		if prev, dup := p.seen[family]; dup {
+			p.c.add(Error, "duplicate-primary-ip", p.object,
+				"interfaces %s and %s are both marked primary for IPv%d; NetBox holds one primary IP per family",
+				prev, claim, family)
+			continue
+		}
+		p.seen[family] = claim
 	}
 }
 
@@ -1185,9 +1269,7 @@ func (c *checker) checkVMs() {
 				c.add(Error, "duplicate-interface", iref, "declared more than once on this virtual machine")
 			}
 			ifaces[iface.Name] = true
-			if iface.IP != nil && iface.IP.VRF != "" && !c.vrfs[iface.IP.VRF] {
-				c.reference(iref, "unknown-vrf", "VRF", iface.IP.VRF, len(c.ds.VRFs), keys(c.vrfs)...)
-			}
+			c.checkAddressVRFs(iref, iface.Addresses())
 		}
 	}
 }
@@ -1215,6 +1297,21 @@ func (c *checker) checkTenants() {
 	}
 	for _, p := range c.ds.Prefixes {
 		check("prefix "+p.Prefix, p.Tenant)
+	}
+	for _, a := range c.ds.IPAddresses {
+		check("IP address "+a.Address, a.Tenant)
+	}
+	for _, a := range c.ds.Aggregates {
+		check("aggregate "+a.Prefix, a.Tenant)
+	}
+	for _, a := range c.ds.ASNs {
+		check("ASN "+strconv.FormatInt(a.ASN, 10), a.Tenant)
+	}
+	for _, rt := range c.ds.RouteTargets {
+		check("route target "+rt.Name, rt.Tenant)
+	}
+	for _, r := range c.ds.IPRanges {
+		check("IP range "+r.StartAddress+"-"+r.EndAddress, r.Tenant)
 	}
 	for _, d := range c.ds.Devices {
 		check(deviceRef(d.Name), d.Tenant)
@@ -1256,6 +1353,34 @@ func (c *checker) checkTags() {
 	for _, p := range c.ds.Prefixes {
 		check("prefix "+p.Prefix, p.Tags)
 	}
+	for _, a := range c.ds.IPAddresses {
+		check("IP address "+a.Address, a.Tags)
+	}
+	for _, r := range c.ds.RIRs {
+		check("RIR "+r.Slug, r.Tags)
+	}
+	for _, a := range c.ds.Aggregates {
+		check("aggregate "+a.Prefix, a.Tags)
+	}
+	for _, a := range c.ds.ASNs {
+		check("ASN "+strconv.FormatInt(a.ASN, 10), a.Tags)
+	}
+	for _, rt := range c.ds.RouteTargets {
+		check("route target "+rt.Name, rt.Tags)
+	}
+	for _, r := range c.ds.IPRanges {
+		check("IP range "+r.StartAddress+"-"+r.EndAddress, r.Tags)
+	}
+	for _, d := range c.ds.Devices {
+		for _, s := range d.Services {
+			check(fmt.Sprintf("%s service %s", deviceRef(d.Name), s.Name), s.Tags)
+		}
+	}
+	for _, vm := range c.ds.VMs {
+		for _, s := range vm.Services {
+			check(fmt.Sprintf("virtual machine %s service %s", vm.Name, s.Name), s.Tags)
+		}
+	}
 	for _, dt := range c.ds.DeviceTypes {
 		check("device type "+dt.Slug, dt.Tags)
 	}
@@ -1284,8 +1409,8 @@ func (c *checker) checkTags() {
 		check(deviceRef(d.Name), d.Tags)
 		for _, iface := range d.Interfaces {
 			check(ifaceRef(d.Name, iface.Name), iface.Tags)
-			if iface.IP != nil {
-				check("IP address "+iface.IP.Address, iface.IP.Tags)
+			for _, ip := range iface.Addresses() {
+				check("IP address "+ip.Address, ip.Tags)
 			}
 		}
 		for _, mod := range d.Modules {
@@ -1302,8 +1427,8 @@ func (c *checker) checkTags() {
 		check("virtual machine "+vm.Name, vm.Tags)
 		for _, iface := range vm.Interfaces {
 			check(fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name), iface.Tags)
-			if iface.IP != nil {
-				check("IP address "+iface.IP.Address, iface.IP.Tags)
+			for _, ip := range iface.Addresses() {
+				check("IP address "+ip.Address, ip.Tags)
 			}
 		}
 	}

@@ -204,12 +204,14 @@ func candidatesByMgmtIP(dev discovery.Device, declared []loader.Declared[*models
 	for _, d := range declared {
 		matched, onMgmt := false, false
 		for _, iface := range d.Object.Interfaces {
-			if iface.IP == nil || hostOfAddress(iface.IP.Address) != want {
-				continue
-			}
-			matched = true
-			if isManagementInterface(iface.Name) {
-				onMgmt = true
+			for _, ip := range iface.Addresses() {
+				if hostOfAddress(ip.Address) != want {
+					continue
+				}
+				matched = true
+				if isManagementInterface(iface.Name) {
+					onMgmt = true
+				}
 			}
 		}
 		if matched {
