@@ -16,3 +16,11 @@
       type: "100gbase-x-qsfp28"
     - name: "eth3"
       type: "100gbase-x-qsfp28"
+  # The PSU bays. Which PSU sits in each is said per server, as a module from
+  # the community library (module-types/Dell/, e.g. 7DWXY for 1400 W), and
+  # the module brings the power port with the PSU's rating and inlet:
+  #   modules: [{ name: "PSU-1", module_type: "7DWXY" }, { name: "PSU-2", module_type: "7DWXY" }]
+  # `netbox-gitops scan` prints these lines with the part each iDRAC reports.
+  module_bays:
+    - { name: "PSU-1", position: "1" }
+    - { name: "PSU-2", position: "2" }

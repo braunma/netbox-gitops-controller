@@ -114,6 +114,7 @@ var descriptions = map[string]string{
 	"DeviceConfig.rename_from":     "The object's previous name. Set it to correct a typo so the existing object is renamed instead of a second one being created; remove it once the sync has run.",
 	"DeviceConfig.face":            "Rack face. Implied as front when a position is given and no face.",
 	"DeviceConfig.custom_fields":   "Values for NetBox custom fields, by field name. Only the fields named here are written.",
+	"DeviceConfig.power":           "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone.",
 	"DeviceConfig.cable_defaults":  "On a patch panel: type and colour of the cables a path (link.via) gets at this panel. front: patch cords into the front ports, rear: backbones out of the rear ports.",
 	"InterfaceConfig.address_role": "\"primary\" makes this interface's address the device's primary IP; with several addresses, the first of each family (one primary per family).",
 	"InterfaceConfig.ip":           "The address: a string \"10.0.0.1/24\" or a mapping with address, vrf, dns_name, status, tags.",

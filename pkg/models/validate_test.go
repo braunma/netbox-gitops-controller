@@ -625,3 +625,41 @@ func TestValidateAcceptsAbsentRenameFrom(t *testing.T) {
 // boolPtr returns a pointer to b, for the optional-bool fields that have to
 // tell "absent" from "set to false".
 func boolPtr(b bool) *bool { return &b }
+
+func TestDevicePowerValidate(t *testing.T) {
+	base := func(p *PowerDraw) *DeviceConfig {
+		return &DeviceConfig{Name: "srv-01", SiteSlug: "berlin", DeviceTypeSlug: "r740", RoleSlug: "server", Power: p}
+	}
+	cases := []struct {
+		name  string
+		power *PowerDraw
+		want  string
+	}{
+		{"absent", nil, ""},
+		{"both", &PowerDraw{MaximumDraw: 1100, AllocatedDraw: 450}, ""},
+		{"maximum only", &PowerDraw{MaximumDraw: 1100}, ""},
+		{"allocated only", &PowerDraw{AllocatedDraw: 450}, ""},
+		{"empty block", &PowerDraw{}, "set maximum_draw, allocated_draw or both"},
+		{"allocated above maximum", &PowerDraw{MaximumDraw: 750, AllocatedDraw: 900}, "exceeds maximum_draw"},
+		{"negative", &PowerDraw{MaximumDraw: -1}, "positive number of watts"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := base(tc.power).Validate()
+			switch {
+			case tc.want == "" && err != nil:
+				t.Errorf("Validate() = %v, want nil", err)
+			case tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)):
+				t.Errorf("Validate() = %v, want an error containing %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestPowerPortTemplateDrawValidate(t *testing.T) {
+	dt := &DeviceType{Model: "R740", Slug: "r740", Manufacturer: "Dell",
+		PowerPorts: []PowerPortTemplate{{Name: "PSU1", MaximumDraw: 750, AllocatedDraw: 900}}}
+	if err := dt.Validate(); err == nil || !strings.Contains(err.Error(), `power port "PSU1": allocated_draw (900 W) exceeds maximum_draw (750 W)`) {
+		t.Errorf("Validate() = %v, want the allocated draw above the maximum reported", err)
+	}
+}

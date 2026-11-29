@@ -107,6 +107,10 @@ var hardwareFields = []hardwareField{
 		return h.PowerConsumedWatts, h.PowerConsumedWatts > 0
 	}},
 	{"power_peak_watts", func(h discovery.HardwareFacts) (interface{}, bool) { return h.PowerPeakWatts, h.PowerPeakWatts > 0 }},
+	{"psu_count", func(h discovery.HardwareFacts) (interface{}, bool) { return h.PSUCount, h.PSUCount > 0 }},
+	{"psu_capacity_watts", func(h discovery.HardwareFacts) (interface{}, bool) {
+		return h.PSUCapacityWatts, h.PSUCapacityWatts > 0
+	}},
 	{"last_inventory", func(h discovery.HardwareFacts) (interface{}, bool) {
 		if h.LastInventory.IsZero() {
 			return "", false

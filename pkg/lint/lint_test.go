@@ -1059,3 +1059,15 @@ func TestUnknownTenantIsReportedOnEveryKind(t *testing.T) {
 
 	assertCheck(t, Check(ds, Options{}), "unknown-tenant", 7)
 }
+
+func TestPowerWithoutPorts(t *testing.T) {
+	ds := baseDataset()
+	withPower := server("srv-01", 10)
+	withPower.Power = &models.PowerDraw{MaximumDraw: 750}
+	ds.Devices = []*models.DeviceConfig{withPower}
+	assertCheck(t, Check(ds, Options{}), "power-without-ports", 1)
+
+	// Once the device type has PSUs the block has somewhere to go.
+	ds.DeviceTypes[0].PowerPorts = []models.PowerPortTemplate{{Name: "PSU1"}, {Name: "PSU2"}}
+	assertCheck(t, Check(ds, Options{}), "power-without-ports", 0)
+}

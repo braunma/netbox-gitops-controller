@@ -117,6 +117,18 @@ type redfishPower struct {
 			MaxConsumedWatts float64 `json:"MaxConsumedWatts"`
 		} `json:"PowerMetrics"`
 	} `json:"PowerControl"`
+	// PowerSupplies lists every PSU bay; an empty bay reports the state
+	// Absent.
+	PowerSupplies []struct {
+		// MemberID is Dell's bay name, e.g. "PSU.Slot.1".
+		MemberID     string `json:"MemberId"`
+		PartNumber   string `json:"PartNumber"`
+		Model        string `json:"Model"`
+		SerialNumber string `json:"SerialNumber"`
+		// PowerCapacityWatts is the rating of the supply.
+		PowerCapacityWatts float64       `json:"PowerCapacityWatts"`
+		Status             redfishStatus `json:"Status"`
+	} `json:"PowerSupplies"`
 }
 
 // redfishClient reads one BMC. Every request it makes is a GET.

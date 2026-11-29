@@ -181,6 +181,22 @@
   object_types:
     - "dcim.device"
 
+# The installed power supplies. Stable between scans; `scan` also derives the
+# draw of the device's power ports from them (see docs/INGEST.md).
+- name: "hw_psu_count"
+  type: "integer"
+  label: "PSU Count"
+  description: "Installed power supplies (source of truth: hardware scan)"
+  object_types:
+    - "dcim.device"
+
+- name: "hw_psu_capacity_watts"
+  type: "integer"
+  label: "PSU Capacity (W)"
+  description: "Rating of one installed power supply (source of truth: hardware scan)"
+  object_types:
+    - "dcim.device"
+
 - name: "hw_last_inventory"
   type: "text"
   label: "Last Inventory"

@@ -168,6 +168,8 @@ The `hw_` custom fields, in the order they are written:
 | `hw_power_state` | Text | `On` / `Off` at the last scan |
 | `hw_power_consumed_watts` | Integer | Power draw at the last scan |
 | `hw_power_peak_watts` | Integer | Highest draw the controller has recorded |
+| `hw_psu_count` | Integer | Installed power supplies |
+| `hw_psu_capacity_watts` | Integer | Rating of one installed power supply |
 | `hw_last_inventory` | Text | RFC 3339 timestamp of the last successful scan |
 
 The prefix is configurable with `--custom-field-prefix`; nothing outside it is
@@ -405,15 +407,78 @@ address falls into). Every key that is set must match.
 
 | | |
 |---|---|
+| Written | The draw of the device's power ports (`maximum_draw`, `allocated_draw`), unless the YAML declares `power:` for the device; see [Power draw on the power ports](#power-draw-on-the-power-ports). `--power-draw=false` turns it off. |
 | Written | Custom fields with the `hw_` prefix (`--custom-field-prefix`), **and only the ones `definitions/custom_fields/` declares for `dcim.device`**. Declaring a field is what switches it on; a fact with no declared field is left out and named in the summary. Do not want the power draw in NetBox? Do not declare `hw_power_consumed_watts`. |
 | Never written | `serial`, `asset_tag`, the name, and every custom field outside the prefix. |
-| Never created | Devices. A device NetBox does not hold yet is reported (`not in NetBox yet; run the sync first`) and skipped. |
+| Never created | Devices. A device NetBox does not hold yet is reported (`not in NetBox yet; run the sync first`) and skipped. Power ports neither: the sync creates them from the device type. |
 | Left to the YAML | A `hw_` field a device sets under `custom_fields:` in the YAML. The YAML owns it, the scan says so and does not write it — the next sync would write the YAML value back anyway. |
 
 The sync, for its part, only enforces the custom fields the YAML sets and
 leaves every other custom field on a device alone. So **keep `hw_` values out
 of the YAML** and the two never touch the same field: a sync after a scan has
 nothing to do.
+
+### Power draw on the power ports
+
+Besides the `hw_` fields, a scan sets the draw of each power port of the
+device, which is what NetBox adds up per PDU and power feed:
+
+| Port field | Derived from |
+|---|---|
+| `maximum_draw` | the rating of one installed PSU (`PowerSupplies[].PowerCapacityWatts`) |
+| `allocated_draw` | the highest draw the iDRAC recorded (`MaxConsumedWatts`, the current draw when there is none), divided by the PSUs of one feed and rounded up to 10 W, never above `maximum_draw` |
+
+The supplies are taken to be split evenly over two feeds, which is how Dell
+servers are cabled for redundancy: with two PSUs each port carries the whole
+server, with six (3+3) each carries a third. That is the load one feed has to
+take when the other fails. Every power port of the device gets the same
+values; a PSU count that differs from the number of ports in NetBox is
+reported, because then the device type does not match the machine.
+
+```
+✓ srv-01: PSU1 maximum_draw 1100 → 1400; PSU1 allocated_draw (unset) → 660; …
+```
+
+The ports have to exist: they come with the PSU modules a server installs, or
+from `power_ports` on its device type (see
+[Power draw](WRITING_YAML.md#power-draw)). A scanned device without any is
+reported and its draw is not written.
+
+**The YAML wins.** A device that declares `power:` owns both fields, and the
+scan does not write them — the next sync would write the YAML values back
+anyway. Without that block the sync never touches a draw NetBox already
+holds, so the scanned values survive every sync, the same bargain the `hw_`
+fields strike. The peak is the iDRAC's own record since its counter was last
+reset, so it changes rarely and the ports do not churn from scan to scan.
+
+### PSU parts
+
+The iDRAC also reports each PSU's slot, Dell part number, description and
+serial. Where the device type has `PSU-<slot>` bays, a scan compares them with
+the PSU modules the YAML installs. It writes nothing: which PSU a server holds
+is the YAML's to say.
+
+A server that installs no module in a bay with a PSU gets the lines to add,
+naming the module type when the repository has one for that part:
+
+```
+srv-01: the BMC reports PSUs the YAML does not install. Add to the device's modules:
+    - { name: "PSU-1", module_type: "7DWXY", serial: "CN1797283R0ABC" } # 07DWXYA02, PWR SPLY,1400W,RDNT
+    - { name: "PSU-2", module_type: "TODO", serial: "CN1797283R0ABD" } # 01CW9GA05, PWR SPLY,1100W — no module type for it in this repository; copy the file for 1CW9G from devicetype-library module-types/Dell/ into definitions/module_type_library/Dell/
+```
+
+A declared module that is a different part, or sits in a bay the iDRAC
+reports empty, is a mismatch, reported the way a serial is:
+
+```
+⚠ srv-01: PSU-2 MISMATCH — the YAML installs 0CMPGMA03, the BMC reports part 07DWXYA02 (PWR SPLY,1400W,RDNT). Nothing was changed; correct the YAML or check the machine.
+```
+
+Parts are matched on Dell's five-character part number, so the iDRAC's
+`07DWXYA02` matches a module type named `7DWXY` as well as one named
+`07DWXYA01` (another revision of the same part; an exact match is suggested
+first). Only module types of manufacturer Dell take part. A module type whose
+model and part number are not Dell part numbers is not compared.
 
 ### Serial and service tag are compared, not written
 

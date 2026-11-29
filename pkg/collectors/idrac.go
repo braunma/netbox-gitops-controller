@@ -185,7 +185,7 @@ func (s *IDRACScanner) scanHost(ctx context.Context, target Target) ScanResult {
 
 	parts := []struct {
 		name string
-		read func(context.Context, *redfishClient, *discovery.HardwareFacts) error
+		read func(context.Context, *redfishClient, *discovery.Device) error
 	}{
 		{"processors", s.readProcessors},
 		{"memory", s.readMemory},
@@ -193,7 +193,7 @@ func (s *IDRACScanner) scanHost(ctx context.Context, target Target) ScanResult {
 		{"power", s.readPower},
 	}
 	for _, part := range parts {
-		if err := part.read(ctx, client, &dev.HW); err != nil {
+		if err := part.read(ctx, client, &dev); err != nil {
 			if errors.Is(err, errRedfishAuth) {
 				// The system resource answered, so this user may read some
 				// resources and not others. Say so instead of "incomplete".
@@ -212,7 +212,8 @@ func (s *IDRACScanner) scanHost(ctx context.Context, target Target) ScanResult {
 // readProcessors counts the installed CPUs and takes the core count of the
 // first socket. GPUs and other accelerators sit in the same collection; they
 // are counted apart and summarised by model.
-func (s *IDRACScanner) readProcessors(ctx context.Context, client *redfishClient, hw *discovery.HardwareFacts) error {
+func (s *IDRACScanner) readProcessors(ctx context.Context, client *redfishClient, dev *discovery.Device) error {
+	hw := &dev.HW
 	var collection redfishCollection
 	if err := client.get(ctx, redfishProcessorsPath, &collection); err != nil {
 		return err
@@ -266,7 +267,8 @@ func (s *IDRACScanner) readProcessors(ctx context.Context, client *redfishClient
 
 // readMemory counts the DIMM slots and takes the memory type and speed of the
 // first populated one.
-func (s *IDRACScanner) readMemory(ctx context.Context, client *redfishClient, hw *discovery.HardwareFacts) error {
+func (s *IDRACScanner) readMemory(ctx context.Context, client *redfishClient, dev *discovery.Device) error {
+	hw := &dev.HW
 	var collection redfishCollection
 	if err := client.get(ctx, redfishMemoryPath, &collection); err != nil {
 		return err
@@ -314,7 +316,8 @@ func (s *IDRACScanner) readMemory(ctx context.Context, client *redfishClient, hw
 
 // readStorage counts the drives behind every storage controller and
 // summarises them by capacity.
-func (s *IDRACScanner) readStorage(ctx context.Context, client *redfishClient, hw *discovery.HardwareFacts) error {
+func (s *IDRACScanner) readStorage(ctx context.Context, client *redfishClient, dev *discovery.Device) error {
+	hw := &dev.HW
 	var collection redfishCollection
 	if err := client.get(ctx, redfishStoragePath, &collection); err != nil {
 		return err
@@ -343,8 +346,10 @@ func (s *IDRACScanner) readStorage(ctx context.Context, client *redfishClient, h
 	return nil
 }
 
-// readPower takes the current and the peak draw of the chassis.
-func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, hw *discovery.HardwareFacts) error {
+// readPower takes the current and the peak draw of the chassis, and the
+// installed power supplies with their rating.
+func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, dev *discovery.Device) error {
+	hw := &dev.HW
 	var power redfishPower
 	if err := client.get(ctx, redfishPowerPath, &power); err != nil {
 		return err
@@ -353,5 +358,38 @@ func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, hw 
 		hw.PowerConsumedWatts = int(power.PowerControl[0].PowerConsumedWatts)
 		hw.PowerPeakWatts = int(power.PowerControl[0].PowerMetrics.MaxConsumedWatts)
 	}
+	for i, psu := range power.PowerSupplies {
+		// An empty bay is listed too. A supply that is installed but failed
+		// or unplugged still counts: it is in the chassis and has a feed.
+		present := psu.Status.State != "Absent"
+		dev.PowerSupplies = append(dev.PowerSupplies, discovery.PowerSupply{
+			Slot:          psuSlot(psu.MemberID, i),
+			Present:       present,
+			PartNumber:    strings.TrimSpace(psu.PartNumber),
+			Model:         strings.TrimSpace(psu.Model),
+			Serial:        strings.TrimSpace(psu.SerialNumber),
+			CapacityWatts: int(psu.PowerCapacityWatts),
+		})
+		if !present {
+			continue
+		}
+		hw.PSUCount++
+		// Mixed ratings in one chassis are not supported by Dell; the
+		// largest is taken so a single misreported bay cannot lower it.
+		if c := int(psu.PowerCapacityWatts); c > hw.PSUCapacityWatts {
+			hw.PSUCapacityWatts = c
+		}
+	}
 	return nil
+}
+
+// psuSlot is the bay number of the i-th entry of the PSU list: the number at
+// the end of Dell's member id ("PSU.Slot.2"), else its place in the list.
+func psuSlot(memberID string, i int) int {
+	if dot := strings.LastIndex(memberID, "."); dot >= 0 {
+		if n, err := strconv.Atoi(memberID[dot+1:]); err == nil && n > 0 {
+			return n
+		}
+	}
+	return i + 1
 }

@@ -58,3 +58,37 @@ func GPUSummary(gpus []GPU) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// PortDraw derives the draw of one power port (one PSU) from what the
+// controller reported, in watts, for NetBox's maximum_draw and allocated_draw.
+// A value it cannot derive is 0.
+//
+//   - maximum is the rating of one supply: the most that port can ever draw.
+//   - allocated is the highest draw the controller recorded, split over the
+//     supplies of one feed and rounded up to 10 W. The supplies are assumed
+//     to be split evenly over two feeds (N+N, the usual Dell layout): with two
+//     PSUs each port carries the whole server, with six each carries a third.
+//     That is the load each feed must be able to take when the other fails.
+//
+// Without a recorded peak the current draw stands in for it. The allocated
+// draw never exceeds the maximum, which NetBox would refuse.
+func (h HardwareFacts) PortDraw() (maximum, allocated int) {
+	maximum = h.PSUCapacityWatts
+
+	load := h.PowerPeakWatts
+	if load == 0 {
+		load = h.PowerConsumedWatts
+	}
+	if load > 0 {
+		perFeed := h.PSUCount / 2
+		if perFeed < 1 {
+			perFeed = 1
+		}
+		share := (load + perFeed - 1) / perFeed
+		allocated = (share + 9) / 10 * 10
+	}
+	if maximum > 0 && allocated > maximum {
+		allocated = maximum
+	}
+	return maximum, allocated
+}

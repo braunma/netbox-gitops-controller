@@ -138,7 +138,7 @@ go run ./cmd/yamlcheck definitions inventory
 | **Coverage** | DCIM, IPAM (RIRs, aggregates, ASNs, route targets, VRFs, VLANs, prefixes, IP ranges, addresses, services), platforms and tenants, custom fields, and virtualization (clusters, VMs and their interfaces). |
 | **Type libraries** | Reads the community `devicetype-library` layout alongside the native format; local definitions win. [Details](docs/WRITING_YAML.md#reusing-the-community-device-type-library) |
 | **Fact ingestion** | `collect` and `ingest` write discovered facts (Proxmox guests, iDRAC inventory) into the YAML for review in a merge request. [Details](docs/INGEST.md) |
-| **Hardware scan** | `scan` reads the iDRACs of the declared servers over Redfish and writes their hardware facts to NetBox as `hw_` custom fields. [Details](docs/INGEST.md#hardware-facts-straight-to-netbox-scan) |
+| **Hardware scan** | `scan` reads the iDRACs of the declared servers over Redfish and writes their hardware facts to NetBox as `hw_` custom fields, and the PSU rating and measured draw onto their power ports. [Details](docs/INGEST.md#hardware-facts-straight-to-netbox-scan) |
 | **Type safety** | All input is validated against typed Go models before the API is called. [Details](docs/CHECKS.md#checking-the-yaml-before-it-reaches-netbox) |
 
 ## Documentation
@@ -171,8 +171,9 @@ and the facts nobody wants to type.
 `collect` and `ingest` never write to NetBox: what they find becomes a YAML
 change that someone reviews. `scan` is the one exception. It writes hardware
 facts (CPUs, memory, drives, firmware, power draw) straight to NetBox as `hw_`
-custom fields, and never touches `serial`, `asset_tag` or anything else the
-YAML declares. See [Fact ingestion](docs/INGEST.md) and
+custom fields, sets the PSU rating and measured draw on the power ports of
+devices whose YAML does not declare them, and never touches `serial`,
+`asset_tag` or anything else the YAML declares. See [Fact ingestion](docs/INGEST.md) and
 [Adopting an existing NetBox](docs/ADOPTING.md).
 
 ## Project structure

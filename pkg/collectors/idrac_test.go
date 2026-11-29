@@ -48,7 +48,9 @@ var fakeTree = map[string]string{
 	"/d/1":                `{"CapacityBytes":960197124096}`,
 	"/d/2":                `{"CapacityBytes":960197124096}`,
 	"/d/3":                `{"CapacityBytes":16000900608000}`,
-	redfishPowerPath:      `{"PowerControl":[{"PowerConsumedWatts":412,"PowerMetrics":{"MaxConsumedWatts":655}}]}`,
+	redfishPowerPath: `{"PowerControl":[{"PowerConsumedWatts":412,"PowerMetrics":{"MaxConsumedWatts":655}}],
+		"PowerSupplies":[{"PowerCapacityWatts":1400,"Status":{"State":"Enabled"}},{"PowerCapacityWatts":1400,"Status":{"State":"Enabled"}},
+		{"PowerCapacityWatts":0,"Status":{"State":"Absent"}}]}`,
 }
 
 func (f *fakeIDRAC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -152,6 +154,8 @@ func TestIDRACScanReadsHardwareFacts(t *testing.T) {
 		{"PowerState", hw.PowerState, "On"},
 		{"PowerConsumedWatts", hw.PowerConsumedWatts, 412},
 		{"PowerPeakWatts", hw.PowerPeakWatts, 655},
+		{"PSUCount", hw.PSUCount, 2},
+		{"PSUCapacityWatts", hw.PSUCapacityWatts, 1400},
 		{"LastInventory", hw.LastInventory, time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC)},
 	}
 	for _, c := range checks {

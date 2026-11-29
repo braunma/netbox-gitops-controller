@@ -37,6 +37,15 @@ devices:
     position: 1 # lowest rack unit the chassis occupies (front-mounted unless face: "rear")
     serial: "CHANGEME"
     asset_tag: "CHANGEME"
+    # The PSUs, as modules from definitions/module_type_library/Dell/. Not
+    # sure which? `netbox-gitops scan` prints these lines from the iDRAC.
+    # modules:
+    #   - { name: "PSU-1", module_type: "7DWXY" }
+    #   - { name: "PSU-2", module_type: "7DWXY" }
+    # Power draw per PSU, in watts. Usually left out: the PSU module gives the
+    # rating and `scan` fills in the measured draw. Declare it only to set the
+    # values yourself; then the scan leaves them alone.
+    # power: { maximum_draw: 1400, allocated_draw: 450 }
 
     interfaces:
       # Only interfaces that carry device-specific data are listed. The ports

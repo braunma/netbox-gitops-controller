@@ -438,6 +438,66 @@ path to the key, and a suggestion where one is obvious, instead of being
 dropped without a word as it was before. `custom_fields` is free-form and not
 checked.
 
+### Power draw
+
+A server's PSUs are modules: the device type has a bay per PSU, and each
+server says which PSU sits in it. The module type, usually from the community
+library's `module-types/Dell/`, brings the power port with the PSU's real
+rating and inlet:
+
+```yaml
+# definitions/device_types/servers/poweredge-r7615.yaml
+  module_bays:
+    - { name: "PSU-1", position: "1" }
+    - { name: "PSU-2", position: "2" }
+
+# inventory: in `defaults` when the whole batch has the same PSUs
+  modules:
+    - { name: "PSU-1", module_type: "7DWXY" }   # Dell 1400 W, C14
+    - { name: "PSU-2", module_type: "7DWXY" }
+```
+
+Copy the library files for your PSUs into
+`definitions/module_type_library/Dell/` (or point `--moduletype-library` at a
+clone of the library). Which part each server has, `netbox-gitops scan`
+tells you: it prints the `modules:` lines for a server that declares none, and
+a mismatch for a declared PSU that is not the one the iDRAC reports. See
+[INGEST.md](INGEST.md#psu-parts).
+
+Name the bays `PSU-1`, `PSU-2`, … with the slot number as position: the
+library's PSU ports are named `PSU-{module}`, so the ports become `PSU-1`,
+`PSU-2`, and the slot number is how the scan matches a bay to the PSU the
+iDRAC reports in it. A bay added to a device type later is created on the
+devices that already exist when they install a module in it (NetBox itself
+adds bays only when it creates a device).
+
+Then `scan` sets the measured draw on each port; see
+[INGEST.md](INGEST.md#power-draw-on-the-power-ports).
+
+**Without modules.** A device type may instead declare the PSUs as fixed
+`power_ports` with a `maximum_draw`; the sync then creates them on devices
+that lack them, and fills a draw NetBox holds no value for. Use one or the
+other on a type, never both: each server would have its PSU ports twice and
+every total would double.
+
+**Setting the draw yourself.** Declare it on the device. It applies to every
+power port of the device, and once declared the YAML owns it, so the scan
+leaves it alone:
+
+```yaml
+  - name: "srv-gpu-01"
+    position: 20
+    power: { maximum_draw: 2800, allocated_draw: 1200 }   # watts, per PSU
+```
+
+Both values are **per port**, as NetBox adds them up. With one PSU on feed A
+and one on feed B, each port declares the whole server: when one feed fails,
+the other carries all of it, and that is the load each feed has to be planned
+for. A field you leave out is not touched; `allocated_draw` may not exceed
+`maximum_draw`, and `yamlcheck` says so before NetBox would. A `power:` block
+on a device that has neither PSU modules nor a type with `power_ports` is a
+`power-without-ports` warning.
+
 ## Step 3: Configure Switch Ports & VLANs
 
 File: `inventory/hardware/active/switches.yaml`
