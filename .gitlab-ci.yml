@@ -27,6 +27,10 @@
 #   POSTGRES_IMAGE             Default: "postgres:16-alpine"
 #   REDIS_IMAGE                Default: "valkey/valkey:8-alpine"
 #                              (mirror the last three into your own registry)
+#   DEVICETYPE_LIBRARY_REPO    Where the manual psu_defaults job clones the
+#                              community device type library from. Default:
+#                              the library on GitHub; point it at a mirror
+#                              when the runner cannot reach GitHub.
 #
 # WHICH JOBS RUN — note the exact spellings; the comparisons are literal, so
 # "False" does not skip anything and "True" does not enable anything:
@@ -161,6 +165,11 @@ variables:
   # go_apply does. See CI_CD.md, "Building once".
   # Default: "false" - every pipeline compiles.
   REUSE_BUILD: "false"
+
+  # DEVICETYPE_LIBRARY_REPO: where psu_defaults clones the community device
+  # type library from. Point it at a mirror when the runner cannot reach
+  # GitHub.
+  DEVICETYPE_LIBRARY_REPO: "https://github.com/netbox-community/devicetype-library.git"
 
   # ===========================================================================
   # BUILD CONFIGURATION
@@ -639,6 +648,100 @@ netbox_export:
       - definitions/**/imported/
       - inventory/**/imported*.yaml
       - inventory/**/imported/
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+
+# =============================================================================
+# PSU DECLARATIONS
+# =============================================================================
+
+# Fill in what the YAML lacks about PSUs, and open a merge request with it.
+#
+# Runs `netbox-gitops psu --write` against a fresh clone of the community
+# device type library: PSU bays (or fixed power ports) on the device types in
+# use, PSU modules on the devices, and the module types those install. Where
+# nothing says what to write it guesses, and marks every guess in the report
+# and in a comment above the lines. Passive hardware is left out. It reads the
+# YAML only: no NetBox, no BMC.
+#
+# Manual, and only on the default branch, so it starts from what is merged.
+# Nothing reaches NetBox until the merge request is merged and applied; the
+# report (job log and psu-report.txt) says what was written and what was a
+# guess, and psu-defaults.patch is the same change as a patch. Run it again
+# after adding servers: it only adds what is still missing, and a run with
+# nothing to add opens no merge request.
+#
+# Needs GITOPS_PUSH_TOKEN (write_repository) to push the branch. Without it
+# the patch stays a job artifact. The clone needs to reach
+# DEVICETYPE_LIBRARY_REPO; point that at a mirror when the runner cannot
+# reach GitHub.
+psu_defaults:
+  extends: .go_base
+  stage: validate
+  dependencies:
+    - go_build
+  variables:
+    GIT_STRATEGY: clone
+    PSU_BRANCH: "chore/psu-defaults-${CI_PIPELINE_ID}"
+  script:
+    # Do not add `set -x`: it would print the Authorization header below.
+    - |
+      set -e
+      # Only the two trees the command reads, and no file history: the
+      # library also carries elevation images.
+      git clone --quiet --depth 1 --filter=blob:none --sparse "${DEVICETYPE_LIBRARY_REPO}" .devicetype-library
+      git -C .devicetype-library sparse-checkout set device-types module-types
+
+      ./netbox-gitops psu --library .devicetype-library --write > psu-report.txt 2>&1 \
+        || { cat psu-report.txt; echo "❌ psu --write failed."; exit 1; }
+      cat psu-report.txt
+
+      # -f: /definitions/ and /inventory/* are in .gitignore, so a plain
+      # `git add` would leave the copied module types out. Only these two
+      # trees are added; the library clone never is.
+      for d in definitions inventory; do
+        if [ -d "$d" ]; then git add -f -- "$d/"; fi
+      done
+      if git diff --cached --quiet; then
+        echo "✅ Nothing to add: the YAML already declares its PSUs."
+        exit 0
+      fi
+      git diff --cached > psu-defaults.patch
+
+      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
+        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download psu-defaults.patch from the job artifacts and apply it with git apply."
+        exit 0
+      fi
+
+      git config user.email "gitops-bot@example.com"
+      git config user.name "NetBox GitOps"
+      git checkout -q -B "${PSU_BRANCH}"
+      git commit -q -F - <<MSG
+      chore(psu): declare the PSUs the YAML lacks
+
+      Written by psu_defaults from pipeline ${CI_PIPELINE_ID} with
+      netbox-gitops psu --write. Lines under a comment that says "a guess"
+      were not read from a machine: check them, or let netbox-gitops scan
+      report the real part. The report is in the job's artifacts.
+      MSG
+
+      # The token goes in a header, never in the URL (git echoes URLs in errors).
+      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
+      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
+        -o merge_request.create \
+        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
+        -o merge_request.title="chore(psu): declare the PSUs the YAML lacks" \
+        -o merge_request.description="Written by \`psu_defaults\`. Nothing has been written to NetBox. Lines under a comment saying \"a guess\" were not read from a machine: check them before merging. The report is at the end of the job log and in its artifacts." \
+        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
+        "HEAD:${PSU_BRANCH}"
+  artifacts:
+    when: always
+    paths:
+      - psu-report.txt
+      - psu-defaults.patch
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
