@@ -66,6 +66,14 @@ wipe() {
     [ -n "${cfid}" ] && curl -sS --noproxy '*' -X DELETE -H "$(auth_header)" \
       "${NETBOX_URL}/api/extras/custom-fields/${cfid}/" >/dev/null
   done
+  # Tags are never pruned either, and a tag name is unique: a "Managed" left
+  # by an earlier run would make this run's create of "Managed" fail.
+  local slug tagid
+  for slug in managd managed; do
+    tagid="$(id extras/tags "slug=${slug}")"
+    [ -n "${tagid}" ] && curl -sS --noproxy '*' -X DELETE -H "$(auth_header)" \
+      "${NETBOX_URL}/api/extras/tags/${tagid}/" >/dev/null
+  done
 }
 
 # check <label> <endpoint> <query-before> <query-after>

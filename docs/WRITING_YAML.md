@@ -645,7 +645,9 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
     declares them.
   * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
     which `scan` measures or the device's `power:` block declares. Until one
-    of them has run, a rack shows its feeds at 0 %.
+    of them has run, a rack shows its feeds at 0 %. `scan --write-power` (or
+    the `idrac_scan` CI job) writes the measured draw into the device's
+    `power:` block.
 
 #### Adding rack power step by step
 

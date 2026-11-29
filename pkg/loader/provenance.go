@@ -19,16 +19,13 @@ import (
 // DeviceFolders and VMFolders are every folder of the data directory that
 // declares concrete objects, in load order.
 //
-// inventory/discovered/ is where fact ingestion writes what it found. It sits
-// beside the hand-written folders and mirrors their split, so a generated VM is
-// loaded like any VM and a completed skeleton is loaded like any device the
-// moment its parking underscore comes off — no special case anywhere in the
-// reconciler.
+// inventory/discovered/virtual is where `collect` writes the guests it found.
+// It sits beside the hand-written folders, so a generated VM is loaded like
+// any VM — no special case anywhere in the reconciler.
 var (
 	DeviceFolders = []string{
 		"inventory/hardware/active",
 		"inventory/hardware/passive",
-		"inventory/discovered/hardware",
 	}
 	VMFolders = []string{
 		"inventory/virtual",
@@ -92,10 +89,10 @@ type Inventory struct {
 // each object the file and node it came from.
 //
 // Unlike the reconciler's load, this one deliberately includes parked files.
-// A parked object is still declared in this repository, and ingest must see it
-// or it would generate a second copy of a device somebody has already started
-// documenting — including the skeletons a previous ingest run wrote itself.
-// Parked objects are marked as such and are not model-validated: a skeleton
+// A parked object is still declared in this repository, and collect must see
+// it or it would generate a second copy of a VM somebody has already started
+// documenting — including the unclustered file a previous collect run wrote.
+// Parked objects are marked as such and are not model-validated: a parked file
 // exists precisely because its required fields are not filled in yet.
 func (dl *DataLoader) LoadInventoryWithProvenance() (Inventory, error) {
 	var inv Inventory

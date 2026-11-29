@@ -14,7 +14,9 @@
 #     and do not stop the others;
 #   - a sync after a scan changes nothing: the scanned values survive it;
 #   - the draw of the power ports comes from the PSUs the BMC reports, except
-#     on a device whose YAML declares `power:`, which the sync owns;
+#     on a device whose YAML declares a draw, which the sync owns;
+#   - --write-power writes the measured draw into the YAML of the devices that
+#     declare none, and a sync with it changes nothing;
 #   - the PSU part numbers are compared with the PSU modules the YAML
 #     installs, and a server that installs none is told which to add.
 #
@@ -392,6 +394,24 @@ has    "missing PSU modules suggested"         "${WORK}/rescan.log" '- { name: "
 has    "no power port to write to, said so"    "${WORK}/rescan.log" "srv-late: the BMC reports 2 PSU(s) but the device has no power ports in NetBox"
 # Only the timestamp moves on a machine that did not change.
 lacks  "stable facts are not rewritten"        "${WORK}/rescan.log" "srv-a: hw_bios_version"
+
+# ---------------------------------------------------------------------------
+echo "Measured draw into the YAML (--write-power)..."
+FILE="${DIR}/inventory/hardware/active/servers.yaml"
+if scan writepower --write-power --dry-run; then ok "--write-power exits 0"
+else fail "--write-power exits 0" "see ${WORK}/writepower.log"; fi
+has    "srv-a gets the measured draw"          "${FILE}" 'power: { maximum_draw: 1400, allocated_draw: 520 }'
+has    "the line says where it comes from"     "${FILE}" '# Power draw measured by `scan --write-power`'
+has    "srv-b keeps its declared draw"         "${FILE}" 'power: { maximum_draw: 1600, allocated_draw: 700 }'
+has    "srv-b difference is named"             "${WORK}/writepower.log" "srv-b: the YAML declares maximum_draw: 1600, allocated_draw: 700, the scan measured"
+has    "srv-late without PSUs is left out"     "${WORK}/writepower.log" "srv-late: no power ports in the YAML"
+if "${BIN}" --data-dir "${DIR}" --full >"${WORK}/written.log" 2>&1; then ok "sync with the written draw"
+else fail "sync with the written draw" "see ${WORK}/written.log"; fi
+s="$(grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted' "${WORK}/written.log" | tail -1)"
+if echo "${s}" | grep -qE '^0 created, 0 updated, 0 deleted'; then ok "written draw is what NetBox holds" "${s}"
+else fail "written draw is what NetBox holds" "${s}"; fi
+scan writeagain --write-power --dry-run || fail "second --write-power exits 0" "see ${WORK}/writeagain.log"
+expect "a second run writes srv-a no more"     "$(grep -c 'maximum_draw: 1400, allocated_draw: 520' "${FILE}")" "1"
 
 # ---------------------------------------------------------------------------
 echo "Failure modes..."

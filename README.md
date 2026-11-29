@@ -66,7 +66,7 @@ both ends from that one `link`.
 
 Everything inside the `netbox-gitops` box is a command of this tool; the grey
 boxes are the systems it talks to. Purple is the route through the YAML:
-`collect` and `ingest` write YAML for a merge request, the sync reconciles the
+`collect` writes YAML for a merge request, the sync reconciles the
 repository into NetBox, and `export` writes existing NetBox objects out as YAML
 files for you to commit. Coral is the one route that does not pass through the
 YAML: `scan` reads the BMCs of the servers the inventory declares and writes
@@ -137,7 +137,7 @@ go run ./cmd/yamlcheck definitions inventory
 | **Renames in place** | `rename_from` renames an existing object when you correct its name, slug or other identifying field. [Details](docs/CONCEPTS.md#renaming-an-object-fixing-a-typo) |
 | **Coverage** | DCIM, IPAM (RIRs, aggregates, ASNs, route targets, VRFs, VLANs, prefixes, IP ranges, addresses, services), platforms and tenants, custom fields, and virtualization (clusters, VMs and their interfaces). |
 | **Type libraries** | Reads the community `devicetype-library` layout alongside the native format; local definitions win. [Details](docs/WRITING_YAML.md#reusing-the-community-device-type-library) |
-| **Fact ingestion** | `collect` and `ingest` write discovered facts (Proxmox guests, iDRAC inventory) into the YAML for review in a merge request. [Details](docs/INGEST.md) |
+| **Fact ingestion** | `collect` writes discovered facts (Proxmox guests, DNS names) into the YAML for review in a merge request; `scan` reads the iDRACs and writes hardware facts to NetBox. [Details](docs/INGEST.md) |
 | **Hardware scan** | `scan` reads the iDRACs of the declared servers over Redfish and writes their hardware facts to NetBox as `hw_` custom fields, and the PSU rating and measured draw onto their power ports. [Details](docs/INGEST.md#hardware-facts-straight-to-netbox-scan) |
 | **Type safety** | All input is validated against typed Go models before the API is called. [Details](docs/CHECKS.md#checking-the-yaml-before-it-reaches-netbox) |
 
@@ -150,7 +150,7 @@ go run ./cmd/yamlcheck definitions inventory
 | [Running the controller](docs/USAGE.md) | Dry run, apply, change-based and full sync, drift detection, JSON plan, selective sync, pruning |
 | [Concepts and troubleshooting](docs/CONCEPTS.md) | Renaming, parking files, phase order, the `gitops` tag, tenants, tags, common errors |
 | [Adopting an existing NetBox](docs/ADOPTING.md) | `export`: bring objects that were created by hand under GitOps |
-| [Fact ingestion](docs/INGEST.md) | `collect`, `ingest` and `scan`: document machines that already exist |
+| [Fact ingestion](docs/INGEST.md) | `collect` and `scan`: document machines that already exist |
 | [Configuration reference](docs/CONFIGURATION.md) | Every flag, environment variable and CI setting |
 | [CI/CD](CI_CD.md) | The GitLab pipeline: validate, plan, apply, schedules |
 | [Examples](EXAMPLES.md) | The bundled example dataset, file by file |
@@ -170,7 +170,7 @@ and the facts nobody wants to type.
 ./netbox-gitops export --dry-run      # objects NetBox already holds -> YAML files
 ```
 
-`collect` and `ingest` never write to NetBox: what they find becomes a YAML
+`collect` never writes to NetBox: what they find becomes a YAML
 change that someone reviews. `scan` is the one exception. It writes hardware
 facts (CPUs, memory, drives, firmware, power draw) straight to NetBox as `hw_`
 custom fields, sets the PSU rating and measured draw on the power ports of
@@ -186,7 +186,7 @@ devices whose YAML does not declare them, and never touches `serial`,
 ├── inventory/
 │   ├── hardware/    # active/ (servers, switches) and passive/ (patch panels, PDUs)
 │   ├── virtual/     # Virtual machines
-│   └── discovered/  # Written by collect/ingest, reviewed in a merge request
+│   └── discovered/  # Written by collect, reviewed in a merge request
 ├── example/         # Public example data with the same layout
 ├── schema/          # JSON Schemas for editors, generated from the Go models
 ├── docs/            # The guides listed above

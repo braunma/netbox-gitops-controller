@@ -37,7 +37,7 @@ cp .env.example .env      # then fill in NETBOX_URL and NETBOX_TOKEN
 > whose certificate does not validate, the error says so — do not reach for
 > `IGNORE_SSL_ERRORS` on a production instance to make it go away.
 
-`collect` and `ingest` read none of the three. They never contact NetBox; the
+`collect` reads none of the three. They never contact NetBox; the
 credentials they need are the read-only ones for the systems being scanned, and
 those are named in [`collectors.yaml`](#collectorsyaml). `scan` needs both: the
 NetBox variables above and the BMC credentials its sources name.
@@ -135,49 +135,34 @@ when the repository's YAML does not load or NetBox cannot be read.
 In GitLab the manual `netbox_export` job runs it and opens the merge request;
 `EXPORT_SITES` sets `--site`. See [`CI_CD.md`](../CI_CD.md#adopting-existing-objects).
 
-### `netbox-gitops collect` and `netbox-gitops ingest`
+### `netbox-gitops collect`
 
-Two front doors on one pipeline. `collect` fetches a snapshot from the sources
-in `collectors.yaml`; `ingest` is handed one another tool produced. Both then
-match it against the declared inventory, write YAML and print the same summary.
+Reads the collect sources in `collectors.yaml` (Proxmox, dns), matches what
+they report against the declared inventory, writes YAML and prints a summary.
 
-**Neither talks to NetBox.** They need no `NETBOX_URL` and no `NETBOX_TOKEN`;
-their only effect is changed files in this repository. See
+**It does not talk to NetBox.** It needs no `NETBOX_URL` and no `NETBOX_TOKEN`;
+its only effect is changed files in this repository. See
 [`INGEST.md`](INGEST.md).
 
 ```bash
 ./netbox-gitops collect --dry-run                              # print the diffs, write nothing
 ./netbox-gitops collect --source pve-prod
-./netbox-gitops ingest --format idrac-json --input scan.json
 ```
-
-Shared by both:
 
 | Flag | Default | What it does |
 |---|---|---|
 | `--dry-run` | off | Prints a unified diff of every file that would change and writes nothing — not even the `inventory/discovered/` directory. |
-| `--output <format>` | `text` | `text` or `json`. `json` prints the change list (summary, per-file action, the keys written, the parked files) to stdout and moves all logging to stderr. Any other value is rejected. |
-| `--detailed-exitcode` | off | Exit `2` when the repository would change, `0` when it already says what the scan found, `1` on error. This is how a scheduled CI job decides whether to open a merge request. It reports the change under `--dry-run` too. |
-| `--custom-field-prefix <prefix>` | `hw_` | The prefix of the custom fields a scan owns. Nothing outside it is ever created, updated or reordered, so a field another team maintains on the same device is untouched. |
-
-`collect` only:
+| `--output <format>` | `text` | `text` or `json`. `json` prints the change list (summary, per-file action, the keys written) to stdout and moves all logging to stderr. Any other value is rejected. |
+| `--detailed-exitcode` | off | Exit `2` when the repository would change, `0` when it already says what the scan found, `1` on error. This is how a CI job decides whether to open a merge request. It reports the change under `--dry-run` too. |
 
 | Flag | Environment | Default | What it does |
 |---|---|---|---|
 | `--collectors-config <file>` | `COLLECTORS_CONFIG` | `<data-dir>/collectors.yaml` | The source configuration. The flag beats the environment, which beats the conventional path. A missing file is an error naming the path, not a run that scans nothing. |
 | `--source <name>` | — | every configured source | Comma-separated or repeated. A name that matches nothing is an error listing what *is* configured. Each source is planned and applied on its own, so one unreachable source does not discard what the others found — the run still exits non-zero. |
 
-`ingest` only:
-
-| Flag | Default | What it does |
-|---|---|---|
-| `--format <format>` | — | **Required.** Currently `idrac-json`: the document `idrac-inventory -output json` writes. Anything else is rejected by name. |
-| `--input <file>` | — | **Required.** The document to read; `-` reads standard input. |
-| `--source <name>` | the format's own (`idrac`) | The source name recorded on the snapshot. It names the directory generated files land in, so two scans (one per datacentre, say) can be kept apart. |
-
-Both inherit `--config`, `--data-dir`, `--ignore-file` and
+It inherits `--config`, `--data-dir`, `--ignore-file` and
 `--include-ignored-files` from the root command. `--ignore-file` affects only
-*which files the reconciler would apply*: ingest always reads parked files, or
+*which files the reconciler would apply*: collect always reads parked files, or
 it would generate a second copy of a machine somebody has already started
 documenting.
 
@@ -202,7 +187,8 @@ writes and what it never touches.
 | `--source <name>` | — | every scan source | Comma-separated or repeated. Naming a source `collect` reads is an error. Sources that are not selected still take part in the overlap check. |
 | `--collectors-config <file>` | `COLLECTORS_CONFIG` | `<data-dir>/collectors.yaml` | The source configuration, shared with `collect`. |
 | `--custom-field-prefix <prefix>` | — | `hw_` | The prefix of the custom fields a scan owns. Nothing outside it is ever written. |
-| `--power-draw` | — | on | Sets `maximum_draw` and `allocated_draw` on the power ports of every scanned device whose YAML declares no `power:` block, from the PSUs the BMC reports. `--power-draw=false` leaves power ports alone. |
+| `--power-draw` | — | on | Sets `maximum_draw` and `allocated_draw` on the power ports of every scanned device whose YAML declares no draw (a `power:` block with only `feeds` declares none), from the PSUs the BMC reports. `--power-draw=false` leaves power ports alone. |
+| `--write-power` | — | off | Also writes the derived draw into the inventory YAML: `power: { maximum_draw, allocated_draw }` into the entry of each scanned device that declares no draw, or the two fields into the `power:` block it has, under a comment. A device that declares a draw is not changed; the run says where the measurement differs. Not stopped by `--dry-run`. See [Proposing the draw for the YAML](INGEST.md#proposing-the-draw-for-the-yaml). |
 | `--library <dir>` | `LIBRARY_CLONE` | none | A clone of the community device type library, looked up for PSU parts the repository has no module type for, so the suggested `modules:` line names the library's module type instead of `TODO`. Nothing from it is synced. |
 | `--strict` | — | off | Exit `1` when a selected host could not be scanned or a selected device is missing in NetBox. Without it those are warnings and the run exits `0`. |
 
@@ -373,22 +359,12 @@ pipeline**. Two things are true of all of them:
 | `NETBOX_PRUNE` | `true` | Exactly `false` drops `--prune` from `go_plan` and `go_apply`. Otherwise the plan lists, and the apply deletes, every `gitops`-tagged object no longer declared in the YAML. |
 | `COVERAGE_THRESHOLD` | `65` (from the Makefile) | Minimum total statement coverage. `go_test` runs `make coverage`, which measures `./...` and enforces the bar; setting this variable overrides the Makefile's default. A non-numeric or empty value fails the job rather than disabling the gate. |
 
-### Fact ingestion (optional, opt-in)
+### Collecting facts
 
-The scheduled jobs that scan sources and open merge requests are **not** part
-of the pipeline until you include
-[`.gitlab-ci.ingest.example.yml`](../.gitlab-ci.ingest.example.yml). A job that
-opens merge requests on a schedule should be a decision somebody made rather
-than a default they inherited.
-
-| Variable | Default | Effect |
-|---|---|---|
-| `INGEST_SCHEDULE` | unset | Exactly `true`, set on a **pipeline schedule**, is what makes the ingestion jobs run automatically. Without it they are manual only. |
-| `INGEST_BRANCH` | `chore/ingest-facts` | The branch the jobs push to and open the merge request from. One branch, reused. |
-| `GITOPS_PUSH_TOKEN` | — | A project access token with `write_repository` and `api` scope, so a job can push a branch and open a merge request. Mask it. It is the only write credential these jobs hold — **none of them holds a NetBox token**. |
-| `PROXMOX_TOKEN` | — | Read by name from `collectors.yaml` (`token_env`). `user@realm!tokenid=secret`; `PVEAuditor` on `/` is enough. Mask it. |
-| `IDRAC_USERNAME`, `IDRAC_PASSWORD` | — | Read-only iDRAC credentials for the importer container. Mask the password. |
-| `IDRAC_IMPORTER_IMAGE` | `registry.example.com/idrac-netbox-importer:latest` | The sibling importer's image. Mirror it into your own registry when running on-prem. |
+`collect_proxmox` runs `netbox-gitops collect` by hand and opens a merge
+request; it never runs on a push or a schedule. See
+[CI_CD.md](../CI_CD.md#variables) for its variables (`COLLECT_SOURCES`, the
+`DNS_REPO_*` fetch) and `GITOPS_PUSH_TOKEN`. It holds no NetBox token.
 
 ### Images
 
@@ -438,7 +414,7 @@ against NetBox 4.6.7 built from source:
   what NetBox actually held afterwards.
 - **`yamlcheck` flags** — driven against fixture data directories, asserting
   exit codes and output.
-- **`collect`/`ingest` flags and `collectors.yaml`** — driven against fixture
+- **`collect` flags and `collectors.yaml`** — driven against fixture
   data directories and a recorded Proxmox API, asserting the files written, the
   exit codes and that `--dry-run` writes nothing.
 - **GitLab rules** — read against GitLab's documented variable precedence, with
@@ -446,7 +422,7 @@ against NetBox 4.6.7 built from source:
 - **The properties the sample data relies on** — asserted by
   `tests/e2e/repo-data.sh` on every e2e run.
 - **The whole ingestion path** — asserted by `tests/e2e/ingest.sh` on every
-  branch, against a fake Proxmox and a recorded importer document.
+  branch, against a fake Proxmox and a dns file.
 
 Unit tests cover the parsing and resolution rules that have edge cases:
 `internal/dotenv` (quoting, comments, precedence), `resolveDataDir` (the

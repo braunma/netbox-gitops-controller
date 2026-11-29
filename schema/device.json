@@ -1623,6 +1623,6 @@
       "type": "object"
     }
   },
-  "description": "netbox-gitops: a file under inventory/hardware or inventory/discovered/hardware. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
+  "description": "netbox-gitops: a file under inventory/hardware. Generated from the Go models by `go run ./cmd/schemagen`; do not edit.",
   "title": "device file"
 }

@@ -74,7 +74,7 @@ lint: ## Format check, vet, and SPDX headers
 check: lint test e2e-ingest ## Everything that does not need a NetBox
 	$(GO) run ./cmd/yamlcheck
 
-e2e-ingest: ## Walk the whole ingestion path (needs no NetBox and no credentials)
+e2e-ingest: ## Walk the collect path: Proxmox and dns (needs no NetBox and no credentials)
 	./tests/e2e/ingest.sh
 
 ingest-preview: build ## Show what a collector run would write, without writing it

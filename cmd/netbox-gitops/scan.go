@@ -23,8 +23,12 @@ var (
 	scanDryRun  bool
 	scanSources []string
 	scanStrict  bool
+	// customFieldPrefix is the prefix of the custom fields a scan owns.
+	customFieldPrefix string
 	// scanPowerDraw switches on writing the derived draw to power ports.
 	scanPowerDraw bool
+	// scanWritePower writes the derived draw into the inventory YAML.
+	scanWritePower bool
 )
 
 // newScanCommand builds the `scan` subcommand.
@@ -52,9 +56,18 @@ YAML, and it is narrow on purpose:
 
 One thing besides custom fields is written: the draw of the device's power
 ports (maximum_draw and allocated_draw), derived from the installed PSUs and
-the peak draw the BMC recorded. A device whose YAML declares a power: block
-is left alone, because the YAML owns those values. --power-draw=false turns
-this off.
+the peak draw the BMC recorded. A device whose power: block declares a draw
+is left alone, because the YAML owns those values; power.feeds alone claims
+no draw. --power-draw=false turns this off.
+
+--write-power also writes the derived draw into the inventory YAML, into the
+entry of each device that declares none: power: { maximum_draw, allocated_draw }
+under a comment that says where it comes from, or the two fields added to the
+power: block the entry has. From then on the YAML owns the values and the sync
+sets them. A device that declares a draw already is not changed; where the
+measurement differs, the run says so. --dry-run does not stop it: a dry run
+writes nothing to NetBox and still writes the YAML. Review what was written
+with git diff.
 
 A device NetBox does not hold yet is skipped: the sync creates devices, a scan
 does not. A BMC that does not answer is reported by name and does not stop the
@@ -75,7 +88,9 @@ host could not be scanned or is missing in NetBox.`,
 	cmd.Flags().StringVar(&customFieldPrefix, "custom-field-prefix", ingest.DefaultCustomFieldPrefix,
 		"Prefix of the custom fields a scan owns; nothing outside it is ever written")
 	cmd.Flags().BoolVar(&scanPowerDraw, "power-draw", true,
-		"Set maximum_draw and allocated_draw on the power ports of devices whose YAML declares no power: block")
+		"Set maximum_draw and allocated_draw on the power ports of devices whose YAML declares no draw")
+	cmd.Flags().BoolVar(&scanWritePower, "write-power", false,
+		"Also write the derived draw into the inventory YAML of each device that declares none")
 	cmd.Flags().StringVar(&typeLibrary, "library", "",
 		"Clone of the community device type library to look up PSU parts the repository has no module type for (default: $"+libraryCloneEnv+")")
 	cmd.Flags().BoolVar(&scanStrict, "strict", false,
@@ -206,6 +221,7 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 	var totals scanTotals
 	var runErrs []error
+	var wishes []drawWish
 	for _, scanner := range scanners {
 		name := scanner.Name()
 		targets := assignment.Targets[name]
@@ -219,13 +235,28 @@ func runScan(cmd *cobra.Command, args []string) error {
 
 		logger.Info("Scanning %d host(s) for source %s...", len(targets), name)
 		for _, result := range scanner.Scan(cmd.Context(), targets) {
-			if err := writeScanResult(result, devices[result.Target.Device], writer, psus, &totals, logger); err != nil {
+			dev := devices[result.Target.Device]
+			if err := writeScanResult(result, dev, writer, psus, &totals, logger); err != nil {
 				runErrs = append(runErrs, err)
+			}
+			if result.Err == nil && dev != nil {
+				if maximum, allocated := result.Device.HW.PortDraw(); maximum > 0 || allocated > 0 {
+					wishes = append(wishes, drawWish{device: dev, maximum: maximum, allocated: allocated})
+				}
 			}
 		}
 	}
 
 	reportScan(totals, writer, logger)
+
+	if scanWritePower {
+		lines, err := writeScannedDraw(wishes, dataset.Origins, psus)
+		printWritten(utils.DefaultOutput(), lines)
+		if err != nil {
+			logger.Error("Failed to write an inventory file", err)
+			return err
+		}
+	}
 
 	if len(runErrs) > 0 {
 		return fmt.Errorf("%d device(s) could not be written; see the errors above", len(runErrs))

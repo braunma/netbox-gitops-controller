@@ -17,8 +17,8 @@ type Conflict struct {
 	Object string `json:"object"`
 	// File is the file that declares the object.
 	File string `json:"file"`
-	// Key is the YAML key both sources wrote; a custom field reads
-	// `custom_fields.<name>`.
+	// Key is the YAML key both sources wrote; a DNS name reads
+	// `interfaces[<name>].ip[<address>].dns_name`.
 	Key string `json:"key"`
 	// EarlierSource wrote EarlierValue first; LaterSource overrode it with
 	// LaterValue, which is what ends up in the file.
@@ -69,11 +69,6 @@ func (t *ConflictTracker) observeEdits(source string, editsByFile map[string][]o
 		for _, edit := range edits {
 			for _, kv := range edit.Scalars {
 				if c := t.observe(source, file, edit.Label, kv.Key, kv.Value); c != nil {
-					conflicts = append(conflicts, *c)
-				}
-			}
-			for _, kv := range edit.CustomFields {
-				if c := t.observe(source, file, edit.Label, KeyDeviceCustomFields+"."+kv.Key, kv.Value); c != nil {
 					conflicts = append(conflicts, *c)
 				}
 			}

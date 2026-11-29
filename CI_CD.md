@@ -16,11 +16,17 @@ NetBox only through the GitLab `apply` stage.
 
 ## Stages & jobs (GitLab)
 
+The `propose` stage holds the manual jobs that write YAML for you and open
+it as a merge request (`netbox_export`, `psu_defaults`, `rack_defaults`,
+`idrac_scan`, `collect_proxmox`). Nothing they write
+reaches NetBox before the merge request is merged and applied; `idrac_scan`
+is the one that also writes to NetBox directly, as every scan does.
+
 | Stage | Job | When | Auto/Manual | Purpose |
 |-------|-----|------|-------------|---------|
 | test | `go_test` | branches + MRs, when code changed | auto | `go test ./pkg/... -race` with a coverage gate (`COVERAGE_THRESHOLD`, default 65%); uploads `coverage.out`. |
 | test | `go_lint` | branches + MRs, when code changed | auto | `make lint` — `gofmt -l` (a check, not a rewrite), `go vet`, and the SPDX header check. Blocking. |
-| test | `ingest_check` | branches + MRs, when code changed | auto | `tests/e2e/ingest.sh` — the whole fact-ingestion path against the sample data. Needs no NetBox and no credentials, which is the claim it makes. |
+| test | `ingest_check` | branches + MRs, when code changed | auto | `tests/e2e/ingest.sh` — the `collect` path (Proxmox, dns) against the sample data. Needs no NetBox and no credentials, which is the claim it makes. |
 | test | `yaml_check` | branches + MRs | auto | `go run ./cmd/yamlcheck` (YAML syntax, typed model validation, and the cross-object lint checks: duplicate names and IPs, rack collisions, cables, references). |
 | test | `e2e` | branches + MRs, only when `RUN_E2E="true"` | auto | `tests/e2e/{run,rename,repo-data}.sh` against a throwaway NetBox started as a CI service. Never talks to the project's NetBox: it exports its own target in the job shell. |
 | build | `go_build` | branches + MRs | auto | Provides the `netbox-gitops` binary (artifact, 1 week): compiles it, or with `REUSE_BUILD="true"` downloads the one an earlier pipeline built from the same source. |
@@ -30,29 +36,12 @@ NetBox only through the GitLab `apply` stage.
 | plan | `go_plan_full` | MRs + default branch: **manual**; scheduled pipeline: auto | — | `--dry-run --full --prune --detailed-exitcode` → `plan-full-output.txt`: every difference between the YAML and NetBox, hand edits and pending deletions included. Exit 2 (differences found) fails the scheduled job unless `NETBOX_SCHEDULED_APPLY="true"`. |
 | apply | `go_apply` | default branch, not in scheduled pipelines | **manual** | `./netbox-gitops --prune`, change-based: applies what changed since the last sync and records the commit in NetBox. Deletes nothing. |
 | apply | `go_apply_full` | default branch: **manual**; scheduled pipeline: auto when `NETBOX_SCHEDULED_APPLY="true"` | — | `./netbox-gitops --full --prune`: reconciles everything, reverts hand edits, deletes gitops-tagged objects removed from the YAML. |
-| validate | `netbox_export` | default branch | manual | `./netbox-gitops export`: writes what NetBox holds and the YAML does not declare yet, pushes `chore/netbox-export` and opens a merge request. Reads NetBox only. See [Adopting existing objects](#adopting-existing-objects). |
+| propose | `netbox_export` | default branch | manual | `./netbox-gitops export`: writes what NetBox holds and the YAML does not declare yet, pushes `chore/netbox-export` and opens a merge request. Reads NetBox only. See [Adopting existing objects](#adopting-existing-objects). |
 
-| validate | `psu_defaults` | default branch | manual | `./netbox-gitops psu --write` against a fresh clone of the community device type library: adds the PSU bays, PSU modules and module types the YAML lacks, pushes `chore/psu-defaults-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring PSUs](#declaring-psus). |
-| validate | `rack_defaults` | default branch | manual | `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --write`: adds a `power:` block to the rack files without one and `power.feeds` to the devices with PSUs, pushes `chore/rack-power-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring rack power](#declaring-rack-power). |
-
-### Fact ingestion (opt-in, not included by default)
-
-A second, optional set of scheduled jobs scans Proxmox and iDRAC and writes
-what they report into this repository's YAML, then opens a merge request. They
-are in [`.gitlab-ci.ingest.example.yml`](.gitlab-ci.ingest.example.yml) and run
-only once you `include:` it — a job that opens merge requests on a schedule
-should be switched on deliberately.
-
-| Job | Stage | Runs | Purpose |
-|-----|-------|------|---------|
-| `collect_proxmox` | validate | scheduled with `INGEST_SCHEDULE="true"`, else manual | `netbox-gitops collect`; opens a merge request when the repository would change, and nothing when it would not. |
-| `scan_idrac` | test | same | Runs the sibling importer container, keeping its `-output json` document as an artifact. |
-| `ingest_idrac` | validate | same | `netbox-gitops ingest --format idrac-json`, consuming that artifact. |
-| `ingest_preview` | validate | manual | `collect --dry-run` into an artifact: a drift monitor that changes nothing. |
-
-**None of these jobs holds a `NETBOX_TOKEN`,** because none of them talks to
-NetBox. The facts reach it by being merged and applied by `go_apply` like every
-hand-written line. See [`docs/INGEST.md`](docs/INGEST.md).
+| propose | `psu_defaults` | default branch | manual | `./netbox-gitops psu --write` against a fresh clone of the community device type library: adds the PSU bays, PSU modules and module types the YAML lacks, pushes `chore/psu-defaults-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring PSUs](#declaring-psus). |
+| propose | `idrac_scan` | default branch | manual | `./netbox-gitops scan --write-power` on the runner `SCAN_RUNNER_TAG`: scans the BMCs, writes the `hw_` fields and the power port draw to NetBox, adds the measured draw to the inventory entries that declare none, pushes `chore/scan-power-<job>-<pipeline>` and opens a merge request. See [Measuring the power draw](#measuring-the-power-draw). |
+| propose | `collect_proxmox` | default branch | manual | `./netbox-gitops collect`: reads the collect sources in `collectors.yaml` (Proxmox, then dns), writes what the YAML lacks, pushes `chore/collect-<pipeline>` and opens a merge request. Writes no NetBox. See [docs/INGEST.md](docs/INGEST.md). |
+| propose | `rack_defaults` | default branch | manual | `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --write`: adds a `power:` block to the rack files without one and `power.feeds` to the devices with PSUs, pushes `chore/rack-power-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring rack power](#declaring-rack-power). |
 
 ## Variables
 
@@ -70,12 +59,16 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `RUN_E2E` | `false` | Exactly `"true"` enables `e2e`. Needs a Docker-executor runner. |
 | `NETBOX_PRUNE` | `true` | Exactly `"false"` drops `--prune` from the sync jobs, so objects removed from the YAML stay in NetBox. Any other value prunes: a `gitops`-tagged object no longer declared is deleted by `go_apply_full` (only a full sync deletes). Untagged objects are never touched. |
 | `NETBOX_SCHEDULED_APPLY` | `false` | Exactly `"true"` lets a **scheduled pipeline** run `go_apply_full` by itself, so hand edits are reverted and removed objects deleted on the schedule. Otherwise the schedule only runs `go_plan_full`, which fails when NetBox differs from the YAML, and applying stays a click. |
-| `INGEST_SCHEDULE` | unset | Exactly `"true"`, set on a **pipeline schedule**, runs the optional fact-ingestion jobs. Only read when `.gitlab-ci.ingest.example.yml` is included. |
 | `EXPORT_SITES` | unset | Comma-separated site slugs for a `netbox_export` run: only objects at those sites are exported (shared definitions always). Set it under **Run pipeline** to adopt a site at a time. |
 | `EXPORT_REFERENCE` | unset | Set to `true` for a `netbox_export` run to also get `export-reference/` in the job artifacts: everything NetBox holds as YAML, including what the repository already declares (`export --all`). For comparing, not merging; it is never committed. |
 | `DEVICETYPE_LIBRARY_REPO` | `https://github.com/netbox-community/devicetype-library.git` | Where `psu_defaults` clones the community device type library from. Point it at a mirror when the runner cannot reach GitHub. |
 | `RACK_FEED_WATTS` | `15000` | What `rack_defaults` writes for each power feed of a rack that declares no power, in watts. A starting value for the merge request; set it when you start the job. |
-| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults` and the ingestion jobs: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
+| `SCAN_RUNNER_TAG` | `$GITLAB_RUNNER_TAG` | Runner tag `idrac_scan` requests: one that reaches the BMCs and NetBox. |
+| `SCAN_SOURCES` | `""` | Scan sources `idrac_scan` reads, comma-separated, as named in `collectors.yaml`. Empty: every scan source. The BMC credentials are the CI variables each source's `username_env` and `password_env` name; mask them. |
+| `SCAN_DRY_RUN` | `false` | Exactly `"true"` makes `idrac_scan` write nothing to NetBox: the measured draw only goes into the merge request. |
+| `COLLECT_SOURCES` | `""` | Collect sources `collect_proxmox` reads, comma-separated, as named in `collectors.yaml`. Empty: every collect source. Each source's token is the CI variable its `token_env` names (e.g. `PROXMOX_TOKEN`: `user@realm!tokenid=secret`, `PVEAuditor` on `/` is enough); mask it. |
+| `DNS_REPO_URL`, `DNS_REPO_PATH`, `DNS_REPO_REF`, `DNS_REPO_TOKEN`, `DNS_REPO_USER` | unset, —, `main`, `CI_JOB_TOKEN`, `gitlab-ci-token` | For a dns source whose records live in another repository: `collect_proxmox` clones only `DNS_REPO_PATH` from `DNS_REPO_URL` at `DNS_REPO_REF` and exports its path as `DNS_SOURCE_FILE`; point the source's `path` at `${DNS_SOURCE_FILE}`. `DNS_REPO_TOKEN` needs `read_repository`; mask it. |
+| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults`, `idrac_scan` and `collect_proxmox`: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
 | `COVERAGE_THRESHOLD` | `65` | Minimum total statement coverage (%) for `go_test` over `./pkg/...`. Coverage there is ~79% (August 2026). A non-numeric or empty value fails the job rather than disabling the gate. |
 | `GITLAB_RUNNER_TAG` | `docker` | Runner tag every job requests. |
 | `GOLANG_IMAGE` | `golang:1.24` | Toolchain image for the `go_*` jobs. |
@@ -235,6 +228,32 @@ Run it again after adding racks or servers: it adds only what is still
 missing. Without `GITOPS_PUSH_TOKEN` the change is kept as `rack-power.patch`
 in the job artifacts. See [Rack power](docs/WRITING_YAML.md#rack-power).
 
+The racks show their feeds at 0 % until the power ports have an
+`allocated_draw`: NetBox adds up only that field. The next section fills it.
+
+## Measuring the power draw
+
+1. Name the scan sources in `collectors.yaml` (see
+   [docs/INGEST.md](docs/INGEST.md)) and set the CI variables their
+   `username_env` and `password_env` name, masked.
+2. On the default branch, run the manual **`idrac_scan`** job. Set
+   `SCAN_RUNNER_TAG` to a runner that reaches the BMCs and NetBox, and
+   `SCAN_SOURCES` to scan only some sources. Sources only another runner
+   reaches get a job of their own that extends `idrac_scan` (an example is
+   in the job's comment in `.gitlab-ci.yml`). It runs
+   `netbox-gitops scan --write-power`: the `hw_` fields and the draw go to
+   NetBox right away (not with `SCAN_DRY_RUN="true"`), and a merge request
+   from `chore/scan-power-<job>-<pipeline>` adds
+   `power: { maximum_draw, allocated_draw }` to every scanned device that
+   declares no draw.
+3. Merge it: from then on the YAML owns the draw of those devices and the
+   sync sets it. A later run proposes nothing for them and only lists where
+   the measurement differs from what the YAML declares.
+
+Without `GITOPS_PUSH_TOKEN` the change is kept as `scan-power.patch` in the
+job artifacts. See
+[Proposing the draw for the YAML](docs/INGEST.md#proposing-the-draw-for-the-yaml).
+
 ## Adopting existing objects
 
 For a NetBox that was filled in by hand before this repository existed:
@@ -288,7 +307,6 @@ go run ./cmd/yamlcheck --strict  # ... failing on warnings too
 go build -o netbox-gitops ./cmd/netbox-gitops/
 ./netbox-gitops --dry-run      # validate / plan
 
-# What the ingestion jobs do, without opening a merge request
+# What collect_proxmox does, without opening a merge request
 ./netbox-gitops collect --dry-run
-./netbox-gitops ingest --format idrac-json --input scan.json --dry-run
 ```

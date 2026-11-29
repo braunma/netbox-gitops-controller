@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/discovery"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
@@ -19,23 +18,12 @@ type Options struct {
 	// DataDir is the repository's data directory; every path in a Plan is
 	// relative to the process, already joined with it.
 	DataDir string
-	// CustomFieldPrefix is the prefix of the custom fields ingest owns.
-	// Everything outside it belongs to somebody else and is never touched.
-	CustomFieldPrefix string
 	// Conflicts, when set, tracks writes across the snapshots of one run so a
 	// later source rewriting an earlier source's value is reported rather than
 	// silently winning. Configuration order stays the precedence; the tracker
 	// only makes the override visible. Nil means no tracking, which is right
 	// for a run that processes a single snapshot.
 	Conflicts *ConflictTracker
-}
-
-// prefix returns the configured custom field prefix, or the default.
-func (o Options) prefix() string {
-	if o.CustomFieldPrefix == "" {
-		return DefaultCustomFieldPrefix
-	}
-	return o.CustomFieldPrefix
 }
 
 // Action says what a Plan would do to one file.
@@ -73,8 +61,6 @@ type Summary struct {
 	FactsUpdated int `json:"facts_updated"`
 	// NewVMs counts discovered VMs written into a generated file.
 	NewVMs int `json:"new_vms"`
-	// ParkedDevices counts scanned machines written as parked skeletons.
-	ParkedDevices int `json:"parked_devices"`
 	// Adopted counts objects taken out of a generated file because a
 	// hand-managed file now declares them.
 	Adopted int `json:"adopted"`
@@ -96,16 +82,13 @@ type Summary struct {
 
 // HasChanges reports whether the repository would change.
 func (s Summary) HasChanges() bool {
-	return s.FactsUpdated > 0 || s.NewVMs > 0 || s.ParkedDevices > 0 || s.Adopted > 0
+	return s.FactsUpdated > 0 || s.NewVMs > 0 || s.Adopted > 0
 }
 
 // Plan is what a run would do. Nothing has been written when it is returned.
 type Plan struct {
 	Summary Summary  `json:"summary"`
 	Changes []Change `json:"changes"`
-	// Parked lists the skeleton files the run would write, so the summary can
-	// name them: a file nobody notices is a file nobody finishes.
-	Parked []string `json:"parked,omitempty"`
 	// DNSUnmatched lists the addresses counted in Summary.DNSNamesUnmatched,
 	// each with the names DNS gives it.
 	DNSUnmatched []string `json:"dns_unmatched,omitempty"`
@@ -125,25 +108,12 @@ func BuildPlan(snap *discovery.Snapshot, inv loader.Inventory, opts Options) (*P
 		return nil, err
 	}
 
-	prefix := opts.prefix()
 	plan := &Plan{}
 
 	// Edits are grouped by file so a file with several changed objects is
 	// rewritten once and reviewed as one diff.
 	editsByFile := map[string][]objectEdit{}
 	var unchanged int
-
-	for _, m := range matches.Devices {
-		if m.Declared == nil {
-			continue
-		}
-		edit, changed := deviceEdit(m, prefix)
-		if !changed {
-			unchanged++
-			continue
-		}
-		editsByFile[m.Declared.Prov.File] = append(editsByFile[m.Declared.Prov.File], edit)
-	}
 
 	for _, m := range matches.VMs {
 		if m.Declared == nil {
@@ -204,14 +174,6 @@ func BuildPlan(snap *discovery.Snapshot, inv loader.Inventory, opts Options) (*P
 	plan.Changes = append(plan.Changes, generated...)
 	plan.Summary.NewVMs = newVMs
 
-	parked, parkedPaths, err := planParkedDevices(snap, matches, opts)
-	if err != nil {
-		return nil, err
-	}
-	plan.Changes = append(plan.Changes, parked...)
-	plan.Summary.ParkedDevices = len(parkedPaths)
-	plan.Parked = parkedPaths
-
 	plan.Summary.Unchanged = unchanged
 
 	sort.SliceStable(plan.Changes, func(i, j int) bool { return plan.Changes[i].Path < plan.Changes[j].Path })
@@ -224,7 +186,6 @@ func mergeEdit(edits []objectEdit, edit objectEdit) []objectEdit {
 	for i := range edits {
 		if edits[i].Prov.Index == edit.Prov.Index {
 			edits[i].Scalars = append(edits[i].Scalars, edit.Scalars...)
-			edits[i].CustomFields = append(edits[i].CustomFields, edit.CustomFields...)
 			edits[i].IPNames = append(edits[i].IPNames, edit.IPNames...)
 			return edits
 		}
@@ -378,40 +339,6 @@ func planSupersededRemovals(superseded []loader.Provenance, editsByFile map[stri
 	return changes, count, errors.Join(errs...)
 }
 
-// deviceEdit works out which whitelisted keys of a declared device the scan
-// disagrees with. A fact equal to what the YAML already says writes nothing,
-// which is what makes a re-run on unchanged input produce a zero diff.
-func deviceEdit(m DeviceMatch, prefix string) (objectEdit, bool) {
-	declared := m.Declared.Object
-	edit := objectEdit{
-		Label: fmt.Sprintf("device %q", declared.Name),
-		Prov:  m.Declared.Prov,
-	}
-
-	if serial := strings.TrimSpace(m.Discovered.Serial); serial != "" && serial != declared.Serial {
-		edit.Scalars = append(edit.Scalars, keyValue{Key: KeyDeviceSerial, Value: serial})
-	}
-	if tag := strings.TrimSpace(m.Discovered.ServiceTag); tag != "" && tag != declared.AssetTag {
-		edit.Scalars = append(edit.Scalars, keyValue{Key: KeyDeviceAssetTag, Value: tag})
-	}
-
-	for _, kv := range hardwareCustomFields(m.Discovered.HW, prefix) {
-		// The guard is redundant today — hardwareCustomFields only ever yields
-		// prefixed keys — and that is exactly why it is here. It makes the
-		// invariant checkable at the point where a key is queued for writing,
-		// so a future fact source cannot smuggle one past the whitelist by
-		// being added somewhere else.
-		if !IsWritableCustomField(kv.Key, prefix) {
-			continue
-		}
-		if !sameValue(declared.CustomFields[kv.Key], kv.Value) {
-			edit.CustomFields = append(edit.CustomFields, kv)
-		}
-	}
-
-	return edit, len(edit.Scalars)+len(edit.CustomFields) > 0
-}
-
 // vmEdit works out which whitelisted keys of a declared VM the scan disagrees
 // with.
 func vmEdit(m VMMatch) (objectEdit, bool) {
@@ -509,55 +436,6 @@ func planGeneratedVMs(snap *discovery.Snapshot, matches Matches, opts Options) (
 	}
 
 	return changes, count, nil
-}
-
-// planParkedDevices renders a skeleton for each scanned machine the repository
-// does not declare. One file per machine, parked, because a scan cannot know
-// where a machine stands.
-func planParkedDevices(snap *discovery.Snapshot, matches Matches, opts Options) ([]Change, []string, error) {
-	var changes []Change
-	var paths []string
-	seen := map[string]bool{}
-
-	for _, m := range matches.Devices {
-		if m.Declared != nil {
-			continue
-		}
-		rel := parkedDevicePath(snap.Source, m.Discovered)
-		if seen[rel] {
-			// Two scanned machines whose only identifiers collide would
-			// otherwise overwrite each other's skeleton.
-			return nil, nil, fmt.Errorf(
-				"two discovered devices would both be written to %s: %s; give them distinct serials or service tags",
-				rel, describeDevice(m.Discovered))
-		}
-		seen[rel] = true
-
-		full := filepath.Join(opts.DataDir, rel)
-		content := parkedDeviceFile(snap.Source, m.Discovered, opts.prefix())
-
-		before, err := readIfExists(full)
-		if err != nil {
-			return nil, nil, err
-		}
-		paths = append(paths, full)
-		if before == content {
-			continue
-		}
-
-		action := ActionCreate
-		if before != "" {
-			action = ActionUpdate
-		}
-		changes = append(changes, Change{
-			Action: action, Path: full,
-			Objects: []string{deviceSkeletonName(m.Discovered)},
-			Before:  before, After: content,
-		})
-	}
-
-	sort.Strings(paths)
-	return changes, paths, nil
 }
 
 // readIfExists returns a file's content, or "" when it does not exist.

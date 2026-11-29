@@ -66,7 +66,6 @@ func TestDeviceSchemaShape(t *testing.T) {
 func TestKindForPath(t *testing.T) {
 	for path, want := range map[string]string{
 		"inventory/hardware/active/servers.yaml":     "device",
-		"inventory/discovered/hardware/x.yaml":       "device",
 		"inventory/virtual/prod/web.yaml":            "virtual-machine",
 		"definitions/virtualization/clusters/c.yaml": "cluster",
 		"definitions/device_types/servers/r740.yaml": "device-type",
