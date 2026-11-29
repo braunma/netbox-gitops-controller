@@ -61,6 +61,7 @@
 #   - name: dns-ansible
 #     type: dns
 #     path: ${DNS_SOURCE_FILE}
+#     format: bind_zones        # for a group_vars file with a bind_zones list
 #
 # Locally, set DNS_SOURCE_FILE to the file in your own checkout.
 #

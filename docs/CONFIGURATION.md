@@ -249,8 +249,8 @@ sources:
 
 | Key | Required | Default | What it does |
 |---|---|---|---|
-| `path` | yes | — | The file to read. A relative path is relative to the directory of `collectors.yaml`, so the file reads the same whichever directory the command runs from. `$VAR` and `${VAR}` are replaced from the environment, so a file in another repository can sit in a different place on a CI runner and on your machine (`path: ${DNS_SOURCE_FILE}`); a variable that is empty or unset is an error naming it. |
-| `format` | no | `records` | The layout of the file. `records` is the only one so far: zones, each with a list of `name`/`type`/`value` records. |
+| `path` | yes | — | The file to read. A relative path is relative to the directory of `collectors.yaml`, so the file reads the same whichever directory the command runs from. `$VAR` and `${VAR}` are replaced from the environment, so a file in another repository can sit in a different place on a CI runner and on your machine (`path: ${DNS_SOURCE_FILE}`); a variable that is empty or unset is an error naming it, raised when that source is read: `scan` and a `collect --source` of another source do not need it. |
+| `format` | no | `records` | The layout of the file. `records`: zones, each with a list of `name`/`type`/`value` records. `bind_zones`: an Ansible variables file with a `bind_zones` list, each zone with its `hosts` (`name`, `ip`, `ipv6`). See [docs/INGEST.md](INGEST.md#dns-names). |
 
 A source of type `idrac` takes `name`, `type`, `verify_tls` and
 `timeout_seconds` as above, and these instead of `url`, `token_env` and

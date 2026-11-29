@@ -35,7 +35,7 @@ sources:
   # - name: dns-ansible
   #   type: dns
   #   path: ../ansible/dns/zones.yml # relative to this file
-  #   format: records                # the default, and for now the only one
+  #   format: records                # the default; bind_zones reads Ansible group_vars
 
   # ---------------------------------------------------------------------------
   # Scan sources (type: idrac), read by `netbox-gitops scan`.

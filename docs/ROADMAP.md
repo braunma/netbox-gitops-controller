@@ -30,10 +30,8 @@ funnel into one normalized snapshot, so a third source is one adapter and no
 change to the pipeline — see [INGEST.md](INGEST.md).
 
 A `dns` source sets `dns_name` on declared IP addresses from a file of
-records ([INGEST.md](INGEST.md#dns-names)).
-
-**Wanted:** a parser for the Ansible group_vars layout the BIND zones are kept
-in, as a second `format:` of the `dns` source. Effort: S.
+records or from an Ansible `bind_zones` variables file
+([INGEST.md](INGEST.md#dns-names)).
 
 **Wanted:** interface facts. NIC data is collected into `discovery.NIC` today
 but never written to a declared object; writing observed MACs onto declared

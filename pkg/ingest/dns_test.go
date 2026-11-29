@@ -124,6 +124,15 @@ func TestDNSNameChoice(t *testing.T) {
 			a("www.example.com", "10.0.100.21"), a("web-01.example.com", "10.0.100.21"), ptr("web-01.example.com", "10.0.100.21"),
 		}, "web-01.example.com"},
 		{"a PTR alone is enough", []discovery.DNSRecord{ptr("web-01.example.com", "10.0.100.21")}, "web-01.example.com"},
+		{"a wildcard alone is the address's name", []discovery.DNSRecord{
+			a("*.apps.example.com", "10.0.100.21"),
+		}, "*.apps.example.com"},
+		{"a wildcard stands back for a host name", []discovery.DNSRecord{
+			a("*.apps.example.com", "10.0.100.21"), a("web-01.example.com", "10.0.100.21"), a("*.web.example.com", "10.0.100.21"),
+		}, "web-01.example.com"},
+		{"two wildcards and no host name", []discovery.DNSRecord{
+			a("*.apps.example.com", "10.0.100.21"), a("*.web.example.com", "10.0.100.21"),
+		}, ""},
 		{"several names and no PTR", []discovery.DNSRecord{
 			a("www.example.com", "10.0.100.21"), a("web-01.example.com", "10.0.100.21"),
 		}, ""},

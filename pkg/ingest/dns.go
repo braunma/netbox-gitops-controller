@@ -182,7 +182,14 @@ func planDNSNames(records []discovery.DNSRecord, inv loader.Inventory) dnsPlan {
 // chooseDNSName picks the one name an address gets. A PTR record is the zone
 // owner's own statement of what an address is called, so it decides when
 // there is exactly one; otherwise there must be exactly one forward name.
+//
+// A wildcard name ("*.apps.example.com") says that a whole family of names
+// resolves to the address, not what the address is called. So it stands back
+// for a name that names a host, and counts only where it is all DNS says
+// about the address — an ingress address, say, which is then documented by
+// its wildcard.
 func chooseDNSName(forward, reverse map[string]bool) (string, string) {
+	forward = withoutWildcardsBesideHostNames(forward)
 	switch {
 	case len(reverse) == 1:
 		return sortedKeys(reverse)[0], ""
@@ -195,6 +202,21 @@ func chooseDNSName(forward, reverse map[string]bool) (string, string) {
 		return "", fmt.Sprintf("%d names (%s) and no PTR record to choose between them; add one to the zone",
 			len(forward), strings.Join(sortedKeys(forward), ", "))
 	}
+}
+
+// withoutWildcardsBesideHostNames drops the wildcard names of a set that also
+// holds a host name. A set of wildcards only is returned as it is.
+func withoutWildcardsBesideHostNames(names map[string]bool) map[string]bool {
+	hosts := map[string]bool{}
+	for name := range names {
+		if !strings.HasPrefix(name, "*.") {
+			hosts[name] = true
+		}
+	}
+	if len(hosts) == 0 {
+		return names
+	}
+	return hosts
 }
 
 // declaredAddresses indexes every interface address the inventory declares by

@@ -525,11 +525,13 @@ than rewritten.
 
 ### The `records` format
 
-The interim format until the layout of the Ansible group_vars is known: zones,
+The default format: zones,
 each with records written the way a zone file writes them. A name ending in a
 dot is absolute, `@` is the zone, anything else is relative to the zone. A PTR
 record's owner name is decoded into its address (`in-addr.arpa` and
-`ip6.arpa`; classless RFC 2317 names are refused).
+`ip6.arpa`; classless RFC 2317 names are refused), and its target must end in
+a dot: a relative one would be relative to the reverse zone, which names no
+host.
 
 ```yaml
 zones:
@@ -544,8 +546,53 @@ zones:
 
 A record that should name an address and cannot be read — an A record holding
 something other than an IPv4 address, a PTR owner that does not spell an
-address — fails the source with the zone and the record named. Another layout
-is one parser in `pkg/collectors/dns.go` and a new `format:` value.
+address, a PTR target without its trailing dot — fails the source with the
+zone and the record named. Another layout is one parser in
+`pkg/collectors/dns.go` and a new `format:` value.
+
+### The `bind_zones` format
+
+An Ansible variables file that feeds a BIND role, read as it is: a
+`bind_zones` list, each zone with a `name` and its `hosts`.
+
+```yaml
+# collectors.yaml
+  - name: dns-ansible
+    type: dns
+    path: ${DNS_SOURCE_FILE}
+    format: bind_zones
+```
+
+```yaml
+# the group_vars file
+bind_zones:
+  - name: example.com
+    hosts:
+      - name: web-01
+        ip: 10.0.100.21
+      - name: registry
+        ip: [10.0.100.30, 10.0.100.31]   # one address or a list
+        ipv6: "2001:db8::30"
+        aliases: ['*.registry']             # not read
+```
+
+- A host's `name` is relative to its zone, dots or not (`web-01` is
+  `web-01.example.com`, `mgmt.lab` is `mgmt.lab.example.com`); `@` is the
+  zone itself, a name ending in a dot is absolute.
+- Every `ip` and `ipv6` of a host gets the host's name. Two hosts with one
+  address are two names and no way to choose: nothing is written for that
+  address and the run says why.
+- A wildcard host (`name: '*.apps'`) is read like any other. A wildcard is
+  written as `dns_name` only where it is all DNS says about the address (an
+  ingress address); beside a host name on the same address it stands back,
+  in either format.
+- `aliases` are further names for the host, not the address's name, and are
+  not read. Neither is any other key, of the file, a zone or a host: the file
+  belongs to another project.
+- A file without a `bind_zones` key fails the source, as does an `ip` that is
+  not an address (a Jinja expression, for instance), with the zone and the
+  host named.
+
 
 ## Commands
 
