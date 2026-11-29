@@ -41,7 +41,7 @@ is the one that also writes to NetBox directly, as every scan does.
 | propose | `psu_defaults` | default branch | manual | `./netbox-gitops psu --write` against a fresh clone of the community device type library: adds the PSU bays, PSU modules and module types the YAML lacks, pushes `chore/psu-defaults-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring PSUs](#declaring-psus). |
 | propose | `idrac_scan` | default branch | manual | `./netbox-gitops scan --write-power` on the runner `SCAN_RUNNER_TAG`: scans the BMCs, writes the `hw_` fields and the power port draw to NetBox, adds the measured draw to the inventory entries that declare none, pushes `chore/scan-power-<job>-<pipeline>` and opens a merge request. See [Measuring the power draw](#measuring-the-power-draw). |
 | propose | `collect_proxmox` | default branch | manual | `./netbox-gitops collect`: reads the collect sources in `collectors.yaml` (Proxmox, then dns), writes what the YAML lacks, pushes `chore/collect-<pipeline>` and opens a merge request. Writes no NetBox. See [docs/INGEST.md](docs/INGEST.md). |
-| propose | `rack_defaults` | default branch | manual | `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --write`: adds a `power:` block to the rack files without one and `power.feeds` to the devices with PSUs, pushes `chore/rack-power-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring rack power](#declaring-rack-power). |
+| propose | `rack_defaults` | default branch | manual | `./netbox-gitops psu --write`, then `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --draw-percent $RACK_DRAW_PERCENT --write`, both against a fresh clone of the community library: the PSUs the devices lack, a `power:` block on the racks without one, `power.feeds` on the devices with PSUs, and a draw on every device on a feed that no scan source reaches. Pushes `chore/rack-power-<pipeline>` and opens one merge request. Reads the YAML and the library only. See [Declaring rack power](#declaring-rack-power). |
 | propose | `tidy_imports` | default branch | manual | `./netbox-gitops tidy`: sorts the `imported*.yaml` files and `imported/` folders of an earlier export into the repository's layout, pushes `chore/tidy-imports-<pipeline>` and opens a merge request. Reads the YAML only; fails, and pushes nothing, unless the same objects are declared afterwards. See [ADOPTING.md](docs/ADOPTING.md). |
 
 ## Variables
@@ -62,8 +62,9 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `NETBOX_SCHEDULED_APPLY` | `false` | Exactly `"true"` lets a **scheduled pipeline** run `go_apply_full` by itself, so hand edits are reverted and removed objects deleted on the schedule. Otherwise the schedule only runs `go_plan_full`, which fails when NetBox differs from the YAML, and applying stays a click. |
 | `EXPORT_SITES` | unset | Comma-separated site slugs for a `netbox_export` run: only objects at those sites are exported (shared definitions always). Set it under **Run pipeline** to adopt a site at a time. |
 | `EXPORT_REFERENCE` | unset | Set to `true` for a `netbox_export` run to also get `export-reference/` in the job artifacts: everything NetBox holds as YAML, including what the repository already declares (`export --all`). For comparing, not merging; it is never committed. |
-| `DEVICETYPE_LIBRARY_REPO` | `https://github.com/netbox-community/devicetype-library.git` | Where `psu_defaults` clones the community device type library from. Point it at a mirror when the runner cannot reach GitHub. |
+| `DEVICETYPE_LIBRARY_REPO` | `https://github.com/netbox-community/devicetype-library.git` | Where `psu_defaults` and `rack_defaults` clone the community device type library from. Point it at a mirror when the runner cannot reach GitHub. |
 | `RACK_FEED_WATTS` | `15000` | What `rack_defaults` writes for each power feed of a rack that declares no power, in watts. A starting value for the merge request; set it when you start the job. |
+| `RACK_DRAW_PERCENT` | `50` | What `rack_defaults` proposes as the draw of a device on a feed that no scan source reaches and no library entry gives a typical draw for: this share of its PSU rating, per port, under a comment calling it a guess. `0` proposes no guess and only names those devices. |
 | `SCAN_RUNNER_TAG` | `$GITLAB_RUNNER_TAG` | Runner tag `idrac_scan` requests: one that reaches the BMCs and NetBox. |
 | `SCAN_SOURCES` | `""` | Scan sources `idrac_scan` reads, comma-separated, as named in `collectors.yaml`. Empty: every scan source. The BMC credentials are the CI variables each source's `username_env` and `password_env` name; mask them. |
 | `SCAN_DRY_RUN` | `false` | Exactly `"true"` makes `idrac_scan` write nothing to NetBox: the measured draw only goes into the merge request. |
@@ -212,25 +213,34 @@ for what is written and how the guesses are made.
 
 ## Declaring rack power
 
-Once the PSUs are declared and merged:
+NetBox shows a rack's power utilisation as the `allocated_draw` of the power
+ports cabled to its feeds over what the feeds deliver. Two jobs fill in all
+of it:
 
 1. On the default branch, run the manual **`rack_defaults`** job. Set
    `RACK_FEED_WATTS` when you start it if your racks are not supplied with
-   15000 W per feed. It runs `netbox-gitops rackpower --write` and opens a
-   merge request from `chore/rack-power-<pipeline>`: a `power:` block (power
-   panel, feeds A and B, 230 V, the watts) in every rack file without one,
-   and `power.feeds` on every device with PSUs.
+   15000 W per feed. In one merge request from `chore/rack-power-<pipeline>`
+   it writes:
+   - the PSUs the devices lack (`psu --write`, as `psu_defaults` does);
+   - a `power:` block (power panel, feeds A and B, 230 V, the watts) in
+     every rack file without one, and `power.feeds` on every device with
+     PSUs;
+   - a draw on every device on a feed that declares none and that no scan
+     source in `collectors.yaml` reaches: the typical draw its type has in
+     the library, else `RACK_DRAW_PERCENT` of its PSU rating, marked as a
+     guess. Devices a scan source reaches are left to step 3.
 2. Correct the racks you know to differ in the merge request. The values are
-   a starting point, written under a comment that says so.
-3. `go_plan` lists the power panels, power feeds and cables the apply will
-   create. Merge, then run `go_apply`.
+   a starting point, written under a comment that says so. `go_plan` lists
+   the power panels, power feeds and cables the apply will create. Merge,
+   then run `go_apply`.
+3. Run **`idrac_scan`** (next section) for the servers a scan source
+   reaches. Until it has run, those servers count as 0 W and their racks
+   show too little.
 
-Run it again after adding racks or servers: it adds only what is still
-missing. Without `GITOPS_PUSH_TOKEN` the change is kept as `rack-power.patch`
-in the job artifacts. See [Rack power](docs/WRITING_YAML.md#rack-power).
-
-The racks show their feeds at 0 % until the power ports have an
-`allocated_draw`: NetBox adds up only that field. The next section fills it.
+Run `rack_defaults` again after adding racks or servers: it adds only what is
+still missing. Without `GITOPS_PUSH_TOKEN` the change is kept as
+`rack-power.patch` in the job artifacts. See
+[Rack power](docs/WRITING_YAML.md#rack-power).
 
 ## Measuring the power draw
 

@@ -27,14 +27,20 @@
 #   POSTGRES_IMAGE             Default: "postgres:16-alpine"
 #   REDIS_IMAGE                Default: "valkey/valkey:8-alpine"
 #                              (mirror the last three into your own registry)
-#   DEVICETYPE_LIBRARY_REPO    Where the manual psu_defaults job clones the
-#                              community device type library from. Default:
+#   DEVICETYPE_LIBRARY_REPO    Where the manual psu_defaults and rack_defaults
+#                              jobs clone the community device type library
+#                              from. Default:
 #                              the library on GitHub; point it at a mirror
 #                              when the runner cannot reach GitHub.
 #   RACK_FEED_WATTS            What the manual rack_defaults job writes for
 #                              each power feed of a rack that declares no
 #                              power, in watts. Default: "15000". Set it when
 #                              you start the job, or correct the merge request.
+#   RACK_DRAW_PERCENT          What rack_defaults proposes as the draw of a
+#                              device no scan source reaches and whose type
+#                              gives no typical draw: this share of its PSU
+#                              rating, written as a guess. Default: "50";
+#                              "0" proposes no guess.
 #
 # SCAN — the manual idrac_scan job (see the job for what it does):
 #
@@ -204,7 +210,7 @@ variables:
   # Default: "false" - every pipeline compiles.
   REUSE_BUILD: "false"
 
-  # DEVICETYPE_LIBRARY_REPO: where psu_defaults clones the community device
+  # DEVICETYPE_LIBRARY_REPO: where psu_defaults and rack_defaults clone the community device
   # type library from. Point it at a mirror when the runner cannot reach
   # GitHub.
   DEVICETYPE_LIBRARY_REPO: "https://github.com/netbox-community/devicetype-library.git"
@@ -213,6 +219,11 @@ variables:
   # declares no power. It is a starting value for the merge request, not a
   # measurement: set it to what your racks are supplied with.
   RACK_FEED_WATTS: "15000"
+
+  # RACK_DRAW_PERCENT: the share of the PSU rating rack_defaults proposes as
+  # the draw of a device no scan reaches and no library entry gives a typical
+  # draw for. "0" proposes no guess; those devices are only named.
+  RACK_DRAW_PERCENT: "50"
 
   # idrac_scan: see the SCAN variables in the header.
   SCAN_RUNNER_TAG: "${GITLAB_RUNNER_TAG}"
@@ -804,14 +815,25 @@ psu_defaults:
       when: manual
       allow_failure: true
 
-# Fill in what the YAML lacks about rack power, and open a merge request.
+# Fill in everything the YAML lacks for a rack's power utilisation to show in
+# NetBox, and open one merge request with it.
 #
-# Runs `netbox-gitops rackpower --write`: a power block (panel, feeds A and B,
-# 230 V, RACK_FEED_WATTS per feed) in every rack file without one, and
-# power.feeds on every device with PSUs, so the sync cables its power ports
-# to its rack's feeds. Every line sits under a comment saying where it comes
-# from. It reads the YAML only. Devices without PSUs in the YAML are left
-# out: run psu_defaults, merge it, then run this.
+# NetBox shows a rack's utilisation as the allocated draw of the power ports
+# on its feeds over what the feeds deliver. So it needs, in turn:
+#
+#   1. PSUs on the devices: `netbox-gitops psu --write` against a fresh
+#      clone of the community library, as psu_defaults does;
+#   2. a power block on each rack (panel, feeds A and B, 230 V,
+#      RACK_FEED_WATTS per feed) and power.feeds on every device with PSUs,
+#      so the sync creates the feeds and cables the power ports to them;
+#   3. a draw on every device on a feed. A device a scan source in
+#      collectors.yaml reaches gets none here: idrac_scan measures it. Any
+#      other device gets the typical draw its device or PSU module type has
+#      in the library, else RACK_DRAW_PERCENT of its PSU rating, written as
+#      a guess. PDUs get none: their load is what is plugged into them.
+#
+# Every line sits under a comment saying where it comes from; guesses say so.
+# It reads the YAML and the library only.
 #
 # Manual, and only on the default branch. Nothing reaches NetBox until the
 # merge request is merged and applied. A run with nothing to add opens no
@@ -829,11 +851,21 @@ rack_defaults:
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
-      ./netbox-gitops rackpower --watts "${RACK_FEED_WATTS}" --write > rack-power-report.txt 2>&1 \
+      git clone --quiet --depth 1 --filter=blob:none --sparse "${DEVICETYPE_LIBRARY_REPO}" .devicetype-library
+      git -C .devicetype-library sparse-checkout set device-types module-types
+
+      # The PSUs first: rackpower cables and sizes only the devices that
+      # have power ports in the YAML.
+      ./netbox-gitops psu --library .devicetype-library --write > rack-power-report.txt 2>&1 \
+        || { cat rack-power-report.txt; echo "❌ psu --write failed."; exit 1; }
+      echo >> rack-power-report.txt
+      ./netbox-gitops rackpower --library .devicetype-library --watts "${RACK_FEED_WATTS}" \
+        --draw-percent "${RACK_DRAW_PERCENT}" --write >> rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ rackpower --write failed."; exit 1; }
       cat rack-power-report.txt
 
-      # -f: /definitions/ and /inventory/* are in .gitignore.
+      # -f: /definitions/ and /inventory/* are in .gitignore. Only these two
+      # trees are added; the library clone never is.
       for d in definitions inventory; do
         if [ -d "$d" ]; then git add -f -- "$d/"; fi
       done
@@ -852,11 +884,14 @@ rack_defaults:
       git config user.name "NetBox GitOps"
       git checkout -q -B "${RACK_BRANCH}"
       git commit -q -F - <<MSG
-      chore(power): declare rack power and the feeds of each device
+      chore(power): declare PSUs, rack power, feeds and draw
 
       Written by rack_defaults from pipeline ${CI_PIPELINE_ID} with
-      netbox-gitops rackpower --watts ${RACK_FEED_WATTS} --write. The watts
-      are a starting value, not a measurement: correct the racks that differ.
+      netbox-gitops psu --write and netbox-gitops rackpower --watts
+      ${RACK_FEED_WATTS} --draw-percent ${RACK_DRAW_PERCENT} --write. The
+      watts are a starting value, not a measurement: correct the racks that
+      differ. A draw under a comment saying "a guess" is a share of the PSU
+      rating; devices a scan source reaches get theirs from idrac_scan.
       MSG
 
       # The token goes in a header, never in the URL (git echoes URLs in errors).
@@ -864,8 +899,8 @@ rack_defaults:
       git -c http.extraheader="Authorization: Basic ${AUTH}" push \
         -o merge_request.create \
         -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(power): declare rack power and the feeds of each device" \
-        -o merge_request.description="Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. The report is at the end of the job log and in its artifacts." \
+        -o merge_request.title="chore(power): declare PSUs, rack power, feeds and draw" \
+        -o merge_request.description="Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. A draw under a comment saying \"a guess\" is ${RACK_DRAW_PERCENT} % of the PSU rating; devices a scan source reaches get theirs from \`idrac_scan\`. The report is at the end of the job log and in its artifacts." \
         "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
         "HEAD:${RACK_BRANCH}"
   artifacts:

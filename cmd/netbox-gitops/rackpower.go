@@ -26,6 +26,9 @@ type rackPowerOptions struct {
 	feeds   []string
 	panel   string
 	write   bool
+	// drawPercent is the share of the PSU rating a device no scan reaches
+	// and no type gives a typical draw is proposed; 0 proposes none.
+	drawPercent int
 }
 
 var rackPowerFlags rackPowerOptions
@@ -49,6 +52,15 @@ It reads the YAML and nothing else. Two declarations build on each other:
      PSU-3 to A again. Every device with PSUs in a rack that declares power
      gets the rack's feeds proposed. Passive hardware and devices without
      PSUs (run ` + "`netbox-gitops psu`" + ` first) are left out.
+  3. Draw. NetBox adds up the allocated_draw of the power ports on a feed;
+     a device without one counts as 0 W. Each device on a feed whose YAML
+     declares no allocated_draw is proposed the most exact value there is:
+     nothing for a device a scan source in collectors.yaml reaches
+     (` + "`scan --write-power`" + ` proposes the measurement), nothing where its device or
+     module type gives a typical draw already (the sync fills it in), else
+     the typical draw the library's entry gives (--library), else
+     --draw-percent of the PSU rating, written as a guess. PDUs are left out:
+     their load is what is plugged into them.
 
 With an A and a B feed, each feed is declared with the whole rack: either
 carries all of it when the other fails. That is also how a device's draw is
@@ -71,7 +83,10 @@ Exit codes: 0 when the run completed, whatever it found.`,
 	cmd.Flags().IntVar(&f.voltage, "voltage", 230, "Voltage written for a rack without a power block")
 	cmd.Flags().StringSliceVar(&f.feeds, "feeds", []string{"A", "B"}, "Feed names written for a rack without a power block")
 	cmd.Flags().StringVar(&f.panel, "panel", "", "Power panel name written for a rack without a power block (default: the rack's site)")
-	cmd.Flags().BoolVar(&f.write, "write", false, "Write the missing power blocks into the rack files and the missing power.feeds into the inventory files")
+	cmd.Flags().BoolVar(&f.write, "write", false, "Write the missing power blocks into the rack files, and the missing power.feeds and draw into the inventory files")
+	cmd.Flags().IntVar(&f.drawPercent, "draw-percent", 50, "Share of the PSU rating, in percent, proposed as the draw of a device no scan reaches and no type gives a typical draw (0: propose none)")
+	cmd.Flags().StringVar(&typeLibrary, "library", "",
+		"Clone of the community device type library to take typical draws and PSU ratings from (default $"+libraryCloneEnv+")")
 	return cmd
 }
 
@@ -91,12 +106,26 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 	if opts.watts < 0 || opts.voltage <= 0 || len(opts.feeds) == 0 {
 		return fmt.Errorf("--watts and --voltage must be positive and --feeds must name at least one feed")
 	}
+	if opts.drawPercent < 0 || opts.drawPercent > 100 {
+		return fmt.Errorf("--draw-percent must be between 0 and 100")
+	}
 
 	dataset, err := loadScanDataset(utils.NewDiscardLogger())
 	if err != nil {
 		return err
 	}
-	report := checkRackPower(dataset, opts)
+	var lib *loader.ReferenceLibrary
+	if root := resolveTypeLibrary(); root != "" {
+		if lib, err = loader.LoadReferenceLibrary(root, makersInUse(dataset)); err != nil {
+			logger.Error("Failed to read the library", err)
+			return err
+		}
+	}
+	// What the scan measures is read once: writing feeds and draw does not
+	// change which devices a scan source selects.
+	scanned, scanNote := scanCoverage(dataset)
+	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib}
+	report := checkRackPower(dataset, opts, ctx)
 	out := utils.DefaultOutput()
 
 	if opts.write {
@@ -117,7 +146,7 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 				if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
 					return err
 				}
-				report = checkRackPower(dataset, opts)
+				report = checkRackPower(dataset, opts, ctx)
 			}
 		}
 		edits, err := writePowerLines(report.devicePlans())
@@ -131,7 +160,20 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 			if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
 				return err
 			}
-			report = checkRackPower(dataset, opts)
+			report = checkRackPower(dataset, opts, ctx)
+		}
+		// The draw, for the devices on feeds now, those just written included.
+		lines, changed, err = report.draw.writeDraw()
+		written = append(written, lines...)
+		if err != nil {
+			logger.Error("Failed to write an inventory file", err)
+			return err
+		}
+		if changed {
+			if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
+				return err
+			}
+			report = checkRackPower(dataset, opts, ctx)
 		}
 		printWritten(out, written)
 	}
@@ -162,11 +204,13 @@ type rackPowerReport struct {
 	noPSU, waiting []string
 	// filePop is the number of racks or devices each file declares.
 	filePop map[string]int
+	// draw is the third step: the draw of the devices on feeds.
+	draw *drawCheck
 }
 
 // checkRackPower finds the racks without a power block and the devices with
 // PSUs that do not say which feeds they are on.
-func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
+func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *rackPowerReport {
 	r := &rackPowerReport{opts: opts, racks: len(ds.Racks), filePop: map[string]int{}}
 
 	for _, rack := range ds.Racks {
@@ -188,6 +232,9 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
 	for _, dt := range ds.DeviceTypes {
 		deviceTypes[dt.Slug] = dt
 	}
+	// onFeeds are the devices on a feed, or proposed one: the draw step
+	// looks at those.
+	var onFeeds []*models.DeviceConfig
 	for _, d := range ds.Devices {
 		file := ds.Origins[any(d)].File
 		r.filePop["device\x00"+file]++
@@ -196,6 +243,7 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
 		}
 		if d.Power != nil && len(d.Power.Feeds) > 0 {
 			r.fed++
+			onFeeds = append(onFeeds, d)
 			continue
 		}
 		hasPSU := hasPowerPorts(d, deviceTypes[d.DeviceTypeSlug], moduleTypes)
@@ -212,10 +260,12 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
 		default:
 			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
 				line: "power: { feeds: " + flowList(rack.Power.Feeds) + " }"})
+			onFeeds = append(onFeeds, d)
 		}
 	}
 	sort.Strings(r.noPSU)
 	sort.Strings(r.waiting)
+	r.draw = checkDraw(ds, onFeeds, ctx, opts.drawPercent)
 	return r
 }
 
@@ -473,8 +523,10 @@ func (r *rackPowerReport) render(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 
-	if len(r.rackGaps)+len(r.deviceGaps)+len(r.waiting) == 0 {
-		fmt.Fprintln(w, "Nothing to add: every rack declares its power and every device with PSUs its feeds.")
+	r.draw.render(w)
+
+	if len(r.rackGaps)+len(r.deviceGaps)+len(r.waiting) == 0 && !r.draw.open() {
+		fmt.Fprintln(w, "Nothing to add: every rack declares its power, every device with PSUs its feeds, and every device on a feed has a draw or is scanned.")
 	}
 }
 

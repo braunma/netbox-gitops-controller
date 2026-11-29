@@ -122,7 +122,7 @@ func TestCheckRackPower(t *testing.T) {
 		},
 	}
 
-	r := checkRackPower(ds, rackPowerOptions{watts: 15000, voltage: 230, feeds: []string{"A", "B"}})
+	r := checkRackPower(ds, rackPowerOptions{watts: 15000, voltage: 230, feeds: []string{"A", "B"}}, drawContext{scanned: map[string]bool{}})
 	if len(r.rackGaps) != 1 || r.rackGaps[0].name != "r02" || r.rackGaps[0].line != rackLine {
 		t.Errorf("rackGaps = %+v", r.rackGaps)
 	}
@@ -142,7 +142,7 @@ func TestCheckRackPower(t *testing.T) {
 	}
 
 	// Without --watts the proposal says what is missing instead of a number.
-	r = checkRackPower(ds, rackPowerOptions{voltage: 230, feeds: []string{"A", "B"}})
+	r = checkRackPower(ds, rackPowerOptions{voltage: 230, feeds: []string{"A", "B"}}, drawContext{scanned: map[string]bool{}})
 	if !strings.Contains(r.rackGaps[0].line, "watts: TODO") {
 		t.Errorf("line without --watts = %s", r.rackGaps[0].line)
 	}

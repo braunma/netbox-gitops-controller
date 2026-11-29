@@ -647,7 +647,8 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
     which `scan` measures or the device's `power:` block declares. Until one
     of them has run, a rack shows its feeds at 0 %. `scan --write-power` (or
     the `idrac_scan` CI job) writes the measured draw into the device's
-    `power:` block.
+    `power:` block. For a device no scan reaches, `rackpower --write`
+    proposes one (see below).
 
 #### Adding rack power step by step
 
@@ -681,6 +682,42 @@ included.
 The values are a starting point. When a rack turns out to have other feeds,
 change its `power:`; when a server is on other feeds, change its
 `power.feeds`; nothing else has to be rewritten.
+
+The third step is the draw. NetBox counts a port on a feed that has no
+`allocated_draw` as 0 W, so a rack whose devices declare none shows 0 %
+however full it is. For each device on a feed whose YAML declares no
+`allocated_draw`, the most exact value there is is taken:
+
+1. **The scan.** A device a scan source in `collectors.yaml` reaches gets
+   nothing here: `scan --write-power` (the `idrac_scan` job) proposes what
+   its BMC measures. A guess is never written for it, because once in the
+   YAML the guess would win over the measurement.
+2. **Its type's typical draw.** A device or PSU module type that gives its
+   power ports an `allocated_draw` (the library has one for many switches:
+   310 W per PSU of an S5248F-ON) needs nothing written; the sync fills it
+   into ports that have none.
+3. **The library's typical draw.** With `--library`, the same from the
+   library's entry for the type when the repository's type lacks it.
+4. **A share of the PSU rating.** `--draw-percent` (50) of the
+   `maximum_draw` of a power port, written under a comment that calls it a
+   guess. Server PSUs carry only their rating in the library, so this is
+   what most servers no scan reaches get. The share is per port, as the
+   scan's value is: 50 % of a 1400 W PSU is 700 W on each port.
+
+PDUs are left out: their load is what is plugged into them. A device with
+neither a draw nor a rating is named. A `collectors.yaml` that cannot be
+read leaves the step unchecked rather than guessing.
+
+```
+3. Draw: what NetBox adds up for each device on a feed
+  ✓ typical draw from their device or module type: 3 devices: leaf-01, leaf-02, leaf-03
+  … measured by `scan` (run idrac_scan): 24 devices: srv-01, srv-02, ...
+  ✗ no draw, a guess at 50 % of the PSU rating: 1 device
+        lab-srv-01: allocated_draw: 700 (PSU 7DWXY)
+```
+
+The guess goes into the device's own `power:` block, next to its feeds.
+Replace it with a measurement when you have one.
 
 ## Step 3: Configure Switch Ports & VLANs
 

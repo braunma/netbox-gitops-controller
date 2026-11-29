@@ -71,6 +71,21 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **`rackpower` proposes the draw, so a rack's utilisation is complete.**
+  NetBox counts a power port without `allocated_draw` as 0 W, and only
+  `scan` gave one, so devices no BMC scan reaches (switches, storage,
+  servers outside every scan source) never counted. A third step now gives
+  every device on a feed that declares no draw the most exact value there
+  is: nothing for a device a scan source reaches (the scan measures it),
+  nothing where its type gives a typical draw (the sync fills it), else the
+  library's typical draw (`--library`), else `--draw-percent` (default 50)
+  of its PSU rating, written under a comment calling it a guess. PDUs are
+  left out. `--write` puts the value into the device's own `power:` block.
+- **`rack_defaults` does the whole chain in one merge request.** It clones
+  the library, runs `psu --write` and then `rackpower --library
+  --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and
+  draw. New variable `RACK_DRAW_PERCENT` (default `50`; `0` writes no
+  guess).
 - **`netbox-gitops tidy`** sorts the `imported*.yaml` files and `imported/`
   folders of an earlier export into the layout above, keeping comments and
   hand edits. It checks on a copy that the repository declares the same
