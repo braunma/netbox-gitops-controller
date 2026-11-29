@@ -286,6 +286,8 @@ def seed():
     rt2 = post("ipam/route-targets", name="65000:2")
     patch("ipam/vrfs", vrf["id"], import_targets=[rt1["id"], rt2["id"]], export_targets=[rt1["id"]])
     pools = post("ipam/roles", name="Pools", slug="pools")
+    post("ipam/prefixes", prefix="10.0.9.0/24", vrf=vrf["id"], role=pools["id"], description="role-bearing")
+    post("ipam/vlans", name="pooled", vid=900, site=site["id"], group=vg["id"], role=pools["id"])
     post("ipam/ip-ranges", start_address="10.0.0.100/24", end_address="10.0.0.150/24", vrf=vrf["id"],
          role=pools["id"], status="reserved", mark_utilized=True, description="DHCP")
     post("ipam/ip-addresses", address="10.0.0.5/24", vrf=vrf["id"], role="vip", dns_name="vip.example.net",

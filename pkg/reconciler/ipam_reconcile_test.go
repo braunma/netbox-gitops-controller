@@ -142,3 +142,32 @@ func TestReconcileServicesByNetBoxVersion(t *testing.T) {
 		})
 	}
 }
+
+// A prefix's and a VLAN's role is an IPAM role, which NetBox takes as an ID;
+// the slug sent as written was a 400 that stopped the whole sync. A role
+// that exists nowhere skips the object instead.
+func TestReconcilePrefixAndVLANRolesResolveToIDs(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	f.seed("dcim", "sites", client.Object{"name": "Berlin DC", "slug": "berlin-dc"})
+	pools := f.seed("ipam", "roles", client.Object{"name": "Pools", "slug": "pools"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatal(err)
+	}
+	nr := NewNetworkReconciler(c)
+	if err := nr.ReconcileVLANs([]*models.VLAN{{Name: "lab", VID: 66, SiteSlug: "berlin-dc", Role: "pools"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nr.ReconcilePrefixes([]*models.Prefix{
+		{Prefix: "10.66.0.0/24", Role: "pools"},
+		{Prefix: "10.67.0.0/24", Role: "nope"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := utils.GetIDFromObject(f.objects("ipam", "vlans")[0]["role"]); got != utils.GetIDFromObject(pools) {
+		t.Errorf("VLAN role = %v, want the role's ID %v", f.objects("ipam", "vlans")[0]["role"], pools["id"])
+	}
+	prefixes := f.objects("ipam", "prefixes")
+	if len(prefixes) != 1 || utils.GetIDFromObject(prefixes[0]["role"]) != utils.GetIDFromObject(pools) {
+		t.Errorf("prefixes = %v, want only 10.66.0.0/24 with the role's ID", prefixes)
+	}
+}

@@ -113,7 +113,7 @@ done
 ok "seeded" "rir ${HAND_RIR}, rt ${HAND_RT}, aggregate ${HAND_AGG}, asn ${HAND_ASN}, range ${HAND_RANGE}, ip ${HAND_IP}"
 
 # ---------------------------------------------------------------------------
-mkdir -p "${DIR}"/definitions/{sites,roles,device_types,rirs,route_targets,vrfs,prefixes,aggregates,asns,ip_ranges,ip_addresses} \
+mkdir -p "${DIR}"/definitions/{sites,roles,device_types,rirs,route_targets,vrfs,vlans,prefixes,aggregates,asns,ip_ranges,ip_addresses} \
          "${DIR}"/inventory/hardware/active "${DIR}"/inventory/virtual/prod
 cat > "${DIR}/definitions/sites/sites.yaml" <<'YAML'
 - { name: "IPAM Lab", slug: "ipam-lab" }
@@ -139,8 +139,11 @@ cat > "${DIR}/definitions/vrfs/vrfs.yaml" <<'YAML'
   export_targets: ["65066:1", "65066:2"]
 YAML
 cat > "${DIR}/definitions/prefixes/prefixes.yaml" <<'YAML'
-- { prefix: "10.66.0.0/24", site: "ipam-lab", vrf: "Lab" }
+- { prefix: "10.66.0.0/24", site: "ipam-lab", vrf: "Lab", vlan: "lab", role: "pools" }
 - { prefix: "2001:db8:66::/64", site: "ipam-lab", vrf: "Lab" }
+YAML
+cat > "${DIR}/definitions/vlans/vlans.yaml" <<'YAML'
+- { name: "lab", vid: 66, site: "ipam-lab", role: "pools" }
 YAML
 cat > "${DIR}/definitions/aggregates/aggregates.yaml" <<'YAML'
 - { prefix: "10.0.0.0/8", rir: "rfc1918x", date_added: "2024-01-15" }
@@ -211,6 +214,8 @@ is "aggregate allocated from its RIR" "$(q 'ipam/aggregates/?prefix=10.0.0.0/8' 
 is "ASN with its site" "$(q 'ipam/asns/?asn=4200000066' 'r[0]["rir"]["slug"]+" "+",".join(s["slug"] for s in r[0]["sites"])')" "rfc1918x ipam-lab"
 is "range: role, VRF from its prefix" "$(q 'ipam/ip-ranges/?start_address=10.66.0.100/24' 'r[0]["role"]["slug"]+" "+r[0]["vrf"]["name"]+" "+str(r[0]["mark_utilized"])')" "pools Lab True"
 is "VIP: role, name, VRF from its prefix" "$(q 'ipam/ip-addresses/?address=10.66.0.10/24' 'r[0]["role"]["value"]+" "+r[0]["dns_name"]+" "+r[0]["vrf"]["name"]+" "+str(r[0]["assigned_object_id"])')" "vip vip.lab.example.com Lab None"
+is "prefix role (an IPAM role, by ID)" "$(q 'ipam/prefixes/?prefix=10.66.0.0/24' 'r[0]["role"]["slug"]+" "+r[0]["vlan"]["name"]')" "pools lab"
+is "VLAN role" "$(q 'ipam/vlans/?vid=66' 'r[0]["role"]["slug"]')" "pools"
 is "reservation" "$(q 'ipam/ip-addresses/?address=10.66.0.250/24' 'r[0]["status"]["value"]')" "reserved"
 is "loopback role on an interface address" "$(q 'ipam/ip-addresses/?address=10.66.0.255/32' 'r[0]["role"]["value"]')" "loopback"
 

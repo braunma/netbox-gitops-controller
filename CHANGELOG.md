@@ -75,6 +75,14 @@ are about to run before applying a sync with pruning enabled.
   commit. `path:` in `collectors.yaml` now expands `$VAR`/`${VAR}`, and an
   unset variable is an error naming it.
 
+### Fixed
+
+- **A `role` on a prefix or a VLAN no longer fails the sync.** It is an IPAM
+  role, which NetBox takes by ID; the slug was sent as written and answered
+  with a 400 that stopped the run. It is now resolved to the role's ID, an
+  unknown role skips that object with a warning, and `export` writes the role
+  of prefixes and VLANs instead of leaving it out.
+
 ### Changed
 
 - **IP addresses are pruned only when the `devices`, `virtualization` and

@@ -176,7 +176,11 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		}
 
 		if vlan.Role != "" {
-			payload["role"] = vlan.Role
+			id, ok := nr.ipamRoleID(vlan.Role, "VLAN", vlan.Name, "vlans")
+			if !ok {
+				continue
+			}
+			payload["role"] = id
 		}
 		if vlan.Description != "" {
 			payload["description"] = vlan.Description
@@ -265,7 +269,11 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		}
 
 		if prefix.Role != "" {
-			payload["role"] = prefix.Role
+			id, ok := nr.ipamRoleID(prefix.Role, "prefix", prefix.Prefix, "prefixes")
+			if !ok {
+				continue
+			}
+			payload["role"] = id
 		}
 		if prefix.Description != "" {
 			payload["description"] = prefix.Description
@@ -406,6 +414,22 @@ func (nr *NetworkReconciler) routeTargetIDs(vrf string, names []string) ([]int, 
 	return ids, true
 }
 
+// ipamRoleID resolves an IPAM role (ipam/roles) by slug, or by name, for a
+// VLAN, prefix or IP range. NetBox takes it as an ID; the slug sent as it was
+// is a 400 that stopped the whole sync. On a miss the object is skipped with
+// a warning and its endpoint kept out of pruning.
+//
+// The client's reference bookkeeping reads a payload's "role" as a device
+// role; at worst that keeps one orphaned device role of the same ID from
+// being pruned in this run.
+func (nr *NetworkReconciler) ipamRoleID(role, forKind, forName, consumer string) (int, bool) {
+	return resolveRef(nr.client, reference{
+		app: "ipam", endpoint: "roles", cacheKind: "ipam_roles", value: role,
+		kind: "IPAM role", forKind: forKind, forName: forName,
+		consumerApp: "ipam", consumerEndpoint: consumer,
+	})
+}
+
 // rirID resolves the RIR an aggregate or ASN is allocated from.
 func (nr *NetworkReconciler) rirID(rir, forKind, forName, consumer string) (int, bool) {
 	return resolveRef(nr.client, reference{
@@ -510,14 +534,7 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 			}
 		}
 		if r.Role != "" {
-			// An IPAM role, not a device role. The client's reference
-			// bookkeeping reads "role" as a device role; at worst that keeps
-			// one orphaned device role of the same ID from being pruned.
-			id, ok := resolveRef(nr.client, reference{
-				app: "ipam", endpoint: "roles", cacheKind: "ipam_roles", value: r.Role,
-				kind: "IPAM role", forKind: "IP range", forName: name,
-				consumerApp: "ipam", consumerEndpoint: "ip-ranges",
-			})
+			id, ok := nr.ipamRoleID(r.Role, "IP range", name, "ip-ranges")
 			if !ok {
 				continue
 			}

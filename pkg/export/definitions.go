@@ -373,11 +373,10 @@ func (e *exporter) exportVLANs() {
 		if nested(o, "group") == nil {
 			e.vlanGroupDerived(str(o, "name"), vid, site)
 		}
-		// A VLAN's role is not exported, for the same reason as a site's
-		// region: it is sent verbatim where NetBox wants an ID.
 		out = append(out, &models.VLAN{
 			Name: str(o, "name"), VID: vid, SiteSlug: site,
 			GroupSlug: nestedStr(o, "group", "slug"), Status: status(o),
+			Role:        nestedStr(o, "role", "slug"),
 			Tenant:      nestedStr(o, "tenant", "slug"),
 			Description: str(o, "description"), Tags: e.tags(o),
 		})
@@ -419,6 +418,7 @@ func (e *exporter) exportPrefixes() {
 		pr := &models.Prefix{
 			Prefix: p, SiteSlug: site, VRFName: nestedStr(o, "vrf", "name"),
 			Status: status(o), IsPool: boolean(o, "is_pool"),
+			Role:        nestedStr(o, "role", "slug"),
 			Tenant:      nestedStr(o, "tenant", "slug"),
 			Description: str(o, "description"), Tags: e.tags(o),
 		}
