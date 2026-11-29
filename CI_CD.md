@@ -278,8 +278,8 @@ the stale one) if the merge request sits for a while, and after adoption make ch
 YAML: the next apply reverts UI edits of any field the YAML declares.
 
 Why the job uses `git add -f`: `.gitignore` lists `/definitions/` and
-`/inventory/*`. Files already tracked stay tracked, but new ones — every
-`imported*.yaml` except the VMs' — are skipped by a plain `git add`. If you
+`/inventory/*`. Files already tracked stay tracked — an export that adds to one shows up
+as a change — but the new files it writes are skipped by a plain `git add`. If you
 export locally instead (`./netbox-gitops export`), add them with
 `git add -f definitions/ inventory/`.
 

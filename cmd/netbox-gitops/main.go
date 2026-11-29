@@ -98,6 +98,7 @@ func main() {
 	rootCmd.AddCommand(newPSUCommand())
 	rootCmd.AddCommand(newRackPowerCommand())
 	rootCmd.AddCommand(newExportCommand())
+	rootCmd.AddCommand(newTidyCommand())
 
 	if err := rootCmd.Execute(); err != nil {
 		os.Exit(1)

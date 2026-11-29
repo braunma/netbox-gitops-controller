@@ -41,9 +41,16 @@ Merging the files makes the next sync adopt those objects: it finds each one,
 stamps the gitops tag on it, and manages it from then on. For an object
 exported unchanged, the sync changes nothing else; run --dry-run to see that.
 
-Files are named imported*.yaml. An existing file is never overwritten: a
-later export writes next to it (imported-2.yaml, ...). --force overwrites, and
-only together with --out, because every file in the data directory counts as
+The files follow the layout of a hand-written repository. A shared definition
+(a tag, a role, a tenant) is added to the file that already holds that kind;
+racks, VLANs and prefixes go into their site's file (racks/<site>.yaml); a
+device type gets a file of its own; and the inventory is written as one file
+per site and device type (<site>-<device-type>.yaml), with what its devices
+share in "defaults". A file that exists is only ever added to, at the end of
+its list. Where that cannot be done safely — a list in flow style, defaults
+an exported object does not share — the objects are written next to it
+(<name>-2.yaml) and the report says why. --force overwrites instead, and only
+together with --out, because every file in the data directory counts as
 declared and replacing one would undeclare its objects. Nothing is written to
 NetBox: the export only reads.
 
@@ -116,6 +123,7 @@ func runExport(cmd *cobra.Command, args []string) error {
 
 	res, err := export.Export(c, export.Options{
 		Declared: &declared,
+		DataDir:  dataDir,
 		All:      exportAll,
 		Sites:    exportSites,
 		Progress: logger.Info,
@@ -197,29 +205,63 @@ func freePath(dir, rel string, taken map[string]bool) string {
 	}
 }
 
-// writeExport writes the files of an export under dir and prints what it
-// did. A file that already exists is left alone: the export is written next
-// to it under the next free name, so a later export adds to an earlier one
-// instead of replacing it. With force the existing file is overwritten.
-// reference marks an --all export, which is summarized as something to
-// compare against instead of something to merge.
-func writeExport(w io.Writer, dir string, res *export.Result, force, dryRun, reference bool) error {
+// plannedFile is what writing one file of an export comes to.
+type plannedFile struct {
+	path string
+	data []byte
+	note string
+}
+
+// planExport decides, for every file of an export, where under dir it goes.
+// A path that is free gets the file. A file that is there already gets the
+// objects added to its list (export.File.MergeInto), so that an export
+// extends the repository's own files; where that cannot be done safely — or
+// for a reference export, which is not for merging — the export is written
+// next to it under the next free name. With force the file is overwritten.
+func planExport(dir string, res *export.Result, force, reference bool) ([]plannedFile, error) {
 	// Two files of one export under one path would silently lose the first.
 	seen := make(map[string]bool, len(res.Files))
 	for _, f := range res.Files {
 		if seen[f.Path] {
-			return fmt.Errorf("the export holds two files named %s; nothing was written", f.Path)
+			return nil, fmt.Errorf("the export holds two files named %s; nothing was written", f.Path)
 		}
 		seen[f.Path] = true
 	}
-	targets := make([]string, len(res.Files))
+	plan := make([]plannedFile, len(res.Files))
 	taken := make(map[string]bool, len(res.Files))
 	for i, f := range res.Files {
-		targets[i] = f.Path
-		if !force {
-			targets[i] = freePath(dir, f.Path, taken)
+		plan[i] = plannedFile{path: f.Path, data: f.Data}
+		existing, err := os.ReadFile(filepath.Join(dir, f.Path)) // #nosec G304 -- a path of the export under the output directory
+		switch {
+		case force || os.IsNotExist(err):
+		case err != nil:
+			return nil, err
+		case reference:
+			plan[i].path = freePath(dir, f.Path, taken)
+			plan[i].note = fmt.Sprintf(" — %s exists and is kept", filepath.Base(f.Path))
+		default:
+			merged, why := f.MergeInto(existing)
+			if why == nil {
+				plan[i].data = merged
+				plan[i].note = " — added to the existing file"
+				break
+			}
+			plan[i].path = freePath(dir, f.Path, taken)
+			plan[i].note = fmt.Sprintf(" — not added to %s: %s", filepath.Base(f.Path), why)
 		}
-		taken[targets[i]] = true
+		taken[plan[i].path] = true
+	}
+	return plan, nil
+}
+
+// writeExport writes the files of an export under dir and prints what it
+// did; see planExport for where each one goes. reference marks an --all
+// export, which is summarized as something to compare against instead of
+// something to merge.
+func writeExport(w io.Writer, dir string, res *export.Result, force, dryRun, reference bool) error {
+	plan, err := planExport(dir, res, force, reference)
+	if err != nil {
+		return err
 	}
 
 	verb := "Wrote"
@@ -232,20 +274,17 @@ func writeExport(w io.Writer, dir string, res *export.Result, force, dryRun, ref
 		fmt.Fprintf(w, "%s %d file(s) under %s:\n", verb, len(res.Files), dir)
 	}
 	for i, f := range res.Files {
-		p := filepath.Join(dir, targets[i])
+		p := filepath.Join(dir, plan[i].path)
 		if !dryRun {
 			if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 				return err
 			}
-			if err := os.WriteFile(p, f.Data, 0o600); err != nil {
+			// 0o600 is for a new file; one that exists keeps its mode.
+			if err := os.WriteFile(p, plan[i].data, 0o600); err != nil {
 				return err
 			}
 		}
-		note := ""
-		if targets[i] != f.Path {
-			note = fmt.Sprintf(" — %s exists and is kept", filepath.Base(f.Path))
-		}
-		fmt.Fprintf(w, "  %s (%d %s)%s\n", targets[i], f.Objects, f.Kind, note)
+		fmt.Fprintf(w, "  %s (%d %s)%s\n", plan[i].path, f.Objects, f.Kind, plan[i].note)
 	}
 
 	fmt.Fprintln(w)

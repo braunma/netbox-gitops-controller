@@ -252,3 +252,16 @@ func TestPSUWriteAssumedBays(t *testing.T) {
 	printWritten(&b, lines)
 	wantLines(t, b.String(), "✓ poweredge-xe9680: added 6 PSU bays to "+typeFile+" — a guess")
 }
+
+// A file that is one device type, not a list of one: the loader reads it, and
+// exports before the layout change wrote every device type that way.
+func TestAddToDeviceTypeSingleObjectFile(t *testing.T) {
+	file := "# Exported.\nmodel: PowerEdge R660\nslug: poweredge-r660\nmanufacturer: Dell\ninterfaces:\n  - name: idrac\n    type: 1000base-t\n"
+	got, err := addToDeviceType([]byte(file), "poweredge-r660", bayBlock, "# PSUs")
+	if err != nil {
+		t.Fatalf("addToDeviceType() error = %v", err)
+	}
+	if !strings.HasPrefix(string(got), file+"# PSUs\nmodule_bays:\n") {
+		t.Errorf("the block was not added at the end:\n%s", got)
+	}
+}

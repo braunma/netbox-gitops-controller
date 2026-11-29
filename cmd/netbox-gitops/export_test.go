@@ -9,14 +9,15 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/export"
 )
 
 func sampleExport() *export.Result {
 	return &export.Result{
 		Files: []export.File{
-			{Path: "definitions/sites/imported.yaml", Kind: "site", Objects: 1, Data: []byte("- name: A\n  slug: a\n")},
-			{Path: "inventory/hardware/active/imported-a.yaml", Kind: "device", Objects: 1, Data: []byte("- name: d\n")},
+			{Path: "definitions/sites/sites.yaml", Kind: "site", Objects: 1, Data: []byte("- name: A\n  slug: a\n")},
+			{Path: "inventory/hardware/active/a-box.yaml", Kind: "device", Objects: 1, Data: []byte("- name: d\n")},
 		},
 		Exported: map[string]int{"site": 1, "device": 1},
 		Warnings: []string{"something was left out"},
@@ -40,11 +41,12 @@ func TestWriteExportWritesEveryFile(t *testing.T) {
 	}
 }
 
-// An existing file is never replaced: the export is written next to it, so a
-// second export adds to a merged first one instead of undeclaring its objects.
+// An existing file is never replaced. One the export cannot add to (here: not
+// a list) is kept, and the export is written next to it, so nothing that is
+// declared gets undeclared.
 func TestWriteExportKeepsExistingFiles(t *testing.T) {
 	dir := t.TempDir()
-	existing := filepath.Join(dir, "inventory/hardware/active/imported-a.yaml")
+	existing := filepath.Join(dir, "inventory/hardware/active/a-box.yaml")
 	if err := os.MkdirAll(filepath.Dir(existing), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func TestWriteExportKeepsExistingFiles(t *testing.T) {
 	if err := writeExport(&dry, dir, sampleExport(), false, true, false); err != nil {
 		t.Fatalf("writeExport(dry-run) error = %v", err)
 	}
-	if !strings.Contains(dry.String(), "imported-a-2.yaml") {
+	if !strings.Contains(dry.String(), "a-box-2.yaml") {
 		t.Errorf("dry run does not name the file it would write:\n%s", dry.String())
 	}
 
@@ -66,7 +68,7 @@ func TestWriteExportKeepsExistingFiles(t *testing.T) {
 	if got, _ := os.ReadFile(existing); string(got) != "mine" {
 		t.Errorf("existing file was changed to %q", got)
 	}
-	next := filepath.Join(dir, "inventory/hardware/active/imported-a-2.yaml")
+	next := filepath.Join(dir, "inventory/hardware/active/a-box-2.yaml")
 	if got, err := os.ReadFile(next); err != nil || string(got) != "- name: d\n" {
 		t.Errorf("%s = %q, %v; want the export next to the existing file", next, got, err)
 	}
@@ -140,4 +142,46 @@ func TestReferenceExportIsNotPresentedAsSomethingToMerge(t *testing.T) {
 	if !strings.Contains(out.String(), "Do not merge these files") || strings.Contains(out.String(), "open the merge request") {
 		t.Errorf("a reference export must say it is not for merging:\n%s", out.String())
 	}
+}
+
+// An export adds to the repository's own files: a tag NetBox holds lands in
+// the tags file that is there, below what it declares, and a second run of
+// the same export — the objects now declared — has nothing left to add.
+func TestWriteExportAddsToExistingFiles(t *testing.T) {
+	dir := t.TempDir()
+	tags := filepath.Join(dir, "definitions/extras/tags.yaml")
+	mine := "# Our tags.\n- name: \"Production\"\n  slug: \"production\"\n"
+	if err := os.MkdirAll(filepath.Dir(tags), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tags, []byte(mine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res, err := export.Export(tagLister{}, export.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := writeExport(&out, dir, res, false, false, false); err != nil {
+		t.Fatalf("writeExport() error = %v", err)
+	}
+	got, _ := os.ReadFile(tags)
+	if !strings.HasPrefix(string(got), mine) || !strings.Contains(string(got), "slug: blue") {
+		t.Errorf("tags.yaml was not added to:\n%s", got)
+	}
+	if !strings.Contains(out.String(), "definitions/extras/tags.yaml (1 tag) — added to the existing file") {
+		t.Errorf("the report does not say the file was added to:\n%s", out.String())
+	}
+	if entries, _ := os.ReadDir(filepath.Dir(tags)); len(entries) != 1 {
+		t.Errorf("wrote %d files next to tags.yaml, want none", len(entries)-1)
+	}
+}
+
+type tagLister struct{}
+
+func (tagLister) List(path string, _ map[string]interface{}) ([]client.Object, error) {
+	if path == "/api/extras/tags/" {
+		return []client.Object{{"id": 1.0, "name": "Blue", "slug": "blue", "color": "0000ff"}}, nil
+	}
+	return nil, nil
 }

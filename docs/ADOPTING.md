@@ -43,16 +43,58 @@ Then:
 3. Open the merge request. After it is applied the objects are managed like
    any other, **including deletion by `--prune`** once removed from the YAML.
 
-Running `export` again only writes what is still undeclared. It never
-overwrites a file: where one exists, the new export is written next to it
-(`imported-2.yaml`), so a second site's shared definitions land beside the
-first run's. `--force` overwrites and is only accepted with `--out` pointing
-outside the data directory, because replacing a file there would undeclare
-its objects. Objects that share the identity a sync matches on (two devices of
+**Where the files go.** The export follows the layout of a hand-written
+repository, so it adds to yours instead of standing next to it:
+
+| What | File |
+|---|---|
+| Tags, roles, tenants, VRFs and the other shared definitions | The file that already holds that kind, when one file holds all of it; else `definitions/<folder>/<folder>.yaml` (`extras/tags.yaml` for tags). |
+| Racks, VLANs, VLAN groups, prefixes | One file per site: the one that holds that site's objects already, else `definitions/racks/<site>.yaml` and so on. |
+| Device types | One file each, `<slug>.yaml`, in the folder that holds the types of your other devices with the same role (`device_types/servers/`), else in `definitions/device_types/`. |
+| Module types | The file that holds your module types, when it is one; else one file each. |
+| Devices | `inventory/hardware/active/<site>-<device-type>.yaml` (`passive/` for patch panels): one file per site and model. |
+| Virtual machines | `inventory/virtual/<cluster>.yaml`. |
+
+A new file with several objects states what they share once, in `defaults`
+(a site's racks their `site` and `u_height`; the servers of one model their
+`site`, `device_type`, `role` and, when it is the same, `rack`).
+
+A file that exists is only ever added to: the objects go at the end of its
+list, under a comment that says where they come from, and nothing that is
+there is rewritten. Under a file's `defaults` an object leaves out what it has
+with the same value and keeps what it has differently. Where adding is not
+safe — the list is in flow style (`[a, b]`), the file is a single object, or
+its `defaults` set something the object does not have (a `tenant`, shared
+`tags`, an `interfaces` block), which a sync would then write to NetBox — the
+objects are written next to the file (`<name>-2.yaml`) and the report says
+why. So a file name that is taken is never a reason for an export to fail or
+to replace anything.
+
+**Files of an earlier export.** Before this layout an export wrote files of
+its own: `imported.yaml` in every definitions folder, `imported-<site>.yaml`
+for the inventory, an `imported/` folder for device and module types.
+`netbox-gitops tidy` sorts those into the layout above, when you want it to:
+
+```bash
+./netbox-gitops tidy --dry-run   # what would move; touches nothing
+./netbox-gitops tidy             # move it, then review `git diff` and open a merge request
+```
+
+Objects are moved as they are written, so a comment, a field corrected by
+hand and the lines `psu --write` or `rackpower --write` added all stay. A
+device type goes into the folder (`servers/`, `switches/`) that holds the
+types of the other devices with the same role, when that is one folder. It
+reads and writes YAML only. Before it writes, it does the move on a copy,
+loads the copy before and after and compares every object field by field; it
+writes nothing unless they are the same. So the merge request's plan is
+empty: no object changes, only the file it is in. A file it cannot move
+whole (one rearranged by hand into `defaults:`) is left and named.
+
+Running `export` again only writes what is still undeclared. `--force`
+overwrites and is only accepted with `--out` pointing outside the data
+directory, because replacing a file there would undeclare its objects. Objects that share the identity a sync matches on (two devices of
 one name at a site, a VID twice at a site, a VRF name twice) are reported and
-left out. Devices go to one
-`imported-<site>.yaml` per site, device and module types to one file each under
-an `imported/` directory. Nothing is written to NetBox.
+left out. Nothing is written to NetBox.
 
 **What is not exported, or exported with a caveat.** Each case is reported,
 except the first row:

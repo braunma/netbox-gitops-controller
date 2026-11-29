@@ -45,7 +45,7 @@ func (e *exporter) exportIPAddresses() {
 		out = append(out, a)
 	}
 	sortBy(out, func(a *models.IPAddress) string { return a.VRF + "/" + a.Address })
-	e.addFile(defsPath("ip_addresses"), kindIPAddress, out, len(out), "")
+	e.addFile(e.defsFile(kindIPAddress, "ip_addresses", ""), kindIPAddress, out)
 }
 
 // exportDefinitions exports everything under definitions/.
@@ -91,7 +91,7 @@ func (e *exporter) exportTags() {
 		})
 	}
 	sortBy(out, func(t *models.Tag) string { return t.Slug })
-	e.addFile(defsPath("extras"), kindTag, out, len(out), "")
+	e.addFile(e.defsFile(kindTag, "extras", ""), kindTag, out)
 }
 
 func (e *exporter) exportCustomFields() {
@@ -118,7 +118,7 @@ func (e *exporter) exportCustomFields() {
 		out = append(out, cf)
 	}
 	sortBy(out, func(c *models.CustomField) string { return c.Name })
-	e.addFile(defsPath("custom_fields"), kindCustomField, out, len(out), "")
+	e.addFile(e.defsFile(kindCustomField, "custom_fields", ""), kindCustomField, out)
 }
 
 func stringList(v interface{}) []string {
@@ -147,7 +147,7 @@ func (e *exporter) exportRoles() {
 		})
 	}
 	sortBy(out, func(r *models.Role) string { return r.Slug })
-	e.addFile(defsPath("roles"), kindRole, out, len(out), "")
+	e.addFile(e.defsFile(kindRole, "roles", ""), kindRole, out)
 }
 
 func (e *exporter) exportPlatforms() {
@@ -165,7 +165,7 @@ func (e *exporter) exportPlatforms() {
 		})
 	}
 	sortBy(out, func(p *models.Platform) string { return p.Slug })
-	e.addFile(defsPath("platforms"), kindPlatform, out, len(out), "")
+	e.addFile(e.defsFile(kindPlatform, "platforms", ""), kindPlatform, out)
 }
 
 func (e *exporter) exportTenancy() {
@@ -183,7 +183,7 @@ func (e *exporter) exportTenancy() {
 		})
 	}
 	sortBy(groups, func(g *models.TenantGroup) string { return g.Slug })
-	e.addFile(defsPath("tenant_groups"), kindTenantGroup, groups, len(groups), "")
+	e.addFile(e.defsFile(kindTenantGroup, "tenant_groups", ""), kindTenantGroup, groups)
 
 	var tenants []*models.Tenant
 	for _, o := range e.data["tenancy/tenants"] {
@@ -199,7 +199,7 @@ func (e *exporter) exportTenancy() {
 		})
 	}
 	sortBy(tenants, func(t *models.Tenant) string { return t.Slug })
-	e.addFile(defsPath("tenants"), kindTenant, tenants, len(tenants), "")
+	e.addFile(e.defsFile(kindTenant, "tenants", ""), kindTenant, tenants)
 }
 
 func (e *exporter) exportSites() {
@@ -224,7 +224,7 @@ func (e *exporter) exportSites() {
 		})
 	}
 	sortBy(out, func(s *models.Site) string { return s.Slug })
-	e.addFile(defsPath("sites"), kindSite, out, len(out), "")
+	e.addFile(e.defsFile(kindSite, "sites", ""), kindSite, out)
 }
 
 // rackRef is what a device's `rack` says for a rack: the slug the repository
@@ -263,7 +263,7 @@ func (e *exporter) exportRacks() {
 		out = append(out, r)
 	}
 	sortBy(out, func(r *models.Rack) string { return r.SiteSlug + "/" + r.Name })
-	e.addFile(defsPath("racks"), kindRack, out, len(out), "")
+	addBySite(e, kindRack, "racks", out, func(r *models.Rack) string { return r.SiteSlug })
 }
 
 func (e *exporter) exportVRFs() {
@@ -296,7 +296,7 @@ func (e *exporter) exportVRFs() {
 		})
 	}
 	sortBy(out, func(v *models.VRF) string { return v.Name })
-	e.addFile(defsPath("vrfs"), kindVRF, out, len(out), "")
+	e.addFile(e.defsFile(kindVRF, "vrfs", ""), kindVRF, out)
 }
 
 func (e *exporter) exportVLANGroups() {
@@ -334,7 +334,7 @@ func (e *exporter) exportVLANGroups() {
 		out = append(out, g)
 	}
 	sortBy(out, func(g *models.VLANGroup) string { return g.Slug })
-	e.addFile(defsPath("vlan_groups"), kindVLANGroup, out, len(out), "")
+	addBySite(e, kindVLANGroup, "vlan_groups", out, func(g *models.VLANGroup) string { return g.SiteSlug })
 }
 
 func (e *exporter) exportVLANs() {
@@ -385,7 +385,7 @@ func (e *exporter) exportVLANs() {
 		e.warn("%s without a site were not exported: this repository declares VLANs per site", plural(noSite, "VLAN"))
 	}
 	sortBy(out, func(v *models.VLAN) string { return v.SiteSlug + "/" + strconv.Itoa(10000+v.VID) })
-	e.addFile(defsPath("vlans"), kindVLAN, out, len(out), "")
+	addBySite(e, kindVLAN, "vlans", out, func(v *models.VLAN) string { return v.SiteSlug })
 }
 
 func (e *exporter) exportPrefixes() {
@@ -431,7 +431,7 @@ func (e *exporter) exportPrefixes() {
 		out = append(out, pr)
 	}
 	sortBy(out, func(p *models.Prefix) string { return p.VRFName + "/" + p.Prefix })
-	e.addFile(defsPath("prefixes"), kindPrefix, out, len(out), "")
+	addBySite(e, kindPrefix, "prefixes", out, func(p *models.Prefix) string { return p.SiteSlug })
 }
 
 // indexModuleTypeRefs decides how a module refers to each module type: by
@@ -495,13 +495,27 @@ func (e *exporter) exportModuleTypes() {
 		mt.Interfaces, mt.FrontPorts, mt.RearPorts = c.Interfaces, c.FrontPorts, c.RearPorts
 		mt.ConsolePorts, mt.ConsoleServerPorts = c.ConsolePorts, c.ConsoleServerPorts
 		mt.PowerPorts, mt.PowerOutlets, mt.ModuleBays = c.PowerPorts, c.PowerOutlets, c.ModuleBays
-		e.addFile(path.Join("definitions/module_types", FileStem, fileName(mfg)+"-"+fileName(slug)+".yaml"),
-			kindModuleType, mt, 1, "")
+		// Into the file that holds the module types, when there is one;
+		// else a file of its own, like a device type.
+		p := e.declared.home(kindModuleType, "")
+		if p == "" {
+			p = path.Join("definitions/module_types", fileName(mfg)+"-"+fileName(slug)+".yaml")
+		}
+		e.addFile(p, kindModuleType, []*models.ModuleType{mt})
 	}
 }
 
 func (e *exporter) exportDeviceTypes() {
 	tmpl := e.templatesBy("device_type")
+	// The roles of the devices of each type decide its folder.
+	roles := map[int]map[string]bool{}
+	for _, d := range e.data["dcim/devices"] {
+		dt := nestedID(d, "device_type")
+		if roles[dt] == nil {
+			roles[dt] = map[string]bool{}
+		}
+		roles[dt][deviceRole(d)] = true
+	}
 	for _, o := range e.data["dcim/device-types"] {
 		slug := str(o, "slug")
 		if e.declared.has(kindDeviceType, slug) {
@@ -525,8 +539,10 @@ func (e *exporter) exportDeviceTypes() {
 		dt.ConsolePorts, dt.ConsoleServerPorts = c.ConsolePorts, c.ConsoleServerPorts
 		dt.PowerPorts, dt.PowerOutlets, dt.ModuleBays = c.PowerPorts, c.PowerOutlets, c.ModuleBays
 		dt.DeviceBays = c.DeviceBays
-		e.addFile(path.Join("definitions/device_types", FileStem, fileName(slug)+".yaml"),
-			kindDeviceType, dt, 1, "")
+		// A list of one, like the hand-written files: that is the form the
+		// commands that edit a device type file (psu --write) look for.
+		e.addFile(path.Join(e.declared.deviceTypeDir(roles[idOf(o)]), fileName(slug)+".yaml"),
+			kindDeviceType, []*models.DeviceType{dt})
 	}
 }
 
@@ -690,7 +706,7 @@ func (e *exporter) exportClusterDefinitions() {
 		})
 	}
 	sortBy(types, func(t *models.ClusterType) string { return t.Slug })
-	e.addFile(defsPath("virtualization/cluster_types"), kindClusterType, types, len(types), "")
+	e.addFile(e.defsFile(kindClusterType, "virtualization/cluster_types", ""), kindClusterType, types)
 
 	var groups []*models.ClusterGroup
 	for _, o := range e.data["virtualization/cluster-groups"] {
@@ -704,7 +720,7 @@ func (e *exporter) exportClusterDefinitions() {
 		})
 	}
 	sortBy(groups, func(g *models.ClusterGroup) string { return g.Slug })
-	e.addFile(defsPath("virtualization/cluster_groups"), kindClusterGroup, groups, len(groups), "")
+	e.addFile(e.defsFile(kindClusterGroup, "virtualization/cluster_groups", ""), kindClusterGroup, groups)
 
 	var clusters []*models.Cluster
 	for _, o := range e.data["virtualization/clusters"] {
@@ -728,5 +744,5 @@ func (e *exporter) exportClusterDefinitions() {
 		})
 	}
 	sortBy(clusters, func(c *models.Cluster) string { return c.Name })
-	e.addFile(defsPath("virtualization/clusters"), kindCluster, clusters, len(clusters), "")
+	e.addFile(e.defsFile(kindCluster, "virtualization/clusters", ""), kindCluster, clusters)
 }

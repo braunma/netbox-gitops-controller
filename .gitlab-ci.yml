@@ -657,14 +657,6 @@ netbox_export:
         exit "${STATUS}"
       fi
 
-      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
-        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download the exported files from the job artifacts."
-        exit 0
-      fi
-
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -B "${EXPORT_BRANCH}"
       # -f: /definitions/ and /inventory/* are in .gitignore, so a plain
       # `git add` would silently leave every new exported file out of the MR.
       # This is a fresh clone, so the only untracked files there are the
@@ -674,6 +666,18 @@ netbox_export:
       for d in definitions inventory; do
         if [ -d "$d" ]; then git add -f -- "$d/"; fi
       done
+      # The export adds to the repository's own files as well as writing new
+      # ones, so the change is kept as a patch rather than as a list of files.
+      git diff --cached > export.patch
+
+      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
+        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download export.patch from the job artifacts and apply it with git apply."
+        exit 0
+      fi
+
+      git config user.email "gitops-bot@example.com"
+      git config user.name "NetBox GitOps"
+      git checkout -q -B "${EXPORT_BRANCH}"
       git commit -q -F - <<MSG
       chore(export): adopt objects that already exist in NetBox
 
@@ -698,10 +702,7 @@ netbox_export:
       - export-report.txt
       - export-reference-report.txt
       - export-reference/
-      - definitions/**/imported*.yaml
-      - definitions/**/imported/
-      - inventory/**/imported*.yaml
-      - inventory/**/imported/
+      - export.patch
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

@@ -53,7 +53,7 @@ ${FIX} snapshot "${WORK}/before.json" >/dev/null
 echo ">>> export"
 "${BIN}" export --data-dir "${DIR}" --detailed-exitcode >"${WORK}/export.log" 2>&1
 rc=$?
-if [ "${rc}" = "2" ]; then ok "export wrote files" "$(grep -c 'imported' "${WORK}/export.log") file(s)"; else fail "export wrote files" "exit ${rc}, see ${WORK}/export.log"; fi
+if [ "${rc}" = "2" ]; then ok "export wrote files" "$(grep -cE '^  (definitions|inventory)/' "${WORK}/export.log") file(s)"; else fail "export wrote files" "exit ${rc}, see ${WORK}/export.log"; fi
 ${FIX} snapshot "${WORK}/after-export.json" >/dev/null
 if ${FIX} compare "${WORK}/before.json" "${WORK}/after-export.json" >"${WORK}/cmp-export.txt"; then
   ok "export wrote nothing to NetBox"
@@ -117,7 +117,7 @@ esac
 # Both addresses of srv-01's eth0 are declared now, as ips.
 if grep -rq '10.0.0.11/24' "${DIR}/inventory"; then ok "the second address of an interface is exported"; else fail "the second address of an interface is exported" "not in the YAML"; fi
 for f in rirs aggregates asns route_targets ip_ranges ip_addresses; do
-  if ls "${DIR}/definitions/${f}"/imported*.yaml >/dev/null 2>&1; then ok "exported definitions/${f}"; else fail "exported definitions/${f}" "no file"; fi
+  if ls "${DIR}/definitions/${f}/${f}.yaml" >/dev/null 2>&1; then ok "exported definitions/${f}"; else fail "exported definitions/${f}" "no file"; fi
 done
 if grep -rq 'name: "ssh"\|name: ssh' "${DIR}/inventory"; then ok "a device service is exported"; else fail "a device service is exported" "not in the YAML"; fi
 
