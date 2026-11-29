@@ -48,7 +48,10 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 		return err
 	}
 	if len(ports) == 0 {
-		if device.Power != nil && len(templates) == 0 {
+		// In a dry run the PSU modules this sync would install are not there
+		// yet, and their ports with them.
+		pending := dr.client.IsDryRun() && len(device.Modules) > 0
+		if device.Power != nil && len(templates) == 0 && !pending {
 			dr.logger.Warning("%s declares power but has no power ports in NetBox; install its PSU modules or give device type %s power_ports",
 				device.Name, device.DeviceTypeSlug)
 		}
@@ -106,7 +109,10 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 		tmpl := templates[name]
 		draw := desiredDraw(device.Power, tmpl, portDraw{})
 		if draw.maximum > 0 && draw.allocated > draw.maximum {
-			draw.allocated = 0 // validated on both sides; only a mix of the two can get here
+			// Validated on both sides; only a mix of the two can get here.
+			dr.logger.Warning("%s %s: allocated_draw %d W would exceed maximum_draw %d W; created without an allocated draw. Declare both in the device's power block.",
+				device.Name, name, draw.allocated, draw.maximum)
+			draw.allocated = 0
 		}
 		payload := map[string]interface{}{"device": deviceID, "name": name}
 		if tmpl.Type != "" {
@@ -124,7 +130,9 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 		if _, err := dr.client.Create("dcim", "power-ports", payload); err != nil {
 			return fmt.Errorf("failed to create power port %s: %w", name, err)
 		}
-		dr.logger.Success("  + %s: created power port %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		if !dr.client.IsDryRun() { // a dry run has logged the request it did not send
+			dr.logger.Success("  + %s: created power port %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		}
 	}
 	return nil
 }

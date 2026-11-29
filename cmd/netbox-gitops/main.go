@@ -96,6 +96,7 @@ func main() {
 	rootCmd.AddCommand(newCollectCommand())
 	rootCmd.AddCommand(newIngestCommand())
 	rootCmd.AddCommand(newScanCommand())
+	rootCmd.AddCommand(newPSUCommand())
 	rootCmd.AddCommand(newExportCommand())
 
 	if err := rootCmd.Execute(); err != nil {

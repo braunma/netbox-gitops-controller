@@ -40,6 +40,8 @@ func TestPortDraw(t *testing.T) {
 		{"one PSU", HardwareFacts{PSUCount: 1, PSUCapacityWatts: 750, PowerPeakWatts: 300}, 750, 300},
 		{"no peak: the current draw stands in",
 			HardwareFacts{PSUCount: 2, PSUCapacityWatts: 1100, PowerConsumedWatts: 412}, 1100, 420},
+		{"2+1: no value is right for both feeds, so none is derived",
+			HardwareFacts{PSUCount: 3, PSUCapacityWatts: 1400, PowerPeakWatts: 900}, 1400, 0},
 		{"no PSU data: allocated only", HardwareFacts{PowerPeakWatts: 500}, 0, 500},
 		{"never above the rating",
 			HardwareFacts{PSUCount: 2, PSUCapacityWatts: 750, PowerPeakWatts: 900}, 750, 750},

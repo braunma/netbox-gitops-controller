@@ -76,6 +76,8 @@ host could not be scanned or is missing in NetBox.`,
 		"Prefix of the custom fields a scan owns; nothing outside it is ever written")
 	cmd.Flags().BoolVar(&scanPowerDraw, "power-draw", true,
 		"Set maximum_draw and allocated_draw on the power ports of devices whose YAML declares no power: block")
+	cmd.Flags().StringVar(&typeLibrary, "library", "",
+		"Clone of the community device type library to look up PSU parts the repository has no module type for (default: $"+libraryCloneEnv+")")
 	cmd.Flags().BoolVar(&scanStrict, "strict", false,
 		"Exit with code 1 when a selected host could not be scanned or is missing in NetBox")
 	return cmd
@@ -186,6 +188,18 @@ func runScan(cmd *cobra.Command, args []string) error {
 		devices[dev.Name] = dev
 	}
 	psus := psuContext{catalog: newPSUCatalog(dataset.ModuleTypes), deviceTypes: map[string]*models.DeviceType{}}
+	if root := resolveTypeLibrary(); root != "" {
+		lib, err := loader.LoadReferenceLibrary(root, isDell)
+		if err != nil {
+			logger.Error("Failed to read the library", err)
+			return err
+		}
+		types := make([]*models.ModuleType, 0, len(lib.ModuleTypes))
+		for _, mt := range lib.ModuleTypes {
+			types = append(types, mt.ModuleType)
+		}
+		psus.library = newPSUCatalog(types)
+	}
 	for _, dt := range dataset.DeviceTypes {
 		psus.deviceTypes[dt.Slug] = dt
 	}
@@ -262,14 +276,17 @@ func loadScanDataset(logger *utils.Logger) (loader.Dataset, error) {
 	return dataset, nil
 }
 
-// writeScanResult handles one host: it reports a failed scan, compares the
-// identity the BMC reported with the declared one, and writes the facts.
 // psuContext is what the PSU report needs from the dataset.
 type psuContext struct {
-	catalog     *psuCatalog
+	catalog *psuCatalog
+	// library is the catalog of the reference library (--library), nil
+	// without one. It names the module type for a part the repository lacks.
+	library     *psuCatalog
 	deviceTypes map[string]*models.DeviceType
 }
 
+// writeScanResult handles one host: it reports a failed scan, compares the
+// identity the BMC reported with the declared one, and writes the facts.
 func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, writer *facts.Writer, psus psuContext, totals *scanTotals, logger *utils.Logger) error {
 	target := result.Target
 	if result.Err != nil {
@@ -282,7 +299,7 @@ func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, wri
 			target.Device, target.Address, strings.Join(result.Incomplete, ", "))
 	}
 	reportIdentity(dev, result, logger)
-	for _, f := range reportPSUs(dev, psus.deviceTypes[dev.DeviceTypeSlug], result.Device.PowerSupplies, psus.catalog) {
+	for _, f := range reportPSUs(dev, psus.deviceTypes[dev.DeviceTypeSlug], result.Device.PowerSupplies, psus.catalog, psus.library) {
 		if f.warning {
 			logger.Warning("%s: %s", dev.Name, f.text)
 		} else {
@@ -331,13 +348,18 @@ func writeScanResult(result collectors.ScanResult, dev *models.DeviceConfig, wri
 }
 
 // writeScanPower sets the draw of the device's power ports from the scanned
-// PSUs, unless the YAML owns it. It returns the fields written. A failure is
-// reported and does not fail the device: the custom fields are already in.
+// PSUs, unless the YAML owns it. It returns the fields written, also those
+// written before a failure. A failure is reported and does not fail the
+// device: the custom fields are already in.
 func writeScanPower(result collectors.ScanResult, dev *models.DeviceConfig, report facts.Report, writer *facts.Writer, logger *utils.Logger) []facts.Change {
 	if !scanPowerDraw || report.Outcome == facts.Missing {
 		return nil
 	}
 	maximum, allocated := result.Device.HW.PortDraw()
+	if psus := result.Device.HW.PSUCount; psus > 2 && psus%2 == 1 && dev.Power == nil {
+		logger.Warning("%s: the BMC reports %d PSUs, which do not split evenly over two feeds; allocated_draw was not derived. Declare it in the device's power block.",
+			dev.Name, psus)
+	}
 	if maximum == 0 && allocated == 0 {
 		return nil
 	}
@@ -349,8 +371,9 @@ func writeScanPower(result collectors.ScanResult, dev *models.DeviceConfig, repo
 
 	power, err := writer.WritePowerDraw(report.DeviceID, maximum, allocated)
 	if err != nil {
+		// The ports before the failing one are written; report those.
 		logger.Warning("%s: power port draw not written: %v", dev.Name, err)
-		return nil
+		return power.Changes
 	}
 	if power.Ports == 0 {
 		logger.Warning("%s: the BMC reports %d PSU(s) but the device has no power ports in NetBox; install the PSU modules (see above) or give device type %s power_ports, then sync",

@@ -431,7 +431,9 @@ device, which is what NetBox adds up per PDU and power feed:
 The supplies are taken to be split evenly over two feeds, which is how Dell
 servers are cabled for redundancy: with two PSUs each port carries the whole
 server, with six (3+3) each carries a third. That is the load one feed has to
-take when the other fails. Every power port of the device gets the same
+take when the other fails. An odd number of supplies above one (2+1) does not
+split evenly, so no `allocated_draw` is derived and the scan says so; declare
+it in the device's `power:` block. Every power port of the device gets the same
 values; a PSU count that differs from the number of ports in NetBox is
 reported, because then the device type does not match the machine.
 
@@ -467,8 +469,13 @@ srv-01: the BMC reports PSUs the YAML does not install. Add to the device's modu
     - { name: "PSU-2", module_type: "TODO", serial: "CN1797283R0ABD" } # 01CW9GA05, PWR SPLY,1100W — no module type for it in this repository; copy the file for 1CW9G from devicetype-library module-types/Dell/ into definitions/module_type_library/Dell/
 ```
 
+With `--library <clone of devicetype-library>` a part the repository has no
+module type for is looked up there, and the line names the library's module
+type; `netbox-gitops psu --library <clone> --write` then copies its file in
+(see [Adding PSUs step by step](WRITING_YAML.md#adding-psus-step-by-step)).
+
 A declared module that is a different part, or sits in a bay the iDRAC
-reports empty, is a mismatch, reported the way a serial is:
+reports empty or does not list, is a mismatch, reported the way a serial is:
 
 ```
 ⚠ srv-01: PSU-2 MISMATCH — the YAML installs 0CMPGMA03, the BMC reports part 07DWXYA02 (PWR SPLY,1400W,RDNT). Nothing was changed; correct the YAML or check the machine.
@@ -477,8 +484,11 @@ reports empty, is a mismatch, reported the way a serial is:
 Parts are matched on Dell's five-character part number, so the iDRAC's
 `07DWXYA02` matches a module type named `7DWXY` as well as one named
 `07DWXYA01` (another revision of the same part; an exact match is suggested
-first). Only module types of manufacturer Dell take part. A module type whose
-model and part number are not Dell part numbers is not compared.
+first). The leading zero and the revision are each optional. Only module
+types of manufacturer Dell (also declared as "Dell EMC" or "Dell Inc.") take
+part. A module type whose model and part number are not Dell part numbers is
+not compared, and a reported part that is not shaped like one is named
+instead of being passed over.
 
 ### Serial and service tag are compared, not written
 

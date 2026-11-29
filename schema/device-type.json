@@ -808,6 +808,7 @@
       "additionalProperties": false,
       "properties": {
         "allocated_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "description": {
@@ -817,6 +818,7 @@
           "type": "string"
         },
         "maximum_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "name": {
@@ -835,6 +837,7 @@
       "additionalProperties": false,
       "properties": {
         "allocated_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "description": {
@@ -844,6 +847,7 @@
           "type": "string"
         },
         "maximum_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "name": {

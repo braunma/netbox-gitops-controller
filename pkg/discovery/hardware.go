@@ -70,6 +70,10 @@ func GPUSummary(gpus []GPU) string {
 //     PSUs each port carries the whole server, with six each carries a third.
 //     That is the load each feed must be able to take when the other fails.
 //
+// An odd number of supplies above one (2+1, 3+2) does not split evenly, and
+// every port gets the same value, so no single value is right for both
+// feeds: allocated is then 0 and the caller says so.
+//
 // Without a recorded peak the current draw stands in for it. The allocated
 // draw never exceeds the maximum, which NetBox would refuse.
 func (h HardwareFacts) PortDraw() (maximum, allocated int) {
@@ -79,7 +83,7 @@ func (h HardwareFacts) PortDraw() (maximum, allocated int) {
 	if load == 0 {
 		load = h.PowerConsumedWatts
 	}
-	if load > 0 {
+	if load > 0 && !(h.PSUCount > 2 && h.PSUCount%2 == 1) {
 		perFeed := h.PSUCount / 2
 		if perFeed < 1 {
 			perFeed = 1

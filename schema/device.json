@@ -1366,9 +1366,11 @@
       "additionalProperties": false,
       "properties": {
         "allocated_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "maximum_draw": {
+          "minimum": 0,
           "type": "integer"
         }
       },
@@ -1378,9 +1380,11 @@
       "additionalProperties": false,
       "properties": {
         "allocated_draw": {
+          "minimum": 0,
           "type": "integer"
         },
         "maximum_draw": {
+          "minimum": 0,
           "type": "integer"
         }
       },

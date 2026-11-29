@@ -361,7 +361,11 @@ func (s *IDRACScanner) readPower(ctx context.Context, client *redfishClient, dev
 	for i, psu := range power.PowerSupplies {
 		// An empty bay is listed too. A supply that is installed but failed
 		// or unplugged still counts: it is in the chassis and has a feed.
-		present := psu.Status.State != "Absent"
+		// Some firmware gives an empty bay no state at all; nothing else
+		// about it is reported then either.
+		blank := psu.Status.State == "" && strings.TrimSpace(psu.PartNumber) == "" &&
+			strings.TrimSpace(psu.SerialNumber) == "" && psu.PowerCapacityWatts == 0
+		present := psu.Status.State != "Absent" && !blank
 		dev.PowerSupplies = append(dev.PowerSupplies, discovery.PowerSupply{
 			Slot:          psuSlot(psu.MemberID, i),
 			Present:       present,

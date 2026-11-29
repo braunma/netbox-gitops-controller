@@ -81,6 +81,15 @@ func KindForPath(rel string) (Kind, bool) {
 	return best, found
 }
 
+// minimums names, per model field, the smallest value the loader accepts, so
+// the editor refuses a negative number of watts as the loader does.
+var minimums = map[string]int{
+	"PowerDraw.maximum_draw":           0,
+	"PowerDraw.allocated_draw":         0,
+	"PowerPortTemplate.maximum_draw":   0,
+	"PowerPortTemplate.allocated_draw": 0,
+}
+
 // enums names, per model field, the list of values the loader accepts, so the
 // editor can offer them. The lists are the ones validation uses.
 var enums = map[string][]string{
@@ -342,7 +351,11 @@ func (g *generator) typeSchema(t reflect.Type, owner reflect.Type, key string, v
 	case reflect.Bool:
 		return map[string]interface{}{"type": "boolean"}
 	case reflect.Int, reflect.Int64, reflect.Int32:
-		return map[string]interface{}{"type": "integer"}
+		out := map[string]interface{}{"type": "integer"}
+		if m, ok := minimums[owner.Name()+"."+key]; ok {
+			out["minimum"] = m
+		}
+		return out
 	case reflect.Float64, reflect.Float32:
 		return map[string]interface{}{"type": "number"}
 	case reflect.Map:
