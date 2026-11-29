@@ -320,6 +320,7 @@ e2e:
     - tests/e2e/repo-data.sh
     - echo "🔁 IPAM through its lifecycle: renames, change-based and full syncs, drift, every prune path..."
     - tests/e2e/ipam.sh
+    - tests/e2e/tags.sh
   rules:
     - if: $RUN_E2E != "true"
       when: never

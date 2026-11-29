@@ -50,7 +50,8 @@ func reconcilePower(t *testing.T, c *client.NetBoxClient, dev *models.DeviceConf
 }
 
 // Without a power block, the template fills what NetBox holds nothing for and
-// the missing PSU is created; a second run changes nothing.
+// the missing PSU is created; both carry the managed tag afterwards, and a
+// second run changes nothing.
 func TestPowerPortsFromTemplate(t *testing.T) {
 	f, c := newFakeNetBox(t)
 	seedPowerDevice(t, f, c, nil, nil)
@@ -65,8 +66,12 @@ func TestPowerPortsFromTemplate(t *testing.T) {
 			t.Errorf("%s maximum_draw = %v, want 1100 from the template", name, ports[name]["maximum_draw"])
 		}
 	}
-	if ports["PSU2"]["tags"] != nil {
-		t.Errorf("PSU2 was created with tags %v; a template port must not be prunable", ports["PSU2"]["tags"])
+	// PSU2 is created with the managed tag; PSU1, which NetBox created
+	// untagged with the device, gets it added.
+	for _, name := range []string{"PSU1", "PSU2"} {
+		if !cableHasTag(ports[name], c.ManagedTagID()) {
+			t.Errorf("%s has tags %v, want the managed tag", name, ports[name]["tags"])
+		}
 	}
 
 	f.resetMutations()
@@ -120,7 +125,7 @@ func TestPowerPortsPartialYAML(t *testing.T) {
 }
 
 // A module bay the device type gained after the device was created is
-// created from the template, untagged, and the module goes into it. A bay
+// created from the template, tagged, and the module goes into it. A bay
 // the type does not define is still skipped.
 func TestModuleIntoBayAddedToTheTypeLater(t *testing.T) {
 	f, c := newFakeNetBox(t)
@@ -150,8 +155,8 @@ func TestModuleIntoBayAddedToTheTypeLater(t *testing.T) {
 	if len(bays) != 1 || bays[0]["name"] != "PSU-1" || bays[0]["position"] != "1" {
 		t.Fatalf("module bays = %v; want PSU-1 at position 1 only", bays)
 	}
-	if bays[0]["tags"] != nil {
-		t.Errorf("PSU-1 was created with tags %v; a template bay must not be prunable", bays[0]["tags"])
+	if !cableHasTag(bays[0], c.ManagedTagID()) {
+		t.Errorf("PSU-1 was created with tags %v, want the managed tag", bays[0]["tags"])
 	}
 	modules := f.objects("dcim", "modules")
 	if len(modules) != 1 || utils.GetIDFromObject(modules[0]["module_bay"]) != utils.GetIDFromObject(bays[0]) {
