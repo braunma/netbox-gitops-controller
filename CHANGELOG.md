@@ -150,6 +150,19 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **Power ports, bays and other template components now carry the `gitops`
+  tag.** NetBox creates a device's power ports, power outlets, console
+  ports, module bays, device bays and template interfaces itself, untagged,
+  and the ones the sync created (a PSU or bay added to a device type later)
+  were left untagged on purpose. A managed device therefore showed PSUs and
+  bays that looked unmanaged. The sync now tags them and keeps any tag they
+  already have. **On upgrade** the first full sync reports one update per
+  such component; the next has nothing to do. No prune deletes them because
+  of the tag: power ports, outlets, console ports and bays are not pruned,
+  and a port of the device type is kept by every prune. One consequence: an
+  interface removed from a device type's `interfaces:` is now an orphan on
+  the devices that have it, and a full `--prune` deletes it there.
+
 - **Review fixes to the power draw and PSU report.** `scan` no longer
   derives an `allocated_draw` for an odd number of PSUs (2+1), where every
   port got the whole load; it says so instead. PSU part numbers without the

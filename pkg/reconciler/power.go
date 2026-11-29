@@ -89,8 +89,8 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 }
 
 // createMissingPowerPorts creates the template ports the device does not have,
-// with the draw it should hold. They are created untagged, as NetBox would have
-// created them with the device, so a prune never takes them.
+// with the draw it should hold. They carry the managed tag like every other
+// object of the device; power ports are not pruned.
 func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models.DeviceConfig,
 	templates map[string]models.PowerPortTemplate, existing []client.Object) error {
 	have := make(map[string]bool, len(existing))
@@ -127,6 +127,7 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 		for field, v := range draw.diff(portDraw{}) {
 			payload[field] = v
 		}
+		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
 		if _, err := dr.client.Create("dcim", "power-ports", payload); err != nil {
 			return fmt.Errorf("failed to create power port %s: %w", name, err)
 		}

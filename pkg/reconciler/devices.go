@@ -88,7 +88,8 @@ func (dr *DeviceReconciler) preloadDevicePorts(deviceID int, device *models.Devi
 }
 
 // protectTemplatePorts marks every port of the device that its device type
-// template defines as seen, so prune never deletes the hardware's own ports.
+// template defines as seen, so prune never deletes the hardware's own ports,
+// and gives it the managed tag: NetBox created it untagged with the device.
 // A template port the YAML once listed carries the managed tag from that
 // apply; without this, dropping it from the YAML again would delete a
 // physical port from NetBox and, with it, the cable in it.
@@ -116,11 +117,23 @@ func (dr *DeviceReconciler) protectTemplatePorts(deviceID int, device *models.De
 			dr.client.MarkReconcileIncomplete("dcim", endpoint)
 			return
 		}
+		var template []client.Object
 		for _, p := range ports {
-			if name, _ := p["name"].(string); names[name] {
-				dr.client.MarkSeen("dcim", endpoint, utils.GetIDFromObject(p))
+			name, _ := p["name"].(string)
+			if !names[name] {
+				continue
 			}
+			id := utils.GetIDFromObject(p)
+			// A port the YAML declares was applied, and tagged, after this
+			// snapshot was taken.
+			if !dr.client.IsSeen("dcim", endpoint, id) {
+				template = append(template, p)
+			}
+			dr.client.MarkSeen("dcim", endpoint, id)
 		}
+		// Safe to tag: these are exactly the ports marked seen above, on
+		// every run, so the tag never makes a prune take them.
+		dr.tagComponents(device.Name, endpoint, template)
 	}
 	ifaces := make(map[string]bool, len(dt.Interfaces))
 	for _, t := range dt.Interfaces {
@@ -137,6 +150,72 @@ func (dr *DeviceReconciler) protectTemplatePorts(deviceID int, device *models.De
 	protect("interfaces", ifaces)
 	protect("front-ports", fronts)
 	protect("rear-ports", rears)
+}
+
+// tagTemplateComponents gives the managed tag to the components of a device
+// that are not declared one by one: power ports and outlets, console ports,
+// module bays and device bays. NetBox creates them untagged from the templates
+// of the device type and of installed module types, so without this a managed
+// device shows objects that look unmanaged. None of these kinds is pruned, so
+// the tag never makes a prune take one.
+//
+// Each kind is listed only where the device type declares it; a device with
+// modules is checked for every kind a module type can bring.
+func (dr *DeviceReconciler) tagTemplateComponents(deviceID int, device *models.DeviceConfig) {
+	if deviceID == 0 || dr.client.ManagedTagID() == 0 {
+		return
+	}
+	modules := len(device.Modules) > 0
+	want := map[string]bool{
+		"power-ports":          modules,
+		"power-outlets":        modules,
+		"console-ports":        modules,
+		"console-server-ports": modules,
+		"module-bays":          modules,
+	}
+	if dt := dr.deviceTypes[device.DeviceTypeSlug]; dt != nil {
+		want["power-ports"] = want["power-ports"] || len(dt.PowerPorts) > 0
+		want["power-outlets"] = want["power-outlets"] || len(dt.PowerOutlets) > 0
+		want["console-ports"] = want["console-ports"] || len(dt.ConsolePorts) > 0
+		want["console-server-ports"] = want["console-server-ports"] || len(dt.ConsoleServerPorts) > 0
+		want["module-bays"] = want["module-bays"] || len(dt.ModuleBays) > 0
+		want["device-bays"] = len(dt.DeviceBays) > 0
+	}
+	for _, endpoint := range []string{"power-ports", "power-outlets", "console-ports", "console-server-ports", "module-bays", "device-bays"} {
+		if !want[endpoint] {
+			continue
+		}
+		objs, err := dr.client.Filter("dcim", endpoint, map[string]interface{}{"device_id": deviceID})
+		if err != nil {
+			dr.logger.Warning("Could not list %s of %s to tag them: %v", endpoint, device.Name, err)
+			continue
+		}
+		dr.tagComponents(device.Name, endpoint, objs)
+	}
+}
+
+// tagComponents adds the managed tag to the fetched components that lack it.
+// A failure is a warning: the tag is bookkeeping, not worth failing the device.
+func (dr *DeviceReconciler) tagComponents(deviceName, endpoint string, objs []client.Object) {
+	tagged := 0
+	for _, obj := range objs {
+		ok, err := dr.client.EnsureManagedTag("dcim", endpoint, obj)
+		if err != nil {
+			name, _ := obj["name"].(string)
+			dr.logger.Warning("Could not tag %s %s of %s: %v", endpoint, name, deviceName, err)
+			continue
+		}
+		if ok {
+			tagged++
+		}
+	}
+	if tagged > 0 {
+		verb := "added"
+		if dr.client.IsDryRun() {
+			verb = "would add"
+		}
+		dr.logger.Info("  %s: %s the managed tag to %d %s", deviceName, verb, tagged, endpoint)
+	}
 }
 
 // pendingCable tracks a cable that needs to be created after all devices are processed
@@ -498,6 +577,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	if err := dr.reconcilePowerPorts(deviceID, device); err != nil {
 		return fmt.Errorf("failed to reconcile power ports: %w", err)
 	}
+
+	// After the modules and power ports: they bring components of their own.
+	dr.tagTemplateComponents(deviceID, device)
 
 	// After the interfaces, so the addresses a service names exist.
 	if err := reconcileServices(dr.client, deviceServiceParent(deviceID, device), device.Services); err != nil {
@@ -900,8 +982,8 @@ func (dr *DeviceReconciler) reconcileModules(deviceID int, device *models.Device
 }
 
 // createTemplateModuleBay creates the module bay of that name the device type
-// defines, untagged as NetBox would have created it with the device, so a
-// prune never takes it. ok is false when the type defines no such bay. In a
+// defines, with the managed tag like every other object of the device; module
+// bays are not pruned. ok is false when the type defines no such bay. In a
 // dry run the returned id is 0.
 func (dr *DeviceReconciler) createTemplateModuleBay(deviceID int, device *models.DeviceConfig, name string) (id int, ok bool, err error) {
 	dt := dr.deviceTypes[device.DeviceTypeSlug]
@@ -922,6 +1004,7 @@ func (dr *DeviceReconciler) createTemplateModuleBay(deviceID int, device *models
 		if tmpl.Description != "" {
 			payload["description"] = tmpl.Description
 		}
+		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
 		obj, err := dr.client.Create("dcim", "module-bays", payload)
 		if err != nil {
 			return 0, false, fmt.Errorf("failed to create module bay %s: %w", name, err)
@@ -1067,6 +1150,7 @@ func (dr *DeviceReconciler) reconcileDeviceBays(deviceID, deviceTypeID int) erro
 		if dr.client.IsDryRun() {
 			dr.logger.Info("    [DRY-RUN] Would create device bay '%s'", name)
 		} else {
+			bayPayload = dr.client.Tags().InjectTag(bayPayload, dr.client.ManagedTagID())
 			_, err := dr.client.Create("dcim", "device-bays", bayPayload)
 			if err != nil {
 				return fmt.Errorf("failed to create device bay %s: %w", name, err)

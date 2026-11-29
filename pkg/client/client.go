@@ -1162,6 +1162,30 @@ func (c *NetBoxClient) MarkSeen(app, endpoint string, id int) {
 	c.markSeen(app, endpoint, id)
 }
 
+// IsSeen reports whether the run has already reconciled this object.
+func (c *NetBoxClient) IsSeen(app, endpoint string, id int) bool {
+	c.seenMu.Lock()
+	defer c.seenMu.Unlock()
+	return c.seen[app+"/"+endpoint][id]
+}
+
+// EnsureManagedTag adds the managed tag to a fetched object that lacks it and
+// keeps the tags it has. It is for objects the controller manages without
+// declaring them one by one: NetBox creates a device's components from the
+// templates of its device and module types, untagged. tagged is true when the
+// tag was added, or would be in a dry run.
+func (c *NetBoxClient) EnsureManagedTag(app, endpoint string, obj Object) (tagged bool, err error) {
+	id := utils.GetIDFromObject(obj)
+	if id == 0 || c.managedTagID == 0 || c.hasManagedTag(obj) {
+		return false, nil
+	}
+	update := c.tagManager.InjectTag(map[string]interface{}{"tags": obj["tags"]}, c.managedTagID)
+	if err := c.Update(app, endpoint, id, update); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // markSeen records that the object with the given ID at app/endpoint was
 // reconciled during this run, so Prune will not delete it as an orphan.
 // Zero IDs (e.g. dry-run creates) are ignored.
@@ -1205,12 +1229,25 @@ func (c *NetBoxClient) MarkReconcileIncomplete(app, endpoint string) {
 	c.incomplete[app+"/"+endpoint] = true
 }
 
+// deviceParts are the prunable endpoints whose objects belong to a device and
+// are reconciled with it.
+var deviceParts = map[string]bool{
+	"dcim/interfaces":  true,
+	"dcim/front-ports": true,
+	"dcim/rear-ports":  true,
+	"dcim/modules":     true,
+	"dcim/cables":      true,
+}
+
 // reconcileIncomplete reports whether MarkReconcileIncomplete was called for
-// the given endpoint this run.
+// the given endpoint this run. A skipped device leaves its ports, modules and
+// cables unreconciled too, so those endpoints are incomplete with it: they
+// carry the managed tag and would otherwise be pruned off a declared device.
 func (c *NetBoxClient) reconcileIncomplete(app, endpoint string) bool {
 	c.seenMu.Lock()
 	defer c.seenMu.Unlock()
-	return c.incomplete[app+"/"+endpoint]
+	key := app + "/" + endpoint
+	return c.incomplete[key] || (deviceParts[key] && c.incomplete["dcim/devices"])
 }
 
 // SetDryRun sets the dry-run mode
