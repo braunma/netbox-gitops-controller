@@ -58,7 +58,57 @@ func (r *Rack) Validate() error {
 		validateLength("name", r.Name, MaxNameLength),
 		validateRename("name", r.RenameFrom, r.Name),
 	)
+	if r.Power != nil {
+		for _, err := range r.Power.validate() {
+			errs = append(errs, fmt.Errorf("power: %w", err))
+		}
+	}
 	return wrap("rack", r.Name, errs)
+}
+
+// validate checks a rack's power block. Everything a feed is created from is
+// declared: nothing is assumed for a field left out, except the phase, which
+// NetBox itself defaults.
+func (p *RackPower) validate() []error {
+	var errs []error
+	if strings.TrimSpace(p.Panel) == "" {
+		errs = append(errs, errors.New("panel is required: the name of the power panel the feeds come from (it is created at the rack's site)"))
+	}
+	if len(p.Feeds) == 0 {
+		errs = append(errs, errors.New(`feeds is required: the names of the rack's feeds, e.g. ["A", "B"]`))
+	}
+	errs = append(errs, validateFeedNames(p.Feeds)...)
+	if p.Voltage <= 0 {
+		errs = append(errs, fmt.Errorf("voltage must be a positive number of volts, e.g. 230 (found %d)", p.Voltage))
+	}
+	switch {
+	case p.Watts < 0 || p.Amperage < 0:
+		errs = append(errs, errors.New("watts and amperage must be positive"))
+	case p.Watts > 0 && p.Amperage > 0:
+		errs = append(errs, errors.New("set watts or amperage, not both: each is what one feed delivers"))
+	case p.Watts == 0 && p.Amperage == 0:
+		errs = append(errs, errors.New("set watts (what each feed delivers) or amperage (the rating of each feed)"))
+	}
+	if err := validateChoice("phase", p.Phase, FeedPhases); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
+}
+
+// validateFeedNames refuses an empty or repeated feed name.
+func validateFeedNames(feeds []string) []error {
+	var errs []error
+	seen := make(map[string]bool, len(feeds))
+	for i, f := range feeds {
+		switch {
+		case strings.TrimSpace(f) == "":
+			errs = append(errs, fmt.Errorf("feeds[%d] is empty", i))
+		case seen[f]:
+			errs = append(errs, fmt.Errorf("feeds names %q twice", f))
+		}
+		seen[f] = true
+	}
+	return errs
 }
 
 // Validate checks required fields of a Role.
@@ -412,10 +462,16 @@ func (d *DeviceConfig) Validate() error {
 		errs = append(errs, errors.New("parent_device is required when device_bay is set"))
 	}
 	if d.Power != nil {
-		if d.Power.MaximumDraw == 0 && d.Power.AllocatedDraw == 0 {
-			errs = append(errs, errors.New("power: set maximum_draw, allocated_draw or both (in watts), or remove the block"))
+		if d.Power.MaximumDraw == 0 && d.Power.AllocatedDraw == 0 && len(d.Power.Feeds) == 0 {
+			errs = append(errs, errors.New("power: set maximum_draw, allocated_draw (in watts) or feeds, or remove the block"))
 		} else if err := validateDraw(d.Power.MaximumDraw, d.Power.AllocatedDraw); err != nil {
 			errs = append(errs, fmt.Errorf("power: %w", err))
+		}
+		for _, err := range validateFeedNames(d.Power.Feeds) {
+			errs = append(errs, fmt.Errorf("power: %w", err))
+		}
+		if len(d.Power.Feeds) > 0 && d.RackSlug == "" {
+			errs = append(errs, errors.New("power: feeds names the feeds of the device's rack, and the device has no rack"))
 		}
 	}
 	errs = appendNonNil(errs,

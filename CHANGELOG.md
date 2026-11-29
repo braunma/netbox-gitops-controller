@@ -14,6 +14,28 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **Rack power: panels, feeds and the cables from the PSUs.** A rack
+  declares `power: { panel, feeds, voltage, watts }` (or `amperage` instead
+  of `watts`), usually once in its file's `defaults:`. The sync creates the
+  power panel at the rack's site and one power feed per name
+  (`<rack name>-<feed>`), sized to the declared watts with `max_utilization`
+  100. A device declares `power: { feeds: ["A", "B"] }` and the sync cables
+  its power ports to those feeds of its rack in turn, one cable per feed
+  ending on every port it supplies, so NetBox shows each rack's power
+  utilisation without PDUs being modelled. A port cabled to something other
+  than a feed is reported and left alone. `yamlcheck` reports a device naming
+  a feed its rack does not declare (`unknown-power-feed`). A `power:`
+  block is now merged with the one in its file's `defaults:` field by field
+  (before, a device's own block replaced it).
+  **Prune:** power feeds and power panels carrying the `gitops` tag are new
+  prune targets of the foundation phase; nothing the controller did not
+  create carries the tag.
+- **`rackpower` and the `rack_defaults` job.** `netbox-gitops rackpower`
+  names the racks without a `power:` block and the devices with PSUs that
+  declare no feeds; `--watts N --write` inserts the lines, into a file's
+  `defaults:` where every entry lacks the same line. The manual
+  `rack_defaults` CI job runs it with `RACK_FEED_WATTS` (default 15000) and
+  opens a merge request.
 - **`psu --write` writes the PSU declarations into the YAML.** A device
   type that declares no PSUs gets the `module_bays:` or `power_ports:` block
   of its library entry inserted into its file under

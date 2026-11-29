@@ -639,7 +639,7 @@ func TestDevicePowerValidate(t *testing.T) {
 		{"both", &PowerDraw{MaximumDraw: 1100, AllocatedDraw: 450}, ""},
 		{"maximum only", &PowerDraw{MaximumDraw: 1100}, ""},
 		{"allocated only", &PowerDraw{AllocatedDraw: 450}, ""},
-		{"empty block", &PowerDraw{}, "set maximum_draw, allocated_draw or both"},
+		{"empty block", &PowerDraw{}, "set maximum_draw, allocated_draw (in watts) or feeds"},
 		{"allocated above maximum", &PowerDraw{MaximumDraw: 750, AllocatedDraw: 900}, "exceeds maximum_draw"},
 		{"negative", &PowerDraw{MaximumDraw: -1}, "positive number of watts"},
 	}

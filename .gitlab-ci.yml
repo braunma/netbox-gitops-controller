@@ -31,6 +31,10 @@
 #                              community device type library from. Default:
 #                              the library on GitHub; point it at a mirror
 #                              when the runner cannot reach GitHub.
+#   RACK_FEED_WATTS            What the manual rack_defaults job writes for
+#                              each power feed of a rack that declares no
+#                              power, in watts. Default: "15000". Set it when
+#                              you start the job, or correct the merge request.
 #
 # WHICH JOBS RUN — note the exact spellings; the comparisons are literal, so
 # "False" does not skip anything and "True" does not enable anything:
@@ -170,6 +174,11 @@ variables:
   # type library from. Point it at a mirror when the runner cannot reach
   # GitHub.
   DEVICETYPE_LIBRARY_REPO: "https://github.com/netbox-community/devicetype-library.git"
+
+  # RACK_FEED_WATTS: what rack_defaults writes for each feed of a rack that
+  # declares no power. It is a starting value for the merge request, not a
+  # measurement: set it to what your racks are supplied with.
+  RACK_FEED_WATTS: "15000"
 
   # ===========================================================================
   # BUILD CONFIGURATION
@@ -321,6 +330,8 @@ e2e:
     - echo "🔁 IPAM through its lifecycle: renames, change-based and full syncs, drift, every prune path..."
     - tests/e2e/ipam.sh
     - tests/e2e/tags.sh
+    - echo "🔁 Rack power: panels, feeds, the cables from the PSUs, and their prune..."
+    - tests/e2e/power.sh
   rules:
     - if: $RUN_E2E != "true"
       when: never
@@ -743,6 +754,81 @@ psu_defaults:
     paths:
       - psu-report.txt
       - psu-defaults.patch
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+
+# Fill in what the YAML lacks about rack power, and open a merge request.
+#
+# Runs `netbox-gitops rackpower --write`: a power block (panel, feeds A and B,
+# 230 V, RACK_FEED_WATTS per feed) in every rack file without one, and
+# power.feeds on every device with PSUs, so the sync cables its power ports
+# to its rack's feeds. Every line sits under a comment saying where it comes
+# from. It reads the YAML only. Devices without PSUs in the YAML are left
+# out: run psu_defaults, merge it, then run this.
+#
+# Manual, and only on the default branch. Nothing reaches NetBox until the
+# merge request is merged and applied. A run with nothing to add opens no
+# merge request. Needs GITOPS_PUSH_TOKEN (write_repository) to push the
+# branch; without it the patch stays a job artifact.
+rack_defaults:
+  extends: .go_base
+  stage: validate
+  dependencies:
+    - go_build
+  variables:
+    GIT_STRATEGY: clone
+    RACK_BRANCH: "chore/rack-power-${CI_PIPELINE_ID}"
+  script:
+    # Do not add `set -x`: it would print the Authorization header below.
+    - |
+      set -e
+      ./netbox-gitops rackpower --watts "${RACK_FEED_WATTS}" --write > rack-power-report.txt 2>&1 \
+        || { cat rack-power-report.txt; echo "❌ rackpower --write failed."; exit 1; }
+      cat rack-power-report.txt
+
+      # -f: /definitions/ and /inventory/* are in .gitignore.
+      for d in definitions inventory; do
+        if [ -d "$d" ]; then git add -f -- "$d/"; fi
+      done
+      if git diff --cached --quiet; then
+        echo "✅ Nothing to add: the YAML already declares its rack power."
+        exit 0
+      fi
+      git diff --cached > rack-power.patch
+
+      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
+        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download rack-power.patch from the job artifacts and apply it with git apply."
+        exit 0
+      fi
+
+      git config user.email "gitops-bot@example.com"
+      git config user.name "NetBox GitOps"
+      git checkout -q -B "${RACK_BRANCH}"
+      git commit -q -F - <<MSG
+      chore(power): declare rack power and the feeds of each device
+
+      Written by rack_defaults from pipeline ${CI_PIPELINE_ID} with
+      netbox-gitops rackpower --watts ${RACK_FEED_WATTS} --write. The watts
+      are a starting value, not a measurement: correct the racks that differ.
+      MSG
+
+      # The token goes in a header, never in the URL (git echoes URLs in errors).
+      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
+      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
+        -o merge_request.create \
+        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
+        -o merge_request.title="chore(power): declare rack power and the feeds of each device" \
+        -o merge_request.description="Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. The report is at the end of the job log and in its artifacts." \
+        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
+        "HEAD:${RACK_BRANCH}"
+  artifacts:
+    when: always
+    paths:
+      - rack-power-report.txt
+      - rack-power.patch
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

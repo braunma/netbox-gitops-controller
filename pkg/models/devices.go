@@ -315,9 +315,9 @@ type ModuleConfig struct {
 // because either one carries all of it when the other feed fails; that is
 // the load NetBox then adds up per feed.
 //
-// Declaring the block makes the YAML the owner of these two fields: the sync
+// Declaring a draw makes the YAML the owner of these two fields: the sync
 // sets them on every power port of the device, and `scan` leaves them alone.
-// A field left out is not touched.
+// A field left out is not touched. Feeds alone claims no draw.
 type PowerDraw struct {
 	// MaximumDraw is the most the port can draw (NetBox maximum_draw): the
 	// PSU rating, or a power cap.
@@ -325,6 +325,11 @@ type PowerDraw struct {
 	// AllocatedDraw is what the port is expected to draw (NetBox
 	// allocated_draw). It may not exceed MaximumDraw.
 	AllocatedDraw int `yaml:"allocated_draw,omitempty" json:"allocated_draw,omitempty"`
+	// Feeds names the feeds of the device's rack its power ports are cabled
+	// to (see RackPower.Feeds): the ports in the order of their names, the
+	// feeds in turn. With ["A", "B"], PSU-1 goes to feed A, PSU-2 to B, PSU-3
+	// to A again. Left out, the sync cables no power port.
+	Feeds []string `yaml:"feeds,omitempty" json:"feeds,omitempty"`
 }
 
 // DeviceConfig represents a device configuration (concrete device)

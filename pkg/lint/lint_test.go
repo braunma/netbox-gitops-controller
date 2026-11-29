@@ -1071,3 +1071,22 @@ func TestPowerWithoutPorts(t *testing.T) {
 	ds.DeviceTypes[0].PowerPorts = []models.PowerPortTemplate{{Name: "PSU1"}, {Name: "PSU2"}}
 	assertCheck(t, Check(ds, Options{}), "power-without-ports", 0)
 }
+
+// A device may only name feeds its rack declares.
+func TestUnknownPowerFeed(t *testing.T) {
+	ds := baseDataset()
+	ds.DeviceTypes[0].PowerPorts = []models.PowerPortTemplate{{Name: "PSU1"}, {Name: "PSU2"}}
+	fed := server("srv-01", 10)
+	fed.Power = &models.PowerDraw{Feeds: []string{"A", "B"}}
+	ds.Devices = []*models.DeviceConfig{fed}
+
+	// The rack declares no power at all.
+	assertCheck(t, Check(ds, Options{}), "unknown-power-feed", 1)
+
+	// The rack has feed A only: B is unknown.
+	ds.Racks[0].Power = &models.RackPower{Panel: "berlin", Feeds: []string{"A"}, Voltage: 230, Watts: 15000}
+	assertCheck(t, Check(ds, Options{}), "unknown-power-feed", 1)
+
+	ds.Racks[0].Power.Feeds = []string{"A", "B"}
+	assertCheck(t, Check(ds, Options{}), "unknown-power-feed", 0)
+}

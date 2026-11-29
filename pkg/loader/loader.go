@@ -381,7 +381,9 @@ func loadKind[T models.Validator](dl *DataLoader, folder string) ([]T, error) {
 
 // mergeDefaults applies file-level defaults to a single item mapping. Item
 // values take precedence over defaults; `tags` from both are unioned so a
-// device can add tags without dropping the shared ones.
+// device can add tags without dropping the shared ones, and `power` is merged
+// field by field: a device that sets its own draw keeps the feeds its file
+// declares for all, and a rack that differs names only what differs.
 func mergeDefaults(defaults, item map[string]interface{}) map[string]interface{} {
 	if len(defaults) == 0 {
 		return item
@@ -395,9 +397,33 @@ func mergeDefaults(defaults, item map[string]interface{}) map[string]interface{}
 			merged[key] = unionTags(defaults[key], value)
 			continue
 		}
+		if key == "power" {
+			base, bOK := defaults[key].(map[string]interface{})
+			over, oOK := value.(map[string]interface{})
+			if bOK && oOK {
+				merged[key] = mergePower(base, over)
+				continue
+			}
+		}
 		merged[key] = value
 	}
 	return merged
+}
+
+// mergePower overlays an item's `power` block on the one in defaults, field
+// by field. A rack gives its capacity as watts or as amperage, so the one the
+// item sets replaces whichever the defaults had.
+func mergePower(base, over map[string]interface{}) map[string]interface{} {
+	out := deepMerge(base, over)
+	_, watts := over["watts"]
+	_, amperage := over["amperage"]
+	if watts && !amperage {
+		delete(out, "amperage")
+	}
+	if amperage && !watts {
+		delete(out, "watts")
+	}
+	return out
 }
 
 // unionTags combines two YAML tag lists, keeping default tags first and

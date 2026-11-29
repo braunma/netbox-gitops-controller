@@ -166,6 +166,7 @@ and the facts nobody wants to type.
 ./netbox-gitops collect --dry-run     # Proxmox guests -> YAML changes for a merge request
 ./netbox-gitops scan --dry-run        # iDRAC hardware facts -> hw_ custom fields in NetBox
 ./netbox-gitops psu                   # which PSU declarations are missing, with the lines to add
+./netbox-gitops rackpower             # which racks and devices declare no power feeds, with the lines to add
 ./netbox-gitops export --dry-run      # objects NetBox already holds -> YAML files
 ```
 

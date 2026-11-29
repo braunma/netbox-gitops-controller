@@ -74,6 +74,7 @@ func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 	fr.logger.Info("Reconciling %d racks...", len(racks))
 
+	panels := map[string]int{} // power panels applied in this run
 	for _, rack := range racks {
 		siteID, ok := resolveRef(fr.client, reference{
 			app: "dcim", endpoint: "sites", cacheKind: "sites",
@@ -102,7 +103,7 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 		}
 		setTenant(fr.client, payload, rack.Tenant, "rack", rack.Name)
 
-		if _, err := ensure(fr.client, "dcim", "racks", ensureSpec{
+		rackID, err := ensure(fr.client, "dcim", "racks", ensureSpec{
 			kind: "rack",
 			name: rack.Name,
 			lookup: map[string]interface{}{
@@ -121,7 +122,11 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 			register: func(id int) {
 				fr.client.Cache().RegisterSite("racks", siteID, id, rack.Slug, rack.Name)
 			},
-		}); err != nil {
+		})
+		if err != nil {
+			return err
+		}
+		if err := fr.reconcileRackPower(rack, siteID, rackID, panels); err != nil {
 			return err
 		}
 	}

@@ -19,6 +19,9 @@ type DeviceReconciler struct {
 	cableReconciler *CableReconciler
 	// Track all device interfaces/ports for cable reconciliation at the end
 	pendingCables []pendingCable
+	// feedWishes are the devices that declare power.feeds; their power ports
+	// are cabled once every device and its ports exist.
+	feedWishes []feedWish
 	// deviceTypes, by slug, are the templates the devices were built from.
 	// They say which ports are the hardware's own, so those are never pruned
 	// even when the YAML stops mentioning them, and they supply a port's type
@@ -265,6 +268,9 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 	dr.logger.Info("Reconciling %d pending cable connections...", len(dr.pendingCables))
 	if err := dr.reconcilePendingCables(); err != nil {
 		return fmt.Errorf("failed to reconcile cables: %w", err)
+	}
+	if err := dr.reconcileFeedCables(); err != nil {
+		return fmt.Errorf("failed to reconcile power cables: %w", err)
 	}
 
 	return nil
@@ -524,6 +530,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	deviceID := utils.GetIDFromObject(deviceObj)
 	if deviceID == 0 {
 		dr.logger.Debug("Device created in dry-run mode")
+		if device.Power != nil && len(device.Power.Feeds) > 0 {
+			dr.feedWishes = append(dr.feedWishes, feedWish{device: device})
+		}
 		return nil
 	}
 
@@ -576,6 +585,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	// After the modules: a PSU installed as a module brings its own port.
 	if err := dr.reconcilePowerPorts(deviceID, device); err != nil {
 		return fmt.Errorf("failed to reconcile power ports: %w", err)
+	}
+	if device.Power != nil && len(device.Power.Feeds) > 0 {
+		dr.feedWishes = append(dr.feedWishes, feedWish{device: device, deviceID: deviceID})
 	}
 
 	// After the modules and power ports: they bring components of their own.

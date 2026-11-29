@@ -231,6 +231,27 @@ is part of.
 It exits `0` whatever it finds, and `1` when the YAML does not load or the
 library is not a clone.
 
+### `netbox-gitops rackpower`
+
+Names the racks without a `power:` block and the devices with PSUs that do
+not say which feeds they are on, and prints the line each lacks. It reads the
+YAML only. See [`WRITING_YAML.md`](WRITING_YAML.md#rack-power) for what the
+sync makes of the lines.
+
+```bash
+./netbox-gitops rackpower                        # what is missing
+./netbox-gitops rackpower --watts 15000          # ... with the wattage filled in
+./netbox-gitops rackpower --watts 15000 --write  # ... and add the lines to the YAML
+```
+
+| Flag | Environment | Default | Description |
+|---|---|---|---|
+| `--watts` | — | — | What each feed of a rack without a `power:` block delivers. Required by `--write` when a rack lacks the block; without it the proposal says `watts: TODO`. |
+| `--voltage` | — | `230` | Voltage written for those racks. |
+| `--feeds` | — | `A,B` | Feed names written for those racks. |
+| `--panel` | — | the rack's site | Power panel name written for those racks. |
+| `--write` | — | off | Inserts the missing `power:` lines: into a file's `defaults:` when every rack (or device) of the file lacks the same line, else into each entry. Nothing that is there is rewritten; an entry that cannot take the line is named. Review with `git diff`. |
+
 ### `collectors.yaml`
 
 Read by `collect` and `scan`. Each entry under `sources:` configures one source. No secret

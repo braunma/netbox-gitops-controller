@@ -581,6 +581,100 @@ for. A field you leave out is not touched; `allocated_draw` may not exceed
 on a device that has neither PSU modules nor a type with `power_ports` is a
 `power-without-ports` warning.
 
+### Rack power
+
+A rack says what it is supplied with, and a device which of its rack's feeds
+its power ports are on. NetBox then shows each rack's power utilisation: the
+allocated draw of the ports on its feeds, over what the feeds deliver.
+
+```yaml
+# definitions/racks/berlin-dc.yaml
+defaults:
+  site: "berlin-dc"
+  u_height: 42
+  power: { panel: "berlin-dc", feeds: ["A", "B"], voltage: 230, watts: 15000 }
+
+items:
+  - { name: "rack-a01", slug: "rack-a01" }
+  - { name: "rack-a02", slug: "rack-a02", power: { watts: 22000 } }   # the rack that differs
+  - name: "rack-a03"                                                   # a known circuit
+    slug: "rack-a03"
+    power: { voltage: 400, phase: "three-phase", amperage: 32 }
+```
+
+```yaml
+# inventory/hardware/active/servers.yaml
+defaults:
+  power: { feeds: ["A", "B"] }      # PSU-1 to feed A, PSU-2 to B, PSU-3 to A again
+```
+
+The sync creates the power panel at the rack's site, one power feed per name
+(called `<rack name>-<feed>`, so `rack-a01-A` and `rack-a01-B`), and one cable
+per feed that ends on every power port fed from it. No PDU is needed for that;
+NetBox lets a feed's cable end on the ports of many devices.
+
+  * **`watts` is per feed.** With an A and a B feed, each is declared with the
+    whole rack, because either carries all of it when the other fails. That
+    matches how a device's draw is declared (per port, each port the whole
+    server), so the utilisation NetBox computes is draw over capacity.
+  * **NetBox stores volts and whole amperes.** `watts` is converted with the
+    declared `voltage` (and `phase`): 15000 W at 230 V is 65 A, which NetBox
+    shows as 14950 W. When you know the circuit, declare `amperage` instead of
+    `watts` and the feed is exact. The feed's `max_utilization` is set to 100,
+    so it delivers what you declared (NetBox's own default would take 20 %
+    off).
+  * **Everything is declared.** `panel`, `feeds`, `voltage` and one of `watts`
+    or `amperage` are required; only `phase` may be left out, and is then
+    NetBox's default, single-phase. A rack's own `power:` is merged with
+    the one in `defaults` field by field, so it names only what differs;
+    `watts` and `amperage` replace each other.
+  * **A device names feeds its rack has.** `power.feeds` on a device whose
+    rack declares no power, or not that feed, is an `unknown-power-feed`
+    error. A device's `power:` is merged with its file's `defaults` in the
+    same way, so a server that sets its own draw keeps the feeds.
+  * **Only declared devices are moved.** The sync puts the power ports of a
+    device that declares `power.feeds` onto the feeds, and moves them when
+    the list changes. A port somebody cabled to a PDU outlet is reported and
+    left alone, and a device without `power.feeds` is not touched. The power
+    panels, feeds and cables carry the `gitops` tag and are removed by a
+    `--prune` sync once the YAML no longer declares them.
+  * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
+    which `scan` measures or the device's `power:` block declares. Until one
+    of them has run, a rack shows its feeds at 0 %.
+
+#### Adding rack power step by step
+
+`netbox-gitops rackpower` names the racks without a `power:` block and the
+devices with PSUs that declare no feeds, with the line each lacks:
+
+```bash
+./netbox-gitops rackpower --watts 15000
+```
+
+```
+1. Racks: the feeds of each rack and what they deliver
+  ✗ definitions/racks/berlin-dc.yaml: 8 racks with no power block: rack-a01, rack-a02, ...
+        power: { panel: "berlin-dc", feeds: ["A", "B"], voltage: 230, watts: 15000 }
+
+2. Devices: which feeds the power ports are cabled to
+  … waiting for their rack's power block: 28 devices: srv-01, srv-02, ...
+```
+
+`--watts` is what each feed delivers, and the one value the command cannot
+know; `--voltage` (230), `--feeds` (A,B) and `--panel` (the rack's site) have
+defaults, and all four end up written in the YAML, where you can read and
+change them. `--write` inserts the lines under a comment saying where they
+come from: into the file's `defaults:` when every rack (or device) of the
+file lacks the same line, else into each entry. An entry it cannot edit, one
+written on a single line or one that has a `power:` block already, is named
+with the line to add by hand. Devices without PSUs in the YAML are left out:
+run [`psu`](#adding-psus-step-by-step) first. Passive hardware is never
+included.
+
+The values are a starting point. When a rack turns out to have other feeds,
+change its `power:`; when a server is on other feeds, change its
+`power.feeds`; nothing else has to be rewritten.
+
 ## Step 3: Configure Switch Ports & VLANs
 
 File: `inventory/hardware/active/switches.yaml`
