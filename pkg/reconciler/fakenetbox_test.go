@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -108,12 +109,16 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 	case r.Method == "GET":
 		query := r.URL.Query()
 		tagSlug := query.Get("tag")
+		notTagSlug := query.Get("tag__n")
 		results := []client.Object{}
 		for _, obj := range f.store[key] {
 			if !matchesFilters(obj, query) {
 				continue
 			}
 			if tagSlug != "" && !f.objectHasTagSlugLocked(obj, tagSlug) {
+				continue
+			}
+			if notTagSlug != "" && f.objectHasTagSlugLocked(obj, notTagSlug) {
 				continue
 			}
 			results = append(results, obj)
@@ -199,7 +204,7 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 // params are ignored.
 func matchesFilters(obj client.Object, query url.Values) bool {
 	for k, vals := range query {
-		if k == "limit" || k == "page" || k == "offset" || k == "tag" || k == "exclude" {
+		if k == "limit" || k == "page" || k == "offset" || k == "tag" || k == "tag__n" || k == "exclude" {
 			// "tag" is a slug filter resolved against the tag store by the
 			// caller (objectHasTagSlugLocked), not a plain field comparison.
 			// "exclude" only drops fields from the rendering (NetBox's
@@ -236,7 +241,9 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 				}
 				continue
 			}
-			if ref == nil || strconv.Itoa(utils.GetIDFromObject(ref)) != want {
+			// A repeated filter (device_id=1&device_id=2) matches any of its
+			// values, as in NetBox.
+			if ref == nil || !slices.Contains(vals, strconv.Itoa(utils.GetIDFromObject(ref))) {
 				return false
 			}
 			continue

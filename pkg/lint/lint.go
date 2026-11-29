@@ -123,6 +123,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkDeviceReferences()
 	c.checkDeviceCustomFields()
 	c.checkDevicePower()
+	c.checkFeedNames()
 	c.checkInterfaces()
 	c.checkPorts()
 	c.checkModules()
@@ -521,9 +522,37 @@ func (c *checker) checkDevicePower() {
 		if dt == nil || len(dt.PowerPorts) > 0 {
 			continue
 		}
+		what := "declares power but has no power ports to set it on"
+		if !d.Power.DeclaresDraw() {
+			what = "declares power.feeds but has no power ports to cable"
+		}
 		c.add(Warning, "power-without-ports", deviceRef(d.Name),
-			"declares power but has no power ports to set it on: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
-			d.DeviceTypeSlug)
+			"%s: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
+			what, d.DeviceTypeSlug)
+	}
+}
+
+// checkFeedNames reports two racks whose feeds would get the same NetBox
+// name. A feed is called "<rack>-<feed>" and is unique within its panel, which
+// the racks of a site share: rack R01 with feed A-1 and rack R01-A with feed 1
+// are both R01-A-1, and the sync would hand that one feed from rack to rack.
+func (c *checker) checkFeedNames() {
+	type key struct{ site, panel, feed string }
+	owner := map[key]string{}
+	for _, r := range c.ds.Racks {
+		if r.Power == nil {
+			continue
+		}
+		for _, f := range r.Power.Feeds {
+			k := key{r.SiteSlug, r.Power.Panel, models.FeedName(r.Name, f)}
+			if other, ok := owner[k]; ok && other != r.Name {
+				c.add(Error, "power-feed-name-clash", "rack "+r.Name,
+					"feed %q is named %s in NetBox, like a feed of rack %s on the same panel %s: rename a feed",
+					f, k.feed, other, r.Power.Panel)
+				continue
+			}
+			owner[k] = r.Name
+		}
 	}
 }
 

@@ -25,14 +25,15 @@ const (
 // reconcileRackPower creates what a rack's `power:` block declares: the power
 // panel at the rack's site and one feed per declared name. panels holds the
 // panels this run has applied already, by site and name, so the racks of a
-// site share one request.
+// site share one request. The site is keyed by its slug, not its ID: in a dry
+// run every new site has ID 0, and each still needs its own panel.
 func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, panels map[string]int) error {
 	p := rack.Power
 	if p == nil {
 		return nil
 	}
 
-	panelKey := fmt.Sprintf("%d/%s", siteID, p.Panel)
+	panelKey := rack.SiteSlug + "\x00" + p.Panel
 	panelID, done := panels[panelKey]
 	if !done {
 		obj, err := fr.client.Apply("dcim", "power-panels",
@@ -91,16 +92,20 @@ type feedCable struct {
 	// should hold.
 	had  map[int]bool
 	want map[int]bool
+	// owner is the device of each port in had.
+	owner map[int]int
 }
 
 // reconcileFeedCables cables the power ports of the devices that declare
 // power.feeds to the feeds of their rack: the ports in the order of their
 // names, the feeds in turn.
 //
-// Only the ports of those devices are moved. A port another device (or a
-// person) put on a feed's cable stays there, and a port cabled to something
-// that is not a feed, a PDU outlet for one, is reported and left alone: that
-// cabling is more exact than a feed list.
+// The YAML decides for every device this run reconciled: a port of such a
+// device is on a feed's cable only where its power.feeds puts it, so a device
+// that no longer lists a feed is taken off it. A port of a device the run did
+// not reconcile (not declared, or unchanged in a change-based run) stays where
+// it is. A port cabled to something that is not a feed, a PDU outlet for one,
+// is reported and left alone: that cabling is more exact than a feed list.
 func (dr *DeviceReconciler) reconcileFeedCables() error {
 	if len(dr.feedWishes) == 0 {
 		return nil
@@ -117,7 +122,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			return fc, nil
 		}
 		name, _ := feed["name"].(string)
-		fc := &feedCable{feedID: id, feedName: name, feedSide: "a", had: map[int]bool{}, want: map[int]bool{}}
+		fc := &feedCable{feedID: id, feedName: name, feedSide: "a", had: map[int]bool{}, want: map[int]bool{}, owner: map[int]int{}}
 		if ref, ok := feed["cable"].(map[string]interface{}); ok {
 			cable, err := dr.client.Get("dcim", "cables", utils.GetIDFromObject(ref))
 			if err != nil {
@@ -129,12 +134,21 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			}
 			for _, portID := range terminationIDs(cable, otherSide(fc.feedSide), typePowerPort) {
 				fc.had[portID], fc.want[portID] = true, true
+				owner, err := dr.portOwner(cable, otherSide(fc.feedSide), portID)
+				if err != nil {
+					return nil, fmt.Errorf("failed to read power port %d on the cable of power feed %s: %w", portID, name, err)
+				}
+				fc.owner[portID] = owner
 			}
 		}
 		cables[id] = fc
 		order = append(order, id)
 		return fc, nil
 	}
+
+	// The ports of wishing devices whose place this run could not decide (the
+	// feed they name is not in NetBox yet): they stay where they are.
+	undecided := map[int]bool{}
 
 	for _, wish := range dr.feedWishes {
 		device := wish.device
@@ -190,6 +204,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			feedName := models.FeedName(rackName, declared)
 			feed, ok := feeds[feedName]
 			if !ok {
+				undecided[utils.GetIDFromObject(port)] = true
 				if dr.client.IsDryRun() {
 					dr.logger.DryRun("CREATE", "Power cable: %s[%s] to feed %s", device.Name, portName(port), feedName)
 				} else {
@@ -230,6 +245,18 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				}
 			}
 			target.want[portID] = true
+			dr.feedPorts[portID] = true
+		}
+	}
+
+	// A port of a device this run reconciled is only where its YAML put it
+	// above: one still on a feed it was not put on comes off.
+	for _, id := range order {
+		fc := cables[id]
+		for portID := range fc.had {
+			if dr.reconciled[fc.owner[portID]] && !undecided[portID] && !dr.feedPorts[portID] {
+				delete(fc.want, portID)
+			}
 		}
 	}
 
@@ -309,6 +336,29 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 	dr.logger.Info("  ⟳ power feed %s: %d → %d power ports", fc.feedName, len(fc.had), len(ports))
 	fc.had = setOf(ports)
 	return nil
+}
+
+// portOwner returns the device of a power port on a fetched cable. NetBox
+// nests the port, with its device, in the termination; where it does not,
+// the port is read.
+func (dr *DeviceReconciler) portOwner(cable client.Object, side string, portID int) (int, error) {
+	list, _ := cable[side+"_terminations"].([]interface{})
+	for _, t := range list {
+		m, _ := t.(map[string]interface{})
+		if m == nil || utils.GetIDFromObject(m["object_id"]) != portID {
+			continue
+		}
+		if obj, ok := m["object"].(map[string]interface{}); ok {
+			if id := utils.GetIDFromObject(obj["device"]); id != 0 {
+				return id, nil
+			}
+		}
+	}
+	port, err := dr.client.Get("dcim", "power-ports", portID)
+	if err != nil {
+		return 0, err
+	}
+	return utils.GetIDFromObject(port["device"]), nil
 }
 
 func otherSide(side string) string {

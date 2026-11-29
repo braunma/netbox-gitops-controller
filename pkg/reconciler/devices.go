@@ -22,6 +22,15 @@ type DeviceReconciler struct {
 	// feedWishes are the devices that declare power.feeds; their power ports
 	// are cabled once every device and its ports exist.
 	feedWishes []feedWish
+	// reconciled are the IDs of the devices this run reconciled, and
+	// feedPorts the power ports it put on a feed: a port of a reconciled
+	// device on any other feed cable comes off it.
+	reconciled map[int]bool
+	feedPorts  map[int]bool
+	// toTag are the devices whose template components of each kind are
+	// tagged once every device is reconciled; deviceNames names them.
+	toTag       map[string][]int
+	deviceNames map[int]string
 	// deviceTypes, by slug, are the templates the devices were built from.
 	// They say which ports are the hardware's own, so those are never pruned
 	// even when the YAML stops mentioning them, and they supply a port's type
@@ -155,16 +164,75 @@ func (dr *DeviceReconciler) protectTemplatePorts(deviceID int, device *models.De
 	protect("rear-ports", rears)
 }
 
-// tagTemplateComponents gives the managed tag to the components of a device
-// that are not declared one by one: power ports and outlets, console ports,
-// module bays and device bays. NetBox creates them untagged from the templates
-// of the device type and of installed module types, so without this a managed
-// device shows objects that look unmanaged. None of these kinds is pruned, so
-// the tag never makes a prune take one.
-//
-// Each kind is listed only where the device type declares it; a device with
-// modules is checked for every kind a module type can bring.
-func (dr *DeviceReconciler) tagTemplateComponents(deviceID int, device *models.DeviceConfig) {
+// protectSkippedDevice keeps prune off a device this run skips, and off its
+// interfaces, ports, modules and cables: none of them was reconciled, and
+// the ones that carry the managed tag would otherwise be deleted although the
+// device is still declared. Only this device's objects are kept, so a plan
+// still shows every other deletion the apply will make. A device not in
+// NetBox yet has nothing to keep. Where a list fails, that endpoint is left
+// out of prune altogether.
+func (dr *DeviceReconciler) protectSkippedDevice(device *models.DeviceConfig) {
+	names := []string{device.Name}
+	if device.RenameFrom != "" {
+		names = append(names, device.RenameFrom)
+	}
+	var ids []int
+	for _, name := range names {
+		found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
+		if err != nil {
+			dr.logger.Warning("Could not look up skipped device %s to keep it from prune: %v", name, err)
+			for _, endpoint := range []string{"devices", "interfaces", "front-ports", "rear-ports", "modules", "cables"} {
+				dr.client.MarkReconcileIncomplete("dcim", endpoint)
+			}
+			return
+		}
+		for _, d := range found {
+			// Device names are unique per site; another site's device of the
+			// same name is not this one.
+			if site, _ := d["site"].(map[string]interface{}); device.SiteSlug != "" && site != nil &&
+				site["slug"] != device.SiteSlug && site["name"] != device.SiteSlug {
+				continue
+			}
+			ids = append(ids, utils.GetIDFromObject(d))
+		}
+	}
+	for _, id := range ids {
+		dr.client.MarkSeen("dcim", "devices", id)
+		for _, endpoint := range []string{"interfaces", "front-ports", "rear-ports", "power-ports", "modules"} {
+			objs, err := dr.client.Filter("dcim", endpoint, map[string]interface{}{"device_id": id})
+			if err != nil {
+				dr.logger.Warning("Could not list %s of skipped device %s to keep them from prune: %v", endpoint, device.Name, err)
+				dr.client.MarkReconcileIncomplete("dcim", endpoint)
+				if endpoint != "modules" {
+					dr.client.MarkReconcileIncomplete("dcim", "cables")
+				}
+				continue
+			}
+			for _, obj := range objs {
+				if endpoint != "power-ports" {
+					dr.client.MarkSeen("dcim", endpoint, utils.GetIDFromObject(obj))
+				}
+				if cable := utils.GetIDFromObject(obj["cable"]); cable != 0 {
+					dr.client.MarkSeen("dcim", "cables", cable)
+				}
+			}
+		}
+	}
+}
+
+// templateComponentKinds are the component endpoints tagTemplateComponents
+// looks at, in order.
+var templateComponentKinds = []string{"power-ports", "power-outlets", "console-ports", "console-server-ports", "module-bays", "device-bays"}
+
+// tagChunk is how many devices one request for their untagged components
+// names: the IDs go into the URL.
+const tagChunk = 50
+
+// noteTemplateComponents records which kinds of template components a device
+// has, for tagTemplateComponents to tag after every device is reconciled.
+// Each kind is noted only where the device type declares it; a device with
+// modules is noted for every kind a module type can bring.
+func (dr *DeviceReconciler) noteTemplateComponents(deviceID int, device *models.DeviceConfig) {
 	if deviceID == 0 || dr.client.ManagedTagID() == 0 {
 		return
 	}
@@ -184,17 +252,54 @@ func (dr *DeviceReconciler) tagTemplateComponents(deviceID int, device *models.D
 		want["module-bays"] = want["module-bays"] || len(dt.ModuleBays) > 0
 		want["device-bays"] = len(dt.DeviceBays) > 0
 	}
-	for _, endpoint := range []string{"power-ports", "power-outlets", "console-ports", "console-server-ports", "module-bays", "device-bays"} {
-		if !want[endpoint] {
-			continue
-		}
-		objs, err := dr.client.Filter("dcim", endpoint, map[string]interface{}{"device_id": deviceID})
-		if err != nil {
-			dr.logger.Warning("Could not list %s of %s to tag them: %v", endpoint, device.Name, err)
-			continue
-		}
-		dr.tagComponents(device.Name, endpoint, objs)
+	if dr.toTag == nil {
+		dr.toTag = map[string][]int{}
+		dr.deviceNames = map[int]string{}
 	}
+	dr.deviceNames[deviceID] = device.Name
+	for _, endpoint := range templateComponentKinds {
+		if want[endpoint] {
+			dr.toTag[endpoint] = append(dr.toTag[endpoint], deviceID)
+		}
+	}
+}
+
+// tagTemplateComponents gives the managed tag to the components of the
+// devices noted by noteTemplateComponents that are not declared one by one:
+// power ports and outlets, console ports, module bays and device bays. NetBox
+// creates them untagged from the templates of the device type and of
+// installed module types, so without this a managed device shows objects that
+// look unmanaged. None of these kinds is pruned, so the tag never makes a
+// prune take one.
+//
+// Only components without the tag are listed, for many devices per request,
+// so a run where everything is tagged costs a request per kind and 50
+// devices rather than one per kind and device.
+func (dr *DeviceReconciler) tagTemplateComponents() {
+	for _, endpoint := range templateComponentKinds {
+		ids := dr.toTag[endpoint]
+		for start := 0; start < len(ids); start += tagChunk {
+			chunk := ids[start:min(start+tagChunk, len(ids))]
+			objs, err := dr.client.Filter("dcim", endpoint, map[string]interface{}{
+				"device_id": chunk, "tag__n": constants.ManagedTagSlug,
+			})
+			if err != nil {
+				dr.logger.Warning("Could not list the untagged %s of %d devices to tag them: %v", endpoint, len(chunk), err)
+				continue
+			}
+			byDevice := map[int][]client.Object{}
+			for _, obj := range objs {
+				id := utils.GetIDFromObject(obj["device"])
+				byDevice[id] = append(byDevice[id], obj)
+			}
+			for _, id := range chunk {
+				if len(byDevice[id]) > 0 {
+					dr.tagComponents(dr.deviceNames[id], endpoint, byDevice[id])
+				}
+			}
+		}
+	}
+	dr.toTag, dr.deviceNames = nil, nil
 }
 
 // tagComponents adds the managed tag to the fetched components that lack it.
@@ -238,6 +343,8 @@ func NewDeviceReconciler(c *client.NetBoxClient) *DeviceReconciler {
 		logger:          c.Logger(),
 		cableReconciler: NewCableReconciler(c),
 		pendingCables:   make([]pendingCable, 0),
+		reconciled:      map[int]bool{},
+		feedPorts:       map[int]bool{},
 	}
 }
 
@@ -262,6 +369,8 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 			return fmt.Errorf("failed to reconcile device %s: %w", device.Name, err)
 		}
 	}
+
+	dr.tagTemplateComponents()
 
 	// Phase 2: Reconcile all cables (after all devices/ports exist)
 	dr.logger.Debug("═══ Phase 2: Cables ═══")
@@ -346,6 +455,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		consumerApp: "dcim", consumerEndpoint: "devices",
 	})
 	if !ok {
+		dr.protectSkippedDevice(device)
 		return nil
 	}
 
@@ -356,6 +466,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		consumerApp: "dcim", consumerEndpoint: "devices",
 	})
 	if !ok {
+		dr.protectSkippedDevice(device)
 		return nil
 	}
 
@@ -366,6 +477,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		consumerApp: "dcim", consumerEndpoint: "devices",
 	})
 	if !ok {
+		dr.protectSkippedDevice(device)
 		return nil
 	}
 
@@ -409,7 +521,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 			// than aborting validation; it is placed for real on the apply.
 			if dr.client.IsDryRun() {
 				dr.logger.Warning("Parent device %s not found yet (declared this run?); skipping %s placement in dry-run", device.ParentDevice, device.Name)
-				dr.client.MarkReconcileIncomplete("dcim", "devices")
+				dr.protectSkippedDevice(device)
 				return nil
 			}
 			return fmt.Errorf("parent device %s not found", device.ParentDevice)
@@ -437,7 +549,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 			// bay is expected to be missing. Skip placement instead of failing.
 			if dr.client.IsDryRun() {
 				dr.logger.Warning("Device bay %s not found on parent %s yet; skipping %s placement in dry-run", device.DeviceBay, device.ParentDevice, device.Name)
-				dr.client.MarkReconcileIncomplete("dcim", "devices")
+				dr.protectSkippedDevice(device)
 				return nil
 			}
 			return fmt.Errorf("device bay %s not found on parent %s", device.DeviceBay, device.ParentDevice)
@@ -528,6 +640,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	deviceID := utils.GetIDFromObject(deviceObj)
+	if deviceID != 0 {
+		dr.reconciled[deviceID] = true
+	}
 	if deviceID == 0 {
 		dr.logger.Debug("Device created in dry-run mode")
 		if device.Power != nil && len(device.Power.Feeds) > 0 {
@@ -591,7 +706,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	// After the modules and power ports: they bring components of their own.
-	dr.tagTemplateComponents(deviceID, device)
+	dr.noteTemplateComponents(deviceID, device)
 
 	// After the interfaces, so the addresses a service names exist.
 	if err := reconcileServices(dr.client, deviceServiceParent(deviceID, device), device.Services); err != nil {
