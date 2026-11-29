@@ -313,8 +313,19 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 // found by its address within its VRF. Its assignment is never touched, so
 // an address NetBox has on an interface keeps it; the lint rejects declaring
 // one address both here and on an interface.
+//
+// Finding each address costs a request of its own, which for a thousand
+// addresses is most of a run that changes nothing. So a routing table with
+// addressPreloadMinimum or more declared addresses is listed once up front and
+// the lookups are answered from that list (see client.PreloadAddresses).
 func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
 	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
+
+	declared := make(map[string]int)
+	for _, a := range addresses {
+		declared[a.VRF]++
+	}
+	preloaded := make(map[string]bool)
 
 	for _, a := range addresses {
 		payload := map[string]interface{}{
@@ -324,6 +335,10 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 		lookup := map[string]interface{}{"address": a.Address}
 		if !nr.scopeToVRF(a.VRF, payload, lookup, "IP address", a.Address, "ip-addresses") {
 			continue
+		}
+		if !preloaded[a.VRF] && declared[a.VRF] >= addressPreloadMinimum {
+			preloaded[a.VRF] = true
+			defer nr.client.PreloadAddresses(lookup["vrf_id"])()
 		}
 		if a.Role != "" {
 			payload["role"] = a.Role
@@ -348,6 +363,13 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 	}
 	return nil
 }
+
+// addressPreloadMinimum is how many addresses a routing table must declare
+// before its addresses are listed in one go. Listing costs one request per
+// page of the whole table, however few of its addresses are declared, so below
+// this the single lookups are cheaper — the case of a change-based sync that
+// has a handful of addresses in scope.
+const addressPreloadMinimum = 10
 
 // scopeToVRF ties an address or range to the routing table it is declared
 // in, in both the payload and the lookup, and reports false when the object

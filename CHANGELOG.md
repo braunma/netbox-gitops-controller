@@ -44,6 +44,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Changed
 
+- **The addresses of `definitions/ip_addresses` are no longer looked up one by
+  one.** A routing table (a VRF, or the global table) that declares ten or more
+  addresses is listed once and the lookups are answered from that list, for a
+  plan as for an apply. 1253 unchanged addresses took 1269 requests and 81 s
+  against a local NetBox, and now take 28 requests and under 3 s. An address
+  the list cannot answer exactly — a new one, one NetBox holds twice, an IPv6
+  address spelled differently from how NetBox stores it — is still looked up
+  on its own, so what is planned and written is unchanged.
 - **`export` writes into the repository's layout instead of `imported*.yaml`.**
   A shared definition (tag, role, tenant, ...) is added to the file that
   already holds that kind; racks, VLANs, VLAN groups and prefixes go into

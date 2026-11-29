@@ -3,6 +3,7 @@
 package reconciler
 
 import (
+	"fmt"
 	"testing"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
@@ -279,5 +280,81 @@ func TestReconcileAddressWithUnknownVRFIsSkipped(t *testing.T) {
 	}
 	if n := len(f.objects("ipam", "ip-addresses")) + len(f.objects("ipam", "ip-ranges")); n != 0 {
 		t.Errorf("%d object(s) were created in the global table for a VRF that does not exist", n)
+	}
+}
+
+// A routing table with many declared addresses is listed once, and the
+// lookups are answered from that list: a run that changes nothing costs one
+// request per table instead of one per address. That holds for a --dry-run
+// too, which reads exactly what an apply reads.
+func TestReconcileIPAddressesListsEachTableOnce(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	f.seed("ipam", "vrfs", client.Object{"name": "Tenant A"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	var declared []*models.IPAddress
+	for i := 1; i <= 40; i++ {
+		declared = append(declared,
+			&models.IPAddress{Address: fmt.Sprintf("10.0.0.%d/24", i)},
+			// The same address in a VRF is another object.
+			&models.IPAddress{Address: fmt.Sprintf("10.0.0.%d/24", i), VRF: "Tenant A", DNSName: "a.example.com"})
+	}
+	nr := NewNetworkReconciler(c)
+	if err := nr.ReconcileIPAddresses(declared); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.objects("ipam", "ip-addresses")); n != 80 {
+		t.Fatalf("got %d addresses after the first run, want 80", n)
+	}
+
+	for _, dryRun := range []bool{false, true} {
+		c.SetDryRun(dryRun)
+		f.resetMutations()
+		if err := nr.ReconcileIPAddresses(declared); err != nil {
+			t.Fatal(err)
+		}
+		f.requireMutationCount(t, 0)
+		if n := f.listCount("/api/ipam/ip-addresses/"); n != 2 {
+			t.Errorf("dry-run=%v: %d list requests for 80 unchanged addresses in two tables, want 2", dryRun, n)
+		}
+	}
+	c.SetDryRun(false)
+
+	// A change and a new address still arrive, each once.
+	declared[1].DNSName = "b.example.com"
+	declared = append(declared, &models.IPAddress{Address: "10.0.0.99/24"}, &models.IPAddress{Address: "10.0.0.99/24"})
+	f.resetMutations()
+	if err := nr.ReconcileIPAddresses(declared); err != nil {
+		t.Fatal(err)
+	}
+	f.requireMutationCount(t, 2)
+	if n := len(f.objects("ipam", "ip-addresses")); n != 81 {
+		t.Errorf("got %d addresses, want 81: the address declared twice must be created once", n)
+	}
+	for _, a := range f.objects("ipam", "ip-addresses") {
+		if a["address"] == "10.0.0.1/24" && a["vrf"] == nil && a["dns_name"] == "b.example.com" {
+			t.Errorf("the change to the address in VRF Tenant A reached the global one: %v", a)
+		}
+	}
+}
+
+// With a few addresses in scope, as in a change-based sync, listing the whole
+// table would cost more than looking them up.
+func TestReconcileFewIPAddressesAreLookedUpOneByOne(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	for i := 1; i <= 50; i++ {
+		f.seed("ipam", "ip-addresses", client.Object{"address": fmt.Sprintf("10.9.0.%d/24", i)})
+	}
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	declared := []*models.IPAddress{{Address: "10.9.0.1/24"}, {Address: "10.9.0.2/24"}}
+	f.resetMutations()
+	if err := NewNetworkReconciler(c).ReconcileIPAddresses(declared); err != nil {
+		t.Fatal(err)
+	}
+	if n := f.listCount("/api/ipam/ip-addresses/"); n != 2 {
+		t.Errorf("%d list requests for 2 addresses, want one lookup each", n)
 	}
 }
