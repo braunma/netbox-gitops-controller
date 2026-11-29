@@ -253,23 +253,6 @@ func TestPruneSkipsIncompleteEndpoints(t *testing.T) {
 	}
 }
 
-// A skipped device leaves its ports unreconciled: they are tagged and unseen,
-// and must not be pruned off a device that is still declared.
-func TestPruneSkipsPartsOfSkippedDevices(t *testing.T) {
-	p, c := newPruneTestServer(t, false)
-	p.store["dcim/interfaces"] = []Object{
-		managedObj(1, map[string]interface{}{"name": "eth0"}),
-	}
-	c.MarkReconcileIncomplete("dcim", "devices")
-
-	if err := c.Prune([]PruneTarget{{App: "dcim", Endpoint: "interfaces"}}); err != nil {
-		t.Fatalf("Prune() error = %v", err)
-	}
-	if len(p.deletes) != 0 {
-		t.Errorf("prune deleted an interface of a skipped device: %v", p.deletes)
-	}
-}
-
 // TestPruneDryRunRecordsWithoutDeleting verifies that in dry-run mode the
 // orphan is recorded as a planned delete but no DELETE reaches the server.
 func TestPruneDryRunRecordsWithoutDeleting(t *testing.T) {

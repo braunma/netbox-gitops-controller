@@ -356,14 +356,14 @@ func writeScanPower(result collectors.ScanResult, dev *models.DeviceConfig, repo
 		return nil
 	}
 	maximum, allocated := result.Device.HW.PortDraw()
-	if psus := result.Device.HW.PSUCount; psus > 2 && psus%2 == 1 && dev.Power == nil {
+	if psus := result.Device.HW.PSUCount; psus > 2 && psus%2 == 1 && !dev.Power.DeclaresDraw() {
 		logger.Warning("%s: the BMC reports %d PSUs, which do not split evenly over two feeds; allocated_draw was not derived. Declare it in the device's power block.",
 			dev.Name, psus)
 	}
 	if maximum == 0 && allocated == 0 {
 		return nil
 	}
-	if dev.Power != nil {
+	if dev.Power.DeclaresDraw() {
 		logger.Debug("%s: the YAML declares power, which owns the power port draw; the scanned %d W / %d W were not written",
 			dev.Name, maximum, allocated)
 		return nil

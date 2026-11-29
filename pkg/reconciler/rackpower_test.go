@@ -171,6 +171,34 @@ func TestFeedCables(t *testing.T) {
 	}
 }
 
+// The YAML decides for every device the run reconciles: one that no longer
+// lists a feed comes off it, though another device keeps the cable in use.
+// A device the run does not reconcile stays where it is.
+func TestFeedCablesTakeOffWhatTheYAMLDropped(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedRackedServer(f, c, "srv-01", siteID, rack)
+	seedRackedServer(f, c, "srv-02", siteID, rack)
+	seedRackedServer(f, c, "srv-03", siteID, rack)
+	reconcileFed(t, c, fedDevice("srv-01", "A"), fedDevice("srv-02", "A"), fedDevice("srv-03", "A"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1,PSU1,PSU1,PSU2,PSU2,PSU2" {
+		t.Fatalf("setup: %v", got)
+	}
+
+	// srv-02 drops its feeds; srv-03 is not in this run.
+	reconcileFed(t, c, fedDevice("srv-01", "A"), testDevice("srv-02", inRack("R01", 0)))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1,PSU1,PSU2,PSU2" {
+		t.Fatalf("srv-02's ports should be off feed A and srv-03's still on it, got %v", got)
+	}
+	for _, p := range f.objects("dcim", "power-ports") {
+		dev := utils.GetIDFromObject(p["device"])
+		on := p["link_peers_type"] == "dcim.powerfeed"
+		if name, _ := f.findLocked("dcim/devices", dev)["name"].(string); name == "srv-02" && on {
+			t.Errorf("srv-02 %s is still on a feed", p["name"])
+		}
+	}
+}
+
 // A port somebody cabled to a PDU outlet is more exact than a feed list, and
 // is left where it is.
 func TestFeedCablesLeaveOutletsAlone(t *testing.T) {
@@ -210,5 +238,35 @@ func TestNaturalLess(t *testing.T) {
 	sort.Slice(names, func(i, j int) bool { return naturalLess(names[i], names[j]) })
 	if got := strings.Join(names, " "); got != "AC PSU1 PSU-1 PSU-2 PSU-10" {
 		t.Errorf("order = %s", got)
+	}
+}
+
+// In a dry run every new site has ID 0; each still gets its own panel in the
+// plan, as the apply will create one per site.
+func TestRackPowerPlansAPanelPerNewSite(t *testing.T) {
+	_, c := newFakeNetBox(t)
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	c.SetDryRun(true)
+	fr := NewFoundationReconciler(c)
+	if err := fr.ReconcileSites([]*models.Site{{Name: "Bonn", Slug: "bonn"}, {Name: "Bremen", Slug: "bremen"}}); err != nil {
+		t.Fatalf("ReconcileSites() error = %v", err)
+	}
+	r1 := poweredRack()
+	r1.SiteSlug, r1.Power.Panel = "bonn", "main"
+	r2 := poweredRack()
+	r2.Name, r2.Slug, r2.SiteSlug, r2.Power.Panel = "R02", "r02", "bremen", "main"
+	if err := fr.ReconcileRacks([]*models.Rack{r1, r2}); err != nil {
+		t.Fatalf("ReconcileRacks() error = %v", err)
+	}
+	panels := 0
+	for _, ch := range c.Recorder().Changes() {
+		if ch.Endpoint == "power-panels" && ch.Action == client.ActionCreate {
+			panels++
+		}
+	}
+	if panels != 2 {
+		t.Errorf("planned %d power panel creates, want 2 (one per new site)", panels)
 	}
 }

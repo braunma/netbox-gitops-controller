@@ -350,6 +350,14 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 func (c *NetBoxClient) List(path string, filters map[string]interface{}) ([]Object, error) {
 	queryParams := url.Values{}
 	for k, v := range filters {
+		// A list of values repeats the filter, which NetBox reads as "any
+		// of": device_id=1&device_id=2.
+		if ids, ok := v.([]int); ok {
+			for _, id := range ids {
+				queryParams.Add(k, strconv.Itoa(id))
+			}
+			continue
+		}
 		queryParams.Add(k, fmt.Sprintf("%v", v))
 	}
 	if queryParams.Get("limit") == "" {
@@ -1229,25 +1237,12 @@ func (c *NetBoxClient) MarkReconcileIncomplete(app, endpoint string) {
 	c.incomplete[app+"/"+endpoint] = true
 }
 
-// deviceParts are the prunable endpoints whose objects belong to a device and
-// are reconciled with it.
-var deviceParts = map[string]bool{
-	"dcim/interfaces":  true,
-	"dcim/front-ports": true,
-	"dcim/rear-ports":  true,
-	"dcim/modules":     true,
-	"dcim/cables":      true,
-}
-
 // reconcileIncomplete reports whether MarkReconcileIncomplete was called for
-// the given endpoint this run. A skipped device leaves its ports, modules and
-// cables unreconciled too, so those endpoints are incomplete with it: they
-// carry the managed tag and would otherwise be pruned off a declared device.
+// the given endpoint this run.
 func (c *NetBoxClient) reconcileIncomplete(app, endpoint string) bool {
 	c.seenMu.Lock()
 	defer c.seenMu.Unlock()
-	key := app + "/" + endpoint
-	return c.incomplete[key] || (deviceParts[key] && c.incomplete["dcim/devices"])
+	return c.incomplete[app+"/"+endpoint]
 }
 
 // SetDryRun sets the dry-run mode

@@ -1072,6 +1072,19 @@ func TestPowerWithoutPorts(t *testing.T) {
 	assertCheck(t, Check(ds, Options{}), "power-without-ports", 0)
 }
 
+// A block with only feeds is reported for what it lacks: ports to cable, not
+// ports to set a draw on.
+func TestFeedsWithoutPorts(t *testing.T) {
+	ds := baseDataset()
+	fed := server("srv-01", 10)
+	fed.Power = &models.PowerDraw{Feeds: []string{"A"}}
+	ds.Devices = []*models.DeviceConfig{fed}
+	got := assertCheck(t, Check(ds, Options{}), "power-without-ports", 1)
+	if len(got) == 1 && !strings.Contains(got[0].Message, "no power ports to cable") {
+		t.Errorf("message = %q, want it to speak of cabling", got[0].Message)
+	}
+}
+
 // A device may only name feeds its rack declares.
 func TestUnknownPowerFeed(t *testing.T) {
 	ds := baseDataset()
@@ -1089,4 +1102,21 @@ func TestUnknownPowerFeed(t *testing.T) {
 
 	ds.Racks[0].Power.Feeds = []string{"A", "B"}
 	assertCheck(t, Check(ds, Options{}), "unknown-power-feed", 0)
+}
+
+// Two racks of one panel whose feeds come out with the same NetBox name.
+func TestPowerFeedNameClash(t *testing.T) {
+	ds := baseDataset()
+	power := func(feeds ...string) *models.RackPower {
+		return &models.RackPower{Panel: "berlin", Feeds: feeds, Voltage: 230, Watts: 15000}
+	}
+	ds.Racks = []*models.Rack{
+		{Name: "R01", Slug: "r01", SiteSlug: "berlin", Power: power("A-1", "B")},
+		{Name: "R01-A", Slug: "r01-a", SiteSlug: "berlin", Power: power("1")},
+	}
+	assertCheck(t, Check(ds, Options{}), "power-feed-name-clash", 1)
+
+	// On another panel the names do not meet.
+	ds.Racks[1].Power.Panel = "east"
+	assertCheck(t, Check(ds, Options{}), "power-feed-name-clash", 0)
 }

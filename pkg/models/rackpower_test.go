@@ -73,3 +73,22 @@ func TestDeviceFeedsValidate(t *testing.T) {
 		t.Errorf("feeds without a rack: Validate() = %v", err)
 	}
 }
+
+// Only a draw makes the YAML the owner of the power ports' draw; feeds alone
+// leave it to the template and to `scan`.
+func TestDeclaresDraw(t *testing.T) {
+	cases := []struct {
+		power *PowerDraw
+		want  bool
+	}{
+		{nil, false},
+		{&PowerDraw{Feeds: []string{"A", "B"}}, false},
+		{&PowerDraw{MaximumDraw: 750}, true},
+		{&PowerDraw{AllocatedDraw: 400, Feeds: []string{"A"}}, true},
+	}
+	for _, tc := range cases {
+		if got := tc.power.DeclaresDraw(); got != tc.want {
+			t.Errorf("%+v: DeclaresDraw() = %v, want %v", tc.power, got, tc.want)
+		}
+	}
+}

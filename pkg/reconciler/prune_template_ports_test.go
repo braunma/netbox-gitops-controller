@@ -72,3 +72,72 @@ func TestTemplatePortTypeFallback(t *testing.T) {
 		}
 	}
 }
+
+// A device the dry run skips (its parent is not in NetBox yet) keeps its own
+// tagged ports, and only those: the plan still deletes another device's
+// undeclared port, as the apply will.
+func TestPruneKeepsOnlyTheSkippedDevicesParts(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, _, _ := seedDeviceFoundation(t, f, c)
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+	sw := f.seed("dcim", "devices", client.Object{"name": "sw-01", "site": siteID, "tags": managedTags(c)})
+	eth9 := f.seed("dcim", "interfaces", client.Object{"name": "eth9", "device": utils.GetIDFromObject(sw), "type": "virtual", "tags": managedTags(c)})
+	blade := f.seed("dcim", "devices", client.Object{"name": "blade-01", "site": siteID, "tags": managedTags(c)})
+	bladeNIC := f.seed("dcim", "interfaces", client.Object{"name": "nic0", "device": utils.GetIDFromObject(blade), "type": "virtual", "tags": managedTags(c)})
+
+	c.SetDryRun(true)
+	child := testDevice("blade-01")
+	child.ParentDevice, child.DeviceBay = "chassis-new", "Bay 1"
+	dr := NewDeviceReconciler(c)
+	if err := dr.ReconcileDevices([]*models.DeviceConfig{testDevice("sw-01"), child}); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+	c.SetDryRun(false) // so the prune's deletions can be read off the fake
+	if err := c.Prune([]client.PruneTarget{{App: "dcim", Endpoint: "interfaces"}, {App: "dcim", Endpoint: "devices"}}); err != nil {
+		t.Fatalf("Prune() error = %v", err)
+	}
+	left := map[int]bool{}
+	for _, kind := range []string{"interfaces", "devices"} {
+		for _, obj := range f.objects("dcim", kind) {
+			left[utils.GetIDFromObject(obj)] = true
+		}
+	}
+	if !left[utils.GetIDFromObject(bladeNIC)] || !left[utils.GetIDFromObject(blade)] {
+		t.Error("the skipped blade or its port was pruned")
+	}
+	if left[utils.GetIDFromObject(eth9)] {
+		t.Error("sw-01's undeclared eth9 was kept; a skipped device must not stop prune for other devices")
+	}
+}
+
+// The untagged template components of many devices are listed in one request
+// per kind, and tagged.
+func TestTemplateComponentsTaggedInOneRequest(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, _, _ := seedDeviceFoundation(t, f, c)
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+	var devices []*models.DeviceConfig
+	for _, name := range []string{"sw-01", "sw-02", "sw-03"} {
+		dev := f.seed("dcim", "devices", client.Object{"name": name, "site": siteID, "tags": managedTags(c)})
+		f.seed("dcim", "console-ports", client.Object{"name": "con0", "device": utils.GetIDFromObject(dev)})
+		devices = append(devices, testDevice(name))
+	}
+	f.resetMutations()
+	dr := NewDeviceReconciler(c)
+	dr.SetDeviceTypes([]*models.DeviceType{{Slug: testDeviceTypeSlug, ConsolePorts: []models.ConsolePortTemplate{{Name: "con0"}}}})
+	if err := dr.ReconcileDevices(devices); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+	if n := f.listCount("/api/dcim/console-ports/"); n != 1 {
+		t.Errorf("console ports were listed %d times, want once for all three devices", n)
+	}
+	for _, p := range f.objects("dcim", "console-ports") {
+		if !cableHasTag(p, c.ManagedTagID()) {
+			t.Errorf("console port of device %v has tags %v, want the managed tag", p["device"], p["tags"])
+		}
+	}
+}

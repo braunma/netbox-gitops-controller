@@ -185,6 +185,23 @@ are about to run before applying a sync with pruning enabled.
   interface removed from a device type's `interfaces:` is now an orphan on
   the devices that have it, and a full `--prune` deletes it there.
 
+- **Review fixes to rack power and the managed tag on components.**
+  `scan` writes the measured draw again on a device whose `power:` block
+  only names feeds (the lines `rackpower --write` adds); only a declared
+  `maximum_draw` or `allocated_draw` makes the YAML own the draw. A device
+  the sync skips (its parent not in NetBox yet in a dry run, or a site, role
+  or device type it cannot find) keeps prune off its own interfaces, ports,
+  modules and cables only; before, it switched prune off for those of every
+  device, so a plan left out deletions the apply then made. A declared
+  device that no longer lists a feed is taken off it, even when other
+  devices keep the feed's cable; before, its port stayed until the last
+  device left the feed. A dry run plans a power panel for each new site, not
+  one for all of them. `yamlcheck` reports two racks on one panel whose
+  feeds would get the same name (`power-feed-name-clash`). The untagged
+  template components are listed for 50 devices per request instead of one
+  request per device and kind. A device with only `power.feeds` and no power
+  ports is reported once, as having nothing to cable.
+
 - **Review fixes to the power draw and PSU report.** `scan` no longer
   derives an `allocated_draw` for an odd number of PSUs (2+1), where every
   port got the whole load; it says so instead. PSU part numbers without the

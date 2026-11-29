@@ -36,7 +36,9 @@ const (
 // by hand, or by an earlier template, and the YAML does not claim it.
 func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.DeviceConfig) error {
 	templates := dr.powerPortTemplates(device)
-	if device.Power == nil && len(templates) == 0 {
+	// A power block with only feeds sets no draw: that is cabling, done by
+	// reconcileFeedCables.
+	if !device.Power.DeclaresDraw() && len(templates) == 0 {
 		return nil
 	}
 
@@ -51,7 +53,7 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 		// In a dry run the PSU modules this sync would install are not there
 		// yet, and their ports with them.
 		pending := dr.client.IsDryRun() && len(device.Modules) > 0
-		if device.Power != nil && len(templates) == 0 && !pending {
+		if device.Power.DeclaresDraw() && len(templates) == 0 && !pending {
 			dr.logger.Warning("%s declares power but has no power ports in NetBox; install its PSU modules or give device type %s power_ports",
 				device.Name, device.DeviceTypeSlug)
 		}

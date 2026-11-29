@@ -332,6 +332,12 @@ type PowerDraw struct {
 	Feeds []string `yaml:"feeds,omitempty" json:"feeds,omitempty"`
 }
 
+// DeclaresDraw reports whether the block sets a draw, which makes the YAML
+// the owner of the power ports' draw. A block with only feeds does not.
+func (p *PowerDraw) DeclaresDraw() bool {
+	return p != nil && (p.MaximumDraw > 0 || p.AllocatedDraw > 0)
+}
+
 // DeviceConfig represents a device configuration (concrete device)
 //
 // In YAML the references are usually written by their short names (site, role,

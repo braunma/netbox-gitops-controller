@@ -611,7 +611,9 @@ defaults:
 The sync creates the power panel at the rack's site, one power feed per name
 (called `<rack name>-<feed>`, so `rack-a01-A` and `rack-a01-B`), and one cable
 per feed that ends on every power port fed from it. No PDU is needed for that;
-NetBox lets a feed's cable end on the ports of many devices.
+NetBox lets a feed's cable end on the ports of many devices. Two racks on one
+panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
+`R01-A` with feed `1`) are a `power-feed-name-clash` error.
 
   * **`watts` is per feed.** With an A and a B feed, each is declared with the
     whole rack, because either carries all of it when the other fails. That
@@ -632,12 +634,15 @@ NetBox lets a feed's cable end on the ports of many devices.
     rack declares no power, or not that feed, is an `unknown-power-feed`
     error. A device's `power:` is merged with its file's `defaults` in the
     same way, so a server that sets its own draw keeps the feeds.
-  * **Only declared devices are moved.** The sync puts the power ports of a
+  * **The YAML decides where a port is.** The sync puts the power ports of a
     device that declares `power.feeds` onto the feeds, and moves them when
-    the list changes. A port somebody cabled to a PDU outlet is reported and
-    left alone, and a device without `power.feeds` is not touched. The power
-    panels, feeds and cables carry the `gitops` tag and are removed by a
-    `--prune` sync once the YAML no longer declares them.
+    the list changes. A declared device that no longer lists a feed is
+    taken off it by the next sync that reconciles the device, even when other
+    devices keep the feed's cable in use. A port of a device the YAML does
+    not declare stays where it is, and a port somebody cabled to a PDU outlet
+    is reported and left alone. The power panels, feeds and cables carry the
+    `gitops` tag and are removed by a `--prune` sync once the YAML no longer
+    declares them.
   * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
     which `scan` measures or the device's `power:` block declares. Until one
     of them has run, a rack shows its feeds at 0 %.
