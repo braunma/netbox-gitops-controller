@@ -89,7 +89,6 @@ type Prefix struct {
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
-// slugify converts a string to a slug
 // IPAddress is an address that sits on no interface: a virtual IP shared by
 // a cluster, a gateway or anycast address, a reservation. Addresses on an
 // interface are declared there (ip, ips), not here.
@@ -201,6 +200,7 @@ type ServiceConfig struct {
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
 
+// slugify converts a string to a slug
 func slugify(s string) string {
 	s = strings.ToLower(s)
 	s = strings.ReplaceAll(s, " ", "-")

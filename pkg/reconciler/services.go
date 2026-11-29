@@ -111,6 +111,14 @@ func serviceAddressIDs(c *client.NetBoxClient, parent serviceParent, s models.Se
 			c.Logger().Warning("Address %s of service %s on %s is not in NetBox yet; skipping the service", want, s.Name, parent.name)
 			return nil, false
 		}
+		// The filter can match the address in more than one routing table
+		// (an address declared without a VRF is not scoped). Taking the first
+		// would bind the service to whichever NetBox lists first.
+		if len(found) > 1 {
+			c.Logger().Warning("Address %s of service %s on %s exists %d times in NetBox (in different VRFs); declare its vrf so the right one is bound. Skipping the service",
+				want, s.Name, parent.name, len(found))
+			return nil, false
+		}
 		ids = append(ids, utils.GetIDFromObject(found[0]))
 	}
 	return ids, true

@@ -62,6 +62,9 @@ type Source struct {
 	Path string `yaml:"path"`
 	// Format is the layout of the file. Empty means the type's default.
 	Format string `yaml:"format"`
+	// pathErr is set by LoadConfig when Path names an environment variable
+	// that is empty or unset. See PathError.
+	pathErr error
 
 	// The keys below belong to scan sources (type "idrac"), which `scan`
 	// reads. A scan source has no url: the hosts it reaches are the addresses
@@ -217,9 +220,7 @@ func LoadConfig(path string) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 
-	if err := cfg.expandPaths(); err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
+	cfg.expandPaths()
 	if err := cfg.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
@@ -233,17 +234,20 @@ func LoadConfig(path string) (*Config, error) {
 //
 //	path: ${DNS_SOURCE_FILE}
 //
-// A variable that is unset or empty is an error naming it. Expanding it to
+// A variable that is unset or empty is an error naming it: expanding it to
 // nothing would read the wrong file, or none, and say something less useful.
-func (c *Config) expandPaths() error {
-	var errs []error
+// The error is kept on the source (PathError) and raised when the source is
+// read, not here. The configuration is shared by every command, and `scan`
+// or a `collect --source` of another source has no use for the file and must
+// not need its variable.
+func (c *Config) expandPaths() {
 	for i := range c.Sources {
 		src := &c.Sources[i]
 		if !strings.Contains(src.Path, "$") {
 			continue
 		}
 		var missing []string
-		src.Path = os.Expand(src.Path, func(name string) string {
+		expanded := os.Expand(src.Path, func(name string) string {
 			value := os.Getenv(name)
 			if value == "" {
 				missing = append(missing, name)
@@ -251,12 +255,17 @@ func (c *Config) expandPaths() error {
 			return value
 		})
 		if len(missing) > 0 {
-			errs = append(errs, fmt.Errorf("source %q: path names environment variable(s) %s, which are empty or unset",
-				src.Name, strings.Join(missing, ", ")))
+			src.pathErr = fmt.Errorf("source %q: path names environment variable(s) %s, which are empty or unset",
+				src.Name, strings.Join(missing, ", "))
+			continue
 		}
+		src.Path = expanded
 	}
-	return errors.Join(errs...)
 }
+
+// PathError reports why the source's path could not be worked out: it names
+// an environment variable that is empty or unset. Nil when the path is usable.
+func (s Source) PathError() error { return s.pathErr }
 
 // resolvePaths makes every relative source path relative to dir, the
 // directory of the configuration file.

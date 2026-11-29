@@ -171,3 +171,113 @@ func TestReconcilePrefixAndVLANRolesResolveToIDs(t *testing.T) {
 		t.Errorf("prefixes = %v, want only 10.66.0.0/24 with the role's ID", prefixes)
 	}
 }
+
+// A VRF's targets and an ASN's sites follow the rule for every key: what the
+// YAML does not write is left as NetBox has it. An explicit empty list is
+// written, and removes them — otherwise taking the last target out of the
+// YAML could never take it out of NetBox.
+func TestReconcileEmptyListsRemoveTargetsAndSites(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	f.seed("dcim", "sites", client.Object{"name": "Berlin DC", "slug": "berlin-dc"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	nr := NewNetworkReconciler(c)
+	count := func(endpoint, field string) int {
+		list, _ := f.objects("ipam", endpoint)[0][field].([]interface{})
+		return len(list)
+	}
+	run := func(vrf *models.VRF, asn *models.ASN) {
+		t.Helper()
+		if err := nr.ReconcileVRFs([]*models.VRF{vrf}); err != nil {
+			t.Fatal(err)
+		}
+		if err := nr.ReconcileASNs([]*models.ASN{asn}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := nr.ReconcileRIRs([]*models.RIR{{Name: "RFC 1918", Slug: "rfc1918"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nr.ReconcileRouteTargets([]*models.RouteTarget{{Name: "65000:100"}}); err != nil {
+		t.Fatal(err)
+	}
+	run(&models.VRF{Name: "Prod", ImportTargets: []string{"65000:100"}, ExportTargets: []string{"65000:100"}},
+		&models.ASN{ASN: 65000, RIR: "rfc1918", Sites: []string{"berlin-dc"}})
+
+	// Not written: left alone.
+	run(&models.VRF{Name: "Prod"}, &models.ASN{ASN: 65000, RIR: "rfc1918"})
+	if count("vrfs", "import_targets") != 1 || count("vrfs", "export_targets") != 1 || count("asns", "sites") != 1 {
+		t.Fatalf("a key the YAML does not write changed NetBox: vrf %v, asn %v",
+			f.objects("ipam", "vrfs")[0], f.objects("ipam", "asns")[0])
+	}
+
+	// Written as empty: removed.
+	run(&models.VRF{Name: "Prod", ImportTargets: []string{}, ExportTargets: []string{}},
+		&models.ASN{ASN: 65000, RIR: "rfc1918", Sites: []string{}})
+	if count("vrfs", "import_targets") != 0 || count("vrfs", "export_targets") != 0 || count("asns", "sites") != 0 {
+		t.Errorf("an explicit empty list left its entries: vrf %v, asn %v",
+			f.objects("ipam", "vrfs")[0], f.objects("ipam", "asns")[0])
+	}
+}
+
+// An address or range declared without a VRF lives in the global table. The
+// same address in a VRF is a different object: it must not be found, updated
+// and taken for the declared one.
+func TestReconcileGlobalAddressIgnoresTheSameAddressInAVRF(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	vrf := f.seed("ipam", "vrfs", client.Object{"name": "Tenant A"})
+	inVRF := f.seed("ipam", "ip-addresses", client.Object{
+		"address": "192.168.1.10/24", "vrf": map[string]interface{}{"id": vrf["id"]}, "dns_name": "theirs.example.com"})
+	f.seed("ipam", "ip-ranges", client.Object{
+		"start_address": "192.168.1.100/24", "end_address": "192.168.1.150/24", "vrf": map[string]interface{}{"id": vrf["id"]}})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	nr := NewNetworkReconciler(c)
+	for i := 0; i < 2; i++ { // the second run must find the global ones, not create more
+		if err := nr.ReconcileIPAddresses([]*models.IPAddress{{Address: "192.168.1.10/24", DNSName: "vip.example.com"}}); err != nil {
+			t.Fatal(err)
+		}
+		if err := nr.ReconcileIPRanges([]*models.IPRange{{StartAddress: "192.168.1.100/24", EndAddress: "192.168.1.150/24"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	addrs := f.objects("ipam", "ip-addresses")
+	if len(addrs) != 2 {
+		t.Fatalf("got %d addresses, want the VRF one and a new global one: %v", len(addrs), addrs)
+	}
+	for _, a := range addrs {
+		if utils.GetIDFromObject(a) == utils.GetIDFromObject(inVRF) {
+			if a["dns_name"] != "theirs.example.com" {
+				t.Errorf("the address in VRF Tenant A was rewritten: %v", a)
+			}
+		} else if a["vrf"] != nil || a["dns_name"] != "vip.example.com" {
+			t.Errorf("the declared address is not a global one of its own: %v", a)
+		}
+	}
+	if ranges := f.objects("ipam", "ip-ranges"); len(ranges) != 2 {
+		t.Errorf("got %d ranges, want the VRF one and a new global one: %v", len(ranges), ranges)
+	}
+}
+
+// A VRF that does not resolve skips the object: filing it in the global
+// table would put it apart from its network and leave a stray behind.
+func TestReconcileAddressWithUnknownVRFIsSkipped(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	nr := NewNetworkReconciler(c)
+	if err := nr.ReconcileIPAddresses([]*models.IPAddress{{Address: "10.0.0.10/24", VRF: "Nowhere"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := nr.ReconcileIPRanges([]*models.IPRange{{StartAddress: "10.0.0.100/24", EndAddress: "10.0.0.150/24", VRF: "Nowhere"}}); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(f.objects("ipam", "ip-addresses")) + len(f.objects("ipam", "ip-ranges")); n != 0 {
+		t.Errorf("%d object(s) were created in the global table for a VRF that does not exist", n)
+	}
+}

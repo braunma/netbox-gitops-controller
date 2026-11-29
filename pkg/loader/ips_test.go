@@ -139,3 +139,32 @@ func TestLoadIPAMDefinitions(t *testing.T) {
 		t.Errorf("range = %+v, want the start/end aliases read and VRF Prod derived from its prefix", r)
 	}
 }
+
+// A list written as empty must reach the reconciler as empty, not as absent:
+// `import_targets: []` removes a VRF's targets, no key leaves them alone.
+func TestLoadKeepsAnExplicitEmptyListApartFromNoKey(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "definitions/rirs", "rirs.yaml", `- { name: "RFC 1918", slug: "rfc1918" }`)
+	writeFile(t, dir, "definitions/vrfs", "a.yaml", "- name: Cleared\n  import_targets: []\n  export_targets: []\n- name: Silent\n")
+	writeFile(t, dir, "definitions/asns", "a.yaml", "- { asn: 65000, rir: rfc1918, sites: [] }\n- { asn: 65001, rir: rfc1918 }\n")
+
+	ds, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{})
+	if err != nil {
+		t.Fatalf("LoadDataset() error = %v", err)
+	}
+	byName := map[string]*models.VRF{}
+	for _, v := range ds.VRFs {
+		byName[v.Name] = v
+	}
+	if v := byName["Cleared"]; v.ImportTargets == nil || v.ExportTargets == nil {
+		t.Errorf("an explicit empty list was loaded as absent: %+v", v)
+	}
+	if v := byName["Silent"]; v.ImportTargets != nil || v.ExportTargets != nil {
+		t.Errorf("an absent list was loaded as empty: %+v", v)
+	}
+	for _, a := range ds.ASNs {
+		if (a.ASN == 65000) != (a.Sites != nil) {
+			t.Errorf("ASN %d: sites = %#v", a.ASN, a.Sites)
+		}
+	}
+}

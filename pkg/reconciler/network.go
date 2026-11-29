@@ -42,7 +42,10 @@ func (nr *NetworkReconciler) ReconcileVRFs(vrfs []*models.VRF) error {
 		}
 		setTenant(nr.client, payload, vrf.Tenant, "VRF", vrf.Name)
 		for field, names := range map[string][]string{"import_targets": vrf.ImportTargets, "export_targets": vrf.ExportTargets} {
-			if len(names) == 0 {
+			// A list the YAML does not write is left as NetBox has it, like
+			// every key the YAML says nothing about. An explicit empty list
+			// (`import_targets: []`) is a statement, and removes them.
+			if names == nil {
 				continue
 			}
 			if ids, ok := nr.routeTargetIDs(vrf.Name, names); ok {
@@ -319,13 +322,8 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 			"status":  defaultStatus(a.Status),
 		}
 		lookup := map[string]interface{}{"address": a.Address}
-		if a.VRF != "" {
-			// A VRF only planned in a --dry-run has id 0, which NetBox
-			// rejects both as a value and as a filter.
-			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok && vrfID != 0 {
-				payload["vrf"] = vrfID
-				lookup["vrf_id"] = vrfID
-			}
+		if !nr.scopeToVRF(a.VRF, payload, lookup, "IP address", a.Address, "ip-addresses") {
+			continue
 		}
 		if a.Role != "" {
 			payload["role"] = a.Role
@@ -349,6 +347,38 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 		}
 	}
 	return nil
+}
+
+// scopeToVRF ties an address or range to the routing table it is declared
+// in, in both the payload and the lookup, and reports false when the object
+// must be skipped.
+//
+// NetBox scopes these objects per VRF, and a filter without vrf_id matches
+// every table. So an object declared without a VRF is looked up with
+// vrf_id=null, the global table: left unscoped, the lookup would find the same
+// address in some VRF and update that one instead of creating the global one.
+//
+// A VRF that is only planned in this --dry-run has ID 0. NetBox rejects 0 as
+// a value, so it stays out of the payload; in the lookup it tells Apply that
+// nothing can exist there yet, and the object is planned as new. A VRF that
+// does not resolve at all skips the object with a warning and keeps its
+// endpoint out of pruning, rather than filing it in the global table.
+func (nr *NetworkReconciler) scopeToVRF(vrf string, payload, lookup map[string]interface{}, forKind, forName, endpoint string) bool {
+	if vrf == "" {
+		lookup["vrf_id"] = "null"
+		return true
+	}
+	vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", vrf)
+	if !ok {
+		nr.logger.Warning("VRF %s not found for %s %s, skipping", vrf, forKind, forName)
+		nr.client.MarkReconcileIncomplete("ipam", endpoint)
+		return false
+	}
+	if vrfID != 0 {
+		payload["vrf"] = vrfID
+	}
+	lookup["vrf_id"] = vrfID
+	return true
 }
 
 // ReconcileRIRs reconciles regional Internet registries. They come first in
@@ -487,7 +517,9 @@ func (nr *NetworkReconciler) ReconcileASNs(asns []*models.ASN) error {
 			payload["description"] = a.Description
 		}
 		setTenant(nr.client, payload, a.Tenant, "ASN", name)
-		if len(a.Sites) > 0 {
+		// As for a VRF's targets: no `sites` key leaves them alone, an
+		// explicit `sites: []` removes them.
+		if a.Sites != nil {
 			sites := make([]int, 0, len(a.Sites))
 			complete := true
 			for _, slug := range a.Sites {
@@ -527,11 +559,8 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 			"mark_utilized": r.MarkUtilized,
 		}
 		lookup := map[string]interface{}{"start_address": r.StartAddress, "end_address": r.EndAddress}
-		if r.VRF != "" {
-			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", r.VRF); ok && vrfID != 0 {
-				payload["vrf"] = vrfID
-				lookup["vrf_id"] = vrfID
-			}
+		if !nr.scopeToVRF(r.VRF, payload, lookup, "IP range", name, "ip-ranges") {
+			continue
 		}
 		if r.Role != "" {
 			id, ok := nr.ipamRoleID(r.Role, "IP range", name, "ip-ranges")

@@ -75,7 +75,39 @@ are about to run before applying a sync with pruning enabled.
   commit. `path:` in `collectors.yaml` now expands `$VAR`/`${VAR}`, and an
   unset variable is an error naming it.
 
+- **`format: bind_zones` for dns sources.** Reads an Ansible variables file
+  with a `bind_zones` list (each zone with `hosts`: `name`, `ip`, `ipv6`) as
+  it sits in group_vars, passing over every key it does not need. A host's
+  name is written as `dns_name` on each of its addresses; `aliases` are not
+  read. See docs/INGEST.md#the-bind_zones-format.
+- **A wildcard DNS name stands back for a host name.** An address named by
+  `*.apps.example.com` and by `web-01.example.com` gets the host name instead
+  of being skipped for having two; a wildcard is written only where it is the
+  address's one name.
+
 ### Fixed
+
+- **An unset variable in a dns source's `path:` no longer stops other
+  commands.** `collectors.yaml` is shared, and the variable was expanded when
+  the file was loaded, so `scan` and `collect --source <another>` failed
+  wherever `DNS_SOURCE_FILE` was not set. The error is now raised when the dns
+  source itself is read.
+- **A PTR target without a trailing dot is refused.** It was read relative to
+  the reverse zone, as a zone file reads it, so `web01.example.com` became
+  `web01.example.com.0.0.10.in-addr.arpa` and, since a PTR decides, was
+  written as `dns_name`. The source now fails naming the record and the
+  spelling it expects.
+- **An address or IP range declared without a VRF is looked up in the global
+  table only.** The lookup matched the same address in any VRF and updated
+  that object instead of creating the declared one. A `vrf` that does not
+  resolve now skips the object with a warning instead of filing it in the
+  global table, and a service whose address exists in several VRFs is skipped
+  with the reason instead of being bound to the first.
+- **`import_targets: []`, `export_targets: []` and `sites: []` remove what
+  NetBox has.** Taking the last route target off a VRF, or the last site off
+  an ASN, never reached NetBox. A key that is not written is still left alone.
+- The editor schemas say "A list of ip-addresses." and "prefixes." instead of
+  "ip-addresss." and "prefixs."
 
 - **A `role` on a prefix or a VLAN no longer fails the sync.** It is an IPAM
   role, which NetBox takes by ID; the slug was sent as written and answered

@@ -145,6 +145,17 @@ var descriptions = map[string]string{
 	"FrontPortConfig.rear_port":    "The rear port this front port is bridged to; only needed when the device type does not define it.",
 }
 
+// plural is a kind's name as a list of them is called: a name ending in a
+// sibilant takes "es" ("ip-addresses"), every other one "s".
+func plural(name string) string {
+	for _, end := range []string{"s", "x", "ch", "sh"} {
+		if strings.HasSuffix(name, end) {
+			return name + "es"
+		}
+	}
+	return name + "s"
+}
+
 // Generate returns the JSON Schema document for one kind, indented.
 func Generate(kind Kind) ([]byte, error) {
 	g := &generator{defs: map[string]interface{}{}, model: kind.Model}
@@ -153,7 +164,7 @@ func Generate(kind Kind) ([]byte, error) {
 	defaultsRef := g.ref(kind.Model, defaults)
 
 	list := map[string]interface{}{"type": "array", "items": objectRef,
-		"description": fmt.Sprintf("A list of %ss.", kind.Name)}
+		"description": fmt.Sprintf("A list of %s.", plural(kind.Name))}
 	groupedProps := map[string]interface{}{
 		"defaults": map[string]interface{}{
 			"allOf":       []interface{}{defaultsRef},

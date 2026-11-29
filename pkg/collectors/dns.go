@@ -28,10 +28,15 @@ func init() { Register(TypeDNS, newDNSCollector) }
 // DNSFormatRecords is the format of a plain record list. It is the default.
 const DNSFormatRecords = "records"
 
+// DNSFormatBindZones is the format of an Ansible variables file that feeds a
+// BIND role: a `bind_zones` list, each zone with its `hosts`.
+const DNSFormatBindZones = "bind_zones"
+
 // dnsFormats maps a source's `format:` to the parser for it. A new layout of
 // zone data — another Ansible role's group_vars — is one entry here.
 var dnsFormats = map[string]func(data []byte) ([]dnsInputRecord, error){
-	DNSFormatRecords: parseRecordsFormat,
+	DNSFormatRecords:   parseRecordsFormat,
+	DNSFormatBindZones: parseBindZonesFormat,
 }
 
 // DNSFormats returns the formats a dns source understands, sorted.
@@ -53,6 +58,9 @@ type DNSCollector struct {
 }
 
 func newDNSCollector(src Source, logger *utils.Logger) (Collector, error) {
+	if err := src.PathError(); err != nil {
+		return nil, err
+	}
 	if src.Path == "" {
 		return nil, fmt.Errorf("source %q: path is required", src.Name)
 	}
@@ -129,6 +137,15 @@ func (in dnsInputRecord) normalize() (discovery.DNSRecord, bool, error) {
 		addr, err := reverseAddress(owner)
 		if err != nil {
 			return discovery.DNSRecord{}, false, fmt.Errorf("%s: %w", where, err)
+		}
+		// A relative target is relative to the reverse zone, as in a zone
+		// file: "web01.example.com" in 0.0.10.in-addr.arpa would name the
+		// host web01.example.com.0.0.10.in-addr.arpa. No host is called
+		// that, and since a PTR decides an address's name, it would be
+		// written as dns_name over the right one.
+		if target := strings.TrimSpace(in.Value); !strings.HasSuffix(target, ".") {
+			return discovery.DNSRecord{}, false, fmt.Errorf(
+				"%s: the target has no trailing dot, so it is relative to the reverse zone; write %q", where, target+".")
 		}
 		return discovery.DNSRecord{Name: qualify(in.Value, in.Zone), Type: recordType, Address: addr.String(), Zone: in.Zone}, true, nil
 	}
@@ -238,4 +255,102 @@ func parseRecordsFormat(data []byte) ([]dnsInputRecord, error) {
 		}
 	}
 	return out, nil
+}
+
+// bindZonesFile is the "bind_zones" format: the variables an Ansible BIND role
+// reads, as they sit in a group_vars file.
+//
+//	bind_zones:
+//	  - name: example.com
+//	    hosts:
+//	      - name: web01
+//	        ip: 10.0.0.5
+//	      - name: registry
+//	        ip: [10.0.0.6, 10.0.0.7]
+//	        ipv6: 2001:db8::6
+//	        aliases: ['*.registry']
+//
+// The file belongs to another project and holds whatever else that project
+// needs, so keys this parser does not know are passed over, at every level.
+// What is read is the one thing the file says about an address: the host
+// `name` its `ip` and `ipv6` belong to. `aliases` are further names for the
+// same host, not the address's name, and are not read.
+type bindZonesFile struct {
+	Zones *[]struct {
+		Name  string `yaml:"name"`
+		Hosts []struct {
+			Name string    `yaml:"name"`
+			IP   yaml.Node `yaml:"ip"`
+			IPv6 yaml.Node `yaml:"ipv6"`
+		} `yaml:"hosts"`
+	} `yaml:"bind_zones"`
+}
+
+func parseBindZonesFormat(data []byte) ([]dnsInputRecord, error) {
+	var file bindZonesFile
+	if err := yaml.Unmarshal(data, &file); err != nil {
+		return nil, err
+	}
+	// A file without the key is the wrong file, or the wrong format for it.
+	// Reading it as "no records" would report a clean run that looked at
+	// nothing.
+	if file.Zones == nil {
+		return nil, fmt.Errorf("the file has no bind_zones key; is format %q the right one for it?", DNSFormatBindZones)
+	}
+
+	var out []dnsInputRecord
+	for i, zone := range *file.Zones {
+		if strings.TrimSpace(zone.Name) == "" {
+			return nil, fmt.Errorf("bind_zones entry %d: name is required", i+1)
+		}
+		for k, host := range zone.Hosts {
+			if strings.TrimSpace(host.Name) == "" {
+				return nil, fmt.Errorf("zone %q: hosts entry %d: name is required", zone.Name, k+1)
+			}
+			for _, field := range []struct {
+				key  string
+				node yaml.Node
+			}{{"ip", host.IP}, {"ipv6", host.IPv6}} {
+				values, err := scalarOrList(field.node)
+				if err != nil {
+					return nil, fmt.Errorf("zone %q: host %q: %s: %w", zone.Name, host.Name, field.key, err)
+				}
+				for _, value := range values {
+					out = append(out, dnsInputRecord{Zone: zone.Name, Name: host.Name, Type: addressRecordType(value), Value: value})
+				}
+			}
+		}
+	}
+	return out, nil
+}
+
+// scalarOrList reads a value written as one scalar or as a list of them. An
+// absent or null value is no value.
+func scalarOrList(node yaml.Node) ([]string, error) {
+	switch {
+	case node.Kind == 0 || node.Tag == "!!null":
+		return nil, nil
+	case node.Kind == yaml.ScalarNode:
+		return []string{node.Value}, nil
+	case node.Kind == yaml.SequenceNode:
+		var out []string
+		for _, item := range node.Content {
+			if item.Kind != yaml.ScalarNode {
+				return nil, fmt.Errorf("line %d: expected an address, found a nested value", item.Line)
+			}
+			out = append(out, item.Value)
+		}
+		return out, nil
+	}
+	return nil, fmt.Errorf("line %d: expected an address or a list of addresses", node.Line)
+}
+
+// addressRecordType is the record type an address value stands for: AAAA for
+// an IPv6 address, A for everything else. A value that is no address at all
+// is given as A, and normalize refuses it naming the record.
+func addressRecordType(value string) string {
+	if addr, err := netip.ParseAddr(strings.TrimSpace(value)); err == nil && !addr.Is4() {
+		return discovery.DNSTypeAAAA
+	}
+	return discovery.DNSTypeA
 }

@@ -330,6 +330,10 @@ prefixes, ASNs, IP ranges and addresses.
     an `rir`. NetBox allows no aggregate inside another (`aggregate-overlap`).
   * **ASN**: identified by `asn` (1 to 4294967294); needs an `rir`; `sites`
     names the sites that use it.
+  * **Removing the last entry of a list**: a VRF's `import_targets` and
+    `export_targets` and an ASN's `sites` are left as NetBox has them when
+    the key is not written, like every key the YAML says nothing about. To
+    remove them all, write the empty list: `import_targets: []`.
   * **Route target**: identified by `name` (its value, at most 21
     characters); `tenant`, `description`, `tags`.
   * **IP range**: identified by its two ends within its `vrf`. Both ends need
@@ -337,6 +341,10 @@ prefixes, ASNs, IP ranges and addresses.
     from the prefix the range starts in. `role` names an IPAM role by slug,
     which must already exist in NetBox. Ranges in one VRF must not overlap
     (`ip-range-overlap`).
+  * **Without a VRF**, an IP range or an address in `definitions/ip_addresses`
+    belongs to the global table and is looked up only there: the same address
+    in a VRF is another object and is not touched. A `vrf` that does not
+    exist skips the object with a warning.
   * `export` writes all of these, and the VRFs' targets. Aggregates and IP
     ranges have no site, so a site-filtered export leaves them out; an ASN is
     exported there when one of its sites is in the filter.
