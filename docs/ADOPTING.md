@@ -80,6 +80,10 @@ for the inventory, an `imported/` folder for device and module types.
 ./netbox-gitops tidy             # move it, then review `git diff` and open a merge request
 ```
 
+With the GitLab pipeline, run the manual **`tidy_imports`** job on the default
+branch instead: it runs `tidy`, pushes `chore/tidy-imports-<pipeline>` and
+opens the merge request, like `psu_defaults` and `rack_defaults` do.
+
 Objects are moved as they are written, so a comment, a field corrected by
 hand and the lines `psu --write` or `rackpower --write` added all stay. A
 device type goes into the folder (`servers/`, `switches/`) that holds the

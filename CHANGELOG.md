@@ -36,8 +36,9 @@ are about to run before applying a sync with pruning enabled.
 - **`netbox-gitops tidy`** sorts the `imported*.yaml` files and `imported/`
   folders of an earlier export into the layout above, keeping comments and
   hand edits. It checks on a copy that the repository declares the same
-  objects, field for field, before it writes; run it when you want to and
-  review the diff. YAML only, no NetBox. See `docs/ADOPTING.md`.
+  objects, field for field, before it writes. YAML only, no NetBox. Run it
+  locally and review the diff, or run the manual `tidy_imports` job, which
+  opens a merge request with the result. See `docs/ADOPTING.md`.
 
 ### Fixed
 
