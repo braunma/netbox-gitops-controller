@@ -84,7 +84,7 @@ func (e *exporter) exportVMs() []exportedVM {
 		}
 		out = append(out, exportedVM{
 			cfg:  cfg,
-			file: path.Join("inventory/virtual", FileStem, fileName(group)+".yaml"),
+			file: path.Join("inventory/virtual", fileName(group)+".yaml"),
 		})
 	}
 	return out
@@ -123,6 +123,6 @@ func (e *exporter) writeVMs(vms []exportedVM) {
 	for _, p := range sortedFiles(files) {
 		list := files[p]
 		sortBy(list, func(v *models.VMConfig) string { return naturalKey(v.Name) })
-		e.addFile(p, kindVM, list, len(list), "")
+		e.addFile(p, kindVM, list)
 	}
 }

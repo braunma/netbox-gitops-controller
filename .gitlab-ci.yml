@@ -657,14 +657,6 @@ netbox_export:
         exit "${STATUS}"
       fi
 
-      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
-        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download the exported files from the job artifacts."
-        exit 0
-      fi
-
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -B "${EXPORT_BRANCH}"
       # -f: /definitions/ and /inventory/* are in .gitignore, so a plain
       # `git add` would silently leave every new exported file out of the MR.
       # This is a fresh clone, so the only untracked files there are the
@@ -674,6 +666,18 @@ netbox_export:
       for d in definitions inventory; do
         if [ -d "$d" ]; then git add -f -- "$d/"; fi
       done
+      # The export adds to the repository's own files as well as writing new
+      # ones, so the change is kept as a patch rather than as a list of files.
+      git diff --cached > export.patch
+
+      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
+        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download export.patch from the job artifacts and apply it with git apply."
+        exit 0
+      fi
+
+      git config user.email "gitops-bot@example.com"
+      git config user.name "NetBox GitOps"
+      git checkout -q -B "${EXPORT_BRANCH}"
       git commit -q -F - <<MSG
       chore(export): adopt objects that already exist in NetBox
 
@@ -698,10 +702,7 @@ netbox_export:
       - export-report.txt
       - export-reference-report.txt
       - export-reference/
-      - definitions/**/imported*.yaml
-      - definitions/**/imported/
-      - inventory/**/imported*.yaml
-      - inventory/**/imported/
+      - export.patch
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
@@ -1070,6 +1071,89 @@ collect_proxmox:
     paths:
       - collect-report.txt
       - collect.patch
+    expire_in: 1 week
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: manual
+      allow_failure: true
+
+# Sort the files of an earlier export into the repository's layout, and open
+# a merge request.
+#
+# Runs `netbox-gitops tidy`: every imported*.yaml and imported/ folder is
+# sorted to where an export writes now — shared definitions into the file
+# that holds their kind, racks, VLANs and prefixes into their site's file,
+# device types next to the hand-written ones, the inventory into one file per
+# site and device type. Objects are moved as they are written, comments
+# included. It reads the YAML only: no NetBox.
+#
+# Before it writes, tidy does the move on a copy and compares every object
+# field by field with what the repository declared before; the job fails,
+# and pushes nothing, if anything differs. So go_plan on the merge request
+# should show an empty plan: no object changes, only the file it is in.
+#
+# Manual, and only on the default branch, so it starts from what is merged.
+# A run with nothing to sort opens no merge request. Needs GITOPS_PUSH_TOKEN
+# (write_repository) to push the branch; without it the patch stays a job
+# artifact.
+tidy_imports:
+  extends: .go_base
+  stage: propose
+  dependencies:
+    - go_build
+  variables:
+    GIT_STRATEGY: clone
+    TIDY_BRANCH: "chore/tidy-imports-${CI_PIPELINE_ID}"
+  script:
+    # Do not add `set -x`: it would print the Authorization header below.
+    - |
+      set -e
+      ./netbox-gitops tidy > tidy-report.txt 2>&1 \
+        || { cat tidy-report.txt; echo "❌ tidy failed; nothing was changed."; exit 1; }
+      cat tidy-report.txt
+
+      # -f: /definitions/ and /inventory/* are in .gitignore. Adding the two
+      # trees also stages the export files tidy removed.
+      for d in definitions inventory; do
+        if [ -d "$d" ]; then git add -f -- "$d/"; fi
+      done
+      if git diff --cached --quiet; then
+        echo "✅ Nothing to tidy: no imported file is left to sort."
+        exit 0
+      fi
+      git diff --cached > tidy-imports.patch
+
+      if [ -z "${GITOPS_PUSH_TOKEN}" ]; then
+        echo "⚠️  GITOPS_PUSH_TOKEN is not set: download tidy-imports.patch from the job artifacts and apply it with git apply."
+        exit 0
+      fi
+
+      git config user.email "gitops-bot@example.com"
+      git config user.name "NetBox GitOps"
+      git checkout -q -B "${TIDY_BRANCH}"
+      git commit -q -F - <<MSG
+      chore(tidy): sort the exported files into the repository's layout
+
+      Written by tidy_imports from pipeline ${CI_PIPELINE_ID} with
+      netbox-gitops tidy. Objects were moved between files as they were
+      written; the repository declares the same objects as before, which
+      tidy checked field by field. The plan should be empty.
+      MSG
+
+      # The token goes in a header, never in the URL (git echoes URLs in errors).
+      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
+      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
+        -o merge_request.create \
+        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
+        -o merge_request.title="chore(tidy): sort the exported files into the repository's layout" \
+        -o merge_request.description="Written by \`tidy_imports\`. Nothing has been written to NetBox, and no object changes: the imported files were sorted into the layout, and the same objects are declared as before. go_plan should show an empty plan. The report is at the end of the job log and in its artifacts." \
+        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
+        "HEAD:${TIDY_BRANCH}"
+  artifacts:
+    when: always
+    paths:
+      - tidy-report.txt
+      - tidy-imports.patch
     expire_in: 1 week
   rules:
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH

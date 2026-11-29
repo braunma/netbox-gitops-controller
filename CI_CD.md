@@ -18,7 +18,7 @@ NetBox only through the GitLab `apply` stage.
 
 The `propose` stage holds the manual jobs that write YAML for you and open
 it as a merge request (`netbox_export`, `psu_defaults`, `rack_defaults`,
-`idrac_scan`, `collect_proxmox`). Nothing they write
+`tidy_imports`, `idrac_scan`, `collect_proxmox`). Nothing they write
 reaches NetBox before the merge request is merged and applied; `idrac_scan`
 is the one that also writes to NetBox directly, as every scan does.
 
@@ -42,6 +42,7 @@ is the one that also writes to NetBox directly, as every scan does.
 | propose | `idrac_scan` | default branch | manual | `./netbox-gitops scan --write-power` on the runner `SCAN_RUNNER_TAG`: scans the BMCs, writes the `hw_` fields and the power port draw to NetBox, adds the measured draw to the inventory entries that declare none, pushes `chore/scan-power-<job>-<pipeline>` and opens a merge request. See [Measuring the power draw](#measuring-the-power-draw). |
 | propose | `collect_proxmox` | default branch | manual | `./netbox-gitops collect`: reads the collect sources in `collectors.yaml` (Proxmox, then dns), writes what the YAML lacks, pushes `chore/collect-<pipeline>` and opens a merge request. Writes no NetBox. See [docs/INGEST.md](docs/INGEST.md). |
 | propose | `rack_defaults` | default branch | manual | `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --write`: adds a `power:` block to the rack files without one and `power.feeds` to the devices with PSUs, pushes `chore/rack-power-<pipeline>` and opens a merge request. Reads the YAML only. See [Declaring rack power](#declaring-rack-power). |
+| propose | `tidy_imports` | default branch | manual | `./netbox-gitops tidy`: sorts the `imported*.yaml` files and `imported/` folders of an earlier export into the repository's layout, pushes `chore/tidy-imports-<pipeline>` and opens a merge request. Reads the YAML only; fails, and pushes nothing, unless the same objects are declared afterwards. See [ADOPTING.md](docs/ADOPTING.md). |
 
 ## Variables
 
@@ -68,7 +69,7 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `SCAN_DRY_RUN` | `false` | Exactly `"true"` makes `idrac_scan` write nothing to NetBox: the measured draw only goes into the merge request. |
 | `COLLECT_SOURCES` | `""` | Collect sources `collect_proxmox` reads, comma-separated, as named in `collectors.yaml`. Empty: every collect source. Each source's token is the CI variable its `token_env` names (e.g. `PROXMOX_TOKEN`: `user@realm!tokenid=secret`, `PVEAuditor` on `/` is enough); mask it. |
 | `DNS_REPO_URL`, `DNS_REPO_PATH`, `DNS_REPO_REF`, `DNS_REPO_TOKEN`, `DNS_REPO_USER` | unset, —, `main`, `CI_JOB_TOKEN`, `gitlab-ci-token` | For a dns source whose records live in another repository: `collect_proxmox` clones only `DNS_REPO_PATH` from `DNS_REPO_URL` at `DNS_REPO_REF` and exports its path as `DNS_SOURCE_FILE`; point the source's `path` at `${DNS_SOURCE_FILE}`. `DNS_REPO_TOKEN` needs `read_repository`; mask it. |
-| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults`, `idrac_scan` and `collect_proxmox`: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
+| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults`, `tidy_imports`, `idrac_scan` and `collect_proxmox`: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
 | `COVERAGE_THRESHOLD` | `65` | Minimum total statement coverage (%) for `go_test` over `./pkg/...`. Coverage there is ~79% (August 2026). A non-numeric or empty value fails the job rather than disabling the gate. |
 | `GITLAB_RUNNER_TAG` | `docker` | Runner tag every job requests. |
 | `GOLANG_IMAGE` | `golang:1.24` | Toolchain image for the `go_*` jobs. |
@@ -278,8 +279,8 @@ the stale one) if the merge request sits for a while, and after adoption make ch
 YAML: the next apply reverts UI edits of any field the YAML declares.
 
 Why the job uses `git add -f`: `.gitignore` lists `/definitions/` and
-`/inventory/*`. Files already tracked stay tracked, but new ones — every
-`imported*.yaml` except the VMs' — are skipped by a plain `git add`. If you
+`/inventory/*`. Files already tracked stay tracked — an export that adds to one shows up
+as a change — but the new files it writes are skipped by a plain `git add`. If you
 export locally instead (`./netbox-gitops export`), add them with
 `git add -f definitions/ inventory/`.
 

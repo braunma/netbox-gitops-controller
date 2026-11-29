@@ -367,10 +367,11 @@ present "hand-made address" "ipam/ip-addresses/?id=${HAND_IP}" 1
 echo "==> 8. export adopts the hand-made objects with nothing but the tag"
 "${BIN}" --data-dir "${DIR}" export >"${WORK}/export.log" 2>&1 || fail "export" "exit $?"
 for f in rirs route_targets aggregates asns ip_ranges ip_addresses; do
-  file="$(ls "${DIR}/definitions/${f}"/imported*.yaml 2>/dev/null | head -1)"
-  [ -n "${file}" ] && ok "export wrote definitions/${f}" "$(basename "${file}")" || fail "export wrote definitions/${f}" "no imported file"
+  # Into the file that declares the kind already, below what is there.
+  file="$(grep -l 'Added by "netbox-gitops export"' "${DIR}/definitions/${f}"/*.yaml 2>/dev/null | head -1)"
+  [ -n "${file}" ] && ok "export added to definitions/${f}" "$(basename "${file}")" || fail "export added to definitions/${f}" "no file was added to"
 done
-grep -q 'hand-rir' "${DIR}/definitions/rirs/"imported*.yaml && ok "the hand-made RIR is in it" || fail "the hand-made RIR is in it"
+grep -q 'hand-rir' "${DIR}/definitions/rirs/"*.yaml && ok "the hand-made RIR is in it" || fail "the hand-made RIR is in it"
 "${BIN}" --data-dir "${DIR}" --full --dry-run >"${WORK}/adopt-plan.log" 2>&1
 others="$(grep -E '^\S*\s*│ ~ ' "${WORK}/adopt-plan.log" | grep -vE '~ tags:' | head -5)"
 creates="$(grep -cE 'Creating ' "${WORK}/adopt-plan.log")"

@@ -163,7 +163,9 @@ func (e *exporter) exportDevices() map[int]*exportedDev {
 			ifaces: map[int]client.Object{}, fronts: map[int]client.Object{}, rears: map[int]client.Object{},
 			rearNm: map[int]string{},
 		}
-		x.file = path.Join("inventory/hardware", folderFor(role), FileStem+"-"+fileName(site)+".yaml")
+		// One file per site and device type: the devices of one model share
+		// most of what they declare, which the file states once.
+		x.file = path.Join("inventory/hardware", folderFor(role), fileName(site)+"-"+fileName(cfg.DeviceTypeSlug)+".yaml")
 		cfg.Services = e.servicesOf("dcim.device", "device", id)
 
 		// Interfaces, in a stable order.
@@ -454,7 +456,7 @@ func sortedKeys(m map[string]int) []string {
 	return keys
 }
 
-// writeDevices renders the exported devices, one file per site and folder.
+// writeDevices adds the exported devices to their files.
 func (e *exporter) writeDevices(devs map[int]*exportedDev) {
 	files := map[string][]*models.DeviceConfig{}
 	for _, x := range devs {
@@ -469,7 +471,7 @@ func (e *exporter) writeDevices(devs map[int]*exportedDev) {
 			sortBy(d.FrontPorts, func(f models.FrontPortConfig) string { return naturalKey(f.Name) })
 			sortBy(d.RearPorts, func(r models.RearPortConfig) string { return naturalKey(r.Name) })
 		}
-		e.addFile(p, kindDevice, list, len(list), "")
+		e.addFile(p, kindDevice, list)
 	}
 }
 

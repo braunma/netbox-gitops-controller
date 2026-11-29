@@ -114,13 +114,22 @@ func findDeviceTypeFile(root, slug string) (string, error) {
 }
 
 // deviceTypeEntries returns the entries of a native device type file: a list
-// of mappings.
+// of mappings, or one mapping that is the file's only device type.
 func deviceTypeEntries(content []byte) ([]*yaml.Node, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(content, &doc); err != nil {
 		return nil, err
 	}
-	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.SequenceNode {
+	if len(doc.Content) == 0 {
+		return nil, fmt.Errorf("not a list of device types")
+	}
+	if root := doc.Content[0]; root.Kind == yaml.MappingNode && len(root.Content) > 0 &&
+		root.Style&yaml.FlowStyle == 0 && mappingValue(root, "slug") != "" {
+		// A file that is one device type, which the loader accepts and
+		// earlier exports wrote.
+		return []*yaml.Node{root}, nil
+	}
+	if doc.Content[0].Kind != yaml.SequenceNode {
 		return nil, fmt.Errorf("not a list of device types")
 	}
 	var entries []*yaml.Node

@@ -21,7 +21,7 @@ func (e *exporter) exportRIRs() {
 			Description: str(o, "description"), Tags: e.tags(o)})
 	}
 	sortBy(out, func(r *models.RIR) string { return r.Slug })
-	e.addFile(defsPath("rirs"), kindRIR, out, len(out), "")
+	e.addFile(e.defsFile(kindRIR, "rirs", ""), kindRIR, out)
 }
 
 func (e *exporter) exportRouteTargets() {
@@ -35,7 +35,7 @@ func (e *exporter) exportRouteTargets() {
 			Description: str(o, "description"), Tags: e.tags(o)})
 	}
 	sortBy(out, func(r *models.RouteTarget) string { return r.Name })
-	e.addFile(defsPath("route_targets"), kindRouteTarget, out, len(out), "")
+	e.addFile(e.defsFile(kindRouteTarget, "route_targets", ""), kindRouteTarget, out)
 }
 
 func (e *exporter) exportAggregates() {
@@ -53,7 +53,7 @@ func (e *exporter) exportAggregates() {
 			Description: str(o, "description"), Tags: e.tags(o)})
 	}
 	sortBy(out, func(a *models.Aggregate) string { return a.Prefix })
-	e.addFile(defsPath("aggregates"), kindAggregate, out, len(out), "")
+	e.addFile(e.defsFile(kindAggregate, "aggregates", ""), kindAggregate, out)
 }
 
 func (e *exporter) exportASNs() {
@@ -83,7 +83,7 @@ func (e *exporter) exportASNs() {
 		out = append(out, a)
 	}
 	sortBy(out, func(a *models.ASN) string { return strconv.FormatInt(a.ASN+1e10, 10) })
-	e.addFile(defsPath("asns"), kindASN, out, len(out), "")
+	e.addFile(e.defsFile(kindASN, "asns", ""), kindASN, out)
 }
 
 func (e *exporter) anyInScope(sites []string) bool {
@@ -121,7 +121,7 @@ func (e *exporter) exportIPRanges() {
 		out = append(out, r)
 	}
 	sortBy(out, func(r *models.IPRange) string { return r.VRF + "/" + r.StartAddress })
-	e.addFile(defsPath("ip_ranges"), kindIPRange, out, len(out), "")
+	e.addFile(e.defsFile(kindIPRange, "ip_ranges", ""), kindIPRange, out)
 }
 
 // vrfTargets reads a VRF's import or export targets by name.

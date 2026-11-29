@@ -3,7 +3,6 @@
 package export
 
 import (
-	"bytes"
 	"strconv"
 
 	"gopkg.in/yaml.v3"
@@ -25,16 +24,28 @@ type declaredIndex struct {
 	// moduleTypeSlug maps "manufacturer/model" of a declared module type to
 	// its slug.
 	moduleTypeSlug map[string]string
+	// homes holds, per kind (and site), the files of the data directory
+	// that declare it; see home.
+	homes map[string]map[string]bool
+	// skip are files (relative to the data directory) that say nothing
+	// about where a kind lives: the ones being sorted away (see Tidy).
+	skip map[string]bool
+	// typeDirs holds, per device role, the folders of the device types
+	// that role's devices use; see deviceTypeDir.
+	typeDirs map[string]map[string]bool
 }
 
 func (d declaredIndex) has(kind, key string) bool { return !d.all && d.keys[kind][key] }
 
-func indexDeclared(ds *loader.Dataset, all bool) declaredIndex {
+func indexDeclared(ds *loader.Dataset, all bool, dataDir string, skip map[string]bool) declaredIndex {
 	d := declaredIndex{
 		all:            all,
 		keys:           map[string]map[string]bool{},
 		rackSlug:       map[string]string{},
 		moduleTypeSlug: map[string]string{},
+		homes:          map[string]map[string]bool{},
+		skip:           skip,
+		typeDirs:       map[string]map[string]bool{},
 	}
 	add := func(kind, key string) {
 		if d.keys[kind] == nil {
@@ -45,76 +56,102 @@ func indexDeclared(ds *loader.Dataset, all bool) declaredIndex {
 	if ds == nil {
 		return d
 	}
+	home := func(kind, site string, obj any) { d.noteHome(ds, dataDir, kind, site, obj) }
+	if dataDir != "" {
+		d.noteTypeDirs(ds, dataDir)
+	}
 	for _, o := range ds.Tags {
+		home(kindTag, "", o)
 		add(kindTag, o.Slug)
 	}
 	for _, o := range ds.Roles {
+		home(kindRole, "", o)
 		add(kindRole, o.Slug)
 	}
 	for _, o := range ds.CustomFields {
+		home(kindCustomField, "", o)
 		add(kindCustomField, o.Name)
 	}
 	for _, o := range ds.Platforms {
+		home(kindPlatform, "", o)
 		add(kindPlatform, o.Slug)
 	}
 	for _, o := range ds.TenantGroups {
+		home(kindTenantGroup, "", o)
 		add(kindTenantGroup, o.Slug)
 	}
 	for _, o := range ds.Tenants {
+		home(kindTenant, "", o)
 		add(kindTenant, o.Slug)
 	}
 	for _, o := range ds.Sites {
+		home(kindSite, "", o)
 		add(kindSite, o.Slug)
 	}
 	for _, o := range ds.Racks {
+		home(kindRack, o.SiteSlug, o)
 		add(kindRack, o.SiteSlug+"/"+o.Name)
 		d.rackSlug[o.SiteSlug+"/"+o.Name] = o.Slug
 	}
 	for _, o := range ds.VRFs {
+		home(kindVRF, "", o)
 		add(kindVRF, o.Name)
 	}
 	for _, o := range ds.VLANGroups {
+		home(kindVLANGroup, o.SiteSlug, o)
 		add(kindVLANGroup, o.Slug)
 	}
 	for _, o := range ds.VLANs {
+		home(kindVLAN, o.SiteSlug, o)
 		add(kindVLAN, o.SiteSlug+"/"+strconv.Itoa(o.VID))
 	}
 	for _, o := range ds.Prefixes {
+		home(kindPrefix, o.SiteSlug, o)
 		add(kindPrefix, o.Prefix)
 	}
 	for _, o := range ds.IPAddresses {
+		home(kindIPAddress, "", o)
 		add(kindIPAddress, o.VRF+"/"+o.Address)
 	}
 	for _, o := range ds.RIRs {
+		home(kindRIR, "", o)
 		add(kindRIR, o.Slug)
 	}
 	for _, o := range ds.RouteTargets {
+		home(kindRouteTarget, "", o)
 		add(kindRouteTarget, o.Name)
 	}
 	for _, o := range ds.Aggregates {
+		home(kindAggregate, "", o)
 		add(kindAggregate, o.Prefix)
 	}
 	for _, o := range ds.ASNs {
+		home(kindASN, "", o)
 		add(kindASN, strconv.FormatInt(o.ASN, 10))
 	}
 	for _, o := range ds.IPRanges {
+		home(kindIPRange, "", o)
 		add(kindIPRange, o.VRF+"/"+o.StartAddress+"-"+o.EndAddress)
 	}
 	for _, o := range ds.DeviceTypes {
 		add(kindDeviceType, o.Slug)
 	}
 	for _, o := range ds.ModuleTypes {
+		home(kindModuleType, "", o)
 		key := utils.Slugify(o.Manufacturer) + "/" + o.Model
 		add(kindModuleType, key)
 		d.moduleTypeSlug[key] = o.Slug
 	}
 	for _, o := range ds.ClusterTypes {
+		home(kindClusterType, "", o)
 		add(kindClusterType, o.Slug)
 	}
 	for _, o := range ds.ClusterGroups {
+		home(kindClusterGroup, "", o)
 		add(kindClusterGroup, o.Slug)
 	}
 	for _, o := range ds.Clusters {
+		home(kindCluster, "", o)
 		add(kindCluster, o.Name)
 	}
 	for _, o := range ds.Devices {
@@ -186,32 +223,12 @@ const referenceFileHeader = `# Reference export from NetBox by "netbox-gitops ex
 // render marshals a value as YAML with the export header and a two-space
 // indent, the style of the hand-written files. reference selects the header
 // of an Options.All export.
-func render(v interface{}, extraHeader string, reference bool) ([]byte, error) {
-	var buf bytes.Buffer
-	if reference {
-		buf.WriteString(referenceFileHeader)
-	} else {
-		buf.WriteString(fileHeader)
-	}
-	if extraHeader != "" {
-		buf.WriteString("#\n")
-		buf.WriteString(extraHeader)
-	}
-	buf.WriteString("\n")
-	var node yaml.Node
-	if err := node.Encode(v); err != nil {
+func render(root *yaml.Node, header string) ([]byte, error) {
+	body, err := encode(root)
+	if err != nil {
 		return nil, err
 	}
-	shortKeys(&node)
-	enc := yaml.NewEncoder(&buf)
-	enc.SetIndent(2)
-	if err := enc.Encode(&node); err != nil {
-		return nil, err
-	}
-	if err := enc.Close(); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
+	return append([]byte(header+"\n"), body...), nil
 }
 
 // shortNames are the canonical keys that have a short form (see

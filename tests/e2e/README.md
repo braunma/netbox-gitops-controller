@@ -91,6 +91,19 @@ make e2e-export-more
 E2E_EXPORT_SEEDS="" E2E_EXPORT_SCALE=250 ./tests/e2e/export-more.sh   # volume only
 ```
 
+`tidy.sh` tests `netbox-gitops tidy` the same way, from the other side: a
+build from before the layout change (`E2E_OLD_REV`, or a binary in
+`E2E_OLD_BIN`) exports into `imported*.yaml`, the result is adopted and given
+rack power lines, then tidied. The sync after that must have nothing to do
+and leave every field of every object as it was, an export must find nothing
+undeclared, and no `imported` file may be left. Same datasets on a smaller
+scale (`E2E_TIDY_SEEDS`, default 1–3; `E2E_TIDY_SCALE`, default 20 servers per
+site). It needs an empty NetBox like the other two.
+
+```bash
+./tests/e2e/tidy.sh
+```
+
 `repo-data.sh` is a different claim from the other two. The sample inventory
 leans on conventions whose failure mode is silent: a cable declared on one end
 only either wires both ends or quietly wires none; an interface listed without

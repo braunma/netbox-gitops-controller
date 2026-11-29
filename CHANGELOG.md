@@ -12,6 +12,43 @@ are about to run before applying a sync with pruning enabled.
 
 ## [Unreleased]
 
+### Changed
+
+- **`export` writes into the repository's layout instead of `imported*.yaml`.**
+  A shared definition (tag, role, tenant, ...) is added to the file that
+  already holds that kind; racks, VLANs, VLAN groups and prefixes go into
+  their site's file (`definitions/racks/<site>.yaml`); a device type gets
+  `definitions/device_types/<slug>.yaml`; devices are written as one file per
+  site and device type (`inventory/hardware/active/<site>-<device-type>.yaml`)
+  and VMs as `inventory/virtual/<cluster>.yaml`. A new file states what its
+  objects share once, in `defaults`. An existing file is only added to, at
+  the end of its list; where that is not safe (a flow-style list, a
+  single-object file, `defaults` the exported object does not share) the
+  objects are written next to it as `<name>-2.yaml` and the report says why.
+  Files an earlier export wrote stay declared as they are; `tidy` (below)
+  sorts them into the new layout. A device type goes into the folder that
+  holds the types of other devices with the same role (`servers/`), else
+  into `definitions/device_types/`. The `netbox_export` job
+  keeps `export.patch` as its artifact instead of the `imported*` files.
+
+### Added
+
+- **`netbox-gitops tidy`** sorts the `imported*.yaml` files and `imported/`
+  folders of an earlier export into the layout above, keeping comments and
+  hand edits. It checks on a copy that the repository declares the same
+  objects, field for field, before it writes. YAML only, no NetBox. Run it
+  locally and review the diff, or run the manual `tidy_imports` job, which
+  opens a merge request with the result. See `docs/ADOPTING.md`.
+
+### Fixed
+
+- **`psu --write` skipped device types an export had written.** An exported
+  device type was a file of one object rather than a list of one, which the
+  loader reads but `psu --write` did not find ("no file ... declares slug"),
+  so those types got no PSU bays and `rackpower` then left their devices out
+  as having no PSUs. Such files are edited now, and an export writes device
+  types as a list of one, like the hand-written files.
+
 ### Added
 
 - **`scan --write-power` and the `idrac_scan` job.** A scan can write the

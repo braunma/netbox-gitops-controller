@@ -38,6 +38,7 @@ ENDPOINTS = [
     "virtualization/cluster-types", "virtualization/cluster-groups", "virtualization/clusters",
     "dcim/devices", "dcim/interfaces", "dcim/front-ports", "dcim/rear-ports",
     "dcim/module-bays", "dcim/modules", "dcim/cables", "ipam/ip-addresses",
+    "dcim/power-panels", "dcim/power-feeds", "dcim/power-ports",
     "ipam/rirs", "ipam/aggregates", "ipam/asns", "ipam/route-targets", "ipam/roles",
     "ipam/ip-ranges", "ipam/services",
     "dcim/mac-addresses", "dcim/device-bays", "dcim/power-ports", "dcim/power-outlets",
@@ -117,6 +118,10 @@ CLEANUP_ORDER = [
     "virtualization/virtual-machines",
     "dcim/modules",
     "dcim/devices",
+    # Rack power (tidy.sh applies it): feeds before their panel, both before
+    # the racks and sites they hang on.
+    "dcim/power-feeds",
+    "dcim/power-panels",
     "virtualization/clusters",
     "virtualization/cluster-groups",
     "virtualization/cluster-types",

@@ -20,10 +20,11 @@ package export
 
 import (
 	"fmt"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
@@ -35,9 +36,6 @@ import (
 type Lister interface {
 	List(path string, filters map[string]interface{}) ([]client.Object, error)
 }
-
-// FileStem is the base name of the files an export writes.
-const FileStem = "imported"
 
 // Options configure an export.
 type Options struct {
@@ -52,6 +50,10 @@ type Options struct {
 	// export declares objects a second time and must not be written into
 	// the data directory.
 	All bool
+	// DataDir is the directory Declared was loaded from. With it, a kind
+	// the repository already keeps in one file is exported into that file
+	// (see File.MergeInto); without it every file gets the export's own name.
+	DataDir string
 	// Sites, when set, limits the export to objects at these site slugs (and
 	// to the shared definitions — tags, roles, types, ... — that every site
 	// uses).
@@ -60,12 +62,19 @@ type Options struct {
 	Progress func(format string, args ...interface{})
 }
 
-// File is one YAML file of the export, relative to the data directory.
+// File is one YAML file of the export, relative to the data directory. Data
+// is the whole file, for a path that is free; where the repository has a file
+// by that path already, MergeInto adds the objects to it.
 type File struct {
 	Path    string
 	Kind    string
 	Objects int
 	Data    []byte
+
+	entries []*yaml.Node
+	// note heads the objects where they are added to an existing file;
+	// "" means the export's.
+	note string
 }
 
 // Result is what an export produced.
@@ -103,7 +112,14 @@ type exporter struct {
 	data     map[string][]client.Object
 	declared declaredIndex
 	res      *Result
-	sites    map[string]bool // the --site filter; nil means every site
+	// files are the files being built, by path, and fileOrder the order
+	// they were started in.
+	files     map[string]*pendingFile
+	fileOrder []string
+	// header and note replace the export's file header and merge note
+	// (see Tidy).
+	header, note string
+	sites        map[string]bool // the --site filter; nil means every site
 
 	siteSlugByID  map[int]string
 	deviceByID    map[int]client.Object
@@ -119,7 +135,8 @@ func Export(l Lister, opts Options) (*Result, error) {
 	e := &exporter{
 		opts:     opts,
 		data:     make(map[string][]client.Object, len(endpoints)),
-		declared: indexDeclared(opts.Declared, opts.All),
+		declared: indexDeclared(opts.Declared, opts.All, opts.DataDir, nil),
+		files:    map[string]*pendingFile{},
 		res: &Result{
 			Exported:        map[string]int{},
 			AlreadyDeclared: map[string]int{},
@@ -152,6 +169,7 @@ func Export(l Lister, opts Options) (*Result, error) {
 
 	e.writeVMs(vms)
 	e.exportDefinitions()
+	e.finish()
 	return e.res, nil
 }
 
@@ -213,21 +231,6 @@ func (e *exporter) untaggable(kind, name string, obj map[string]interface{}) {
 	}
 }
 
-// addFile renders a list of objects into a file, unless there are none.
-func (e *exporter) addFile(p, kind string, objects interface{}, n int, header string) {
-	if n == 0 {
-		return
-	}
-	data, err := render(objects, header, e.opts.All)
-	if err != nil {
-		// The models are plain structs; marshalling them cannot fail short
-		// of a programming error, and dropping a file silently would be worse.
-		panic(fmt.Sprintf("export: rendering %s: %v", p, err))
-	}
-	e.res.Files = append(e.res.Files, File{Path: p, Kind: kind, Objects: n, Data: data})
-	e.res.Exported[kind] += n
-}
-
 func (e *exporter) skipDeclared(kind string) { e.res.AlreadyDeclared[kind]++ }
 
 // status drops "active", which is what an omitted status means everywhere.
@@ -249,8 +252,6 @@ func fileName(s string) string {
 func sortBy[T any](items []T, key func(T) string) {
 	sort.SliceStable(items, func(i, j int) bool { return key(items[i]) < key(items[j]) })
 }
-
-func defsPath(folder string) string { return path.Join("definitions", folder, FileStem+".yaml") }
 
 func joinSorted(m map[string]bool) string {
 	keys := make([]string, 0, len(m))
