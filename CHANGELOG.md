@@ -14,6 +14,17 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **The propose jobs push to `CI_SERVER_URL`.** They pushed to
+  `https://${CI_SERVER_HOST}/…`, which a self-hosted GitLab on another port
+  or on plain http does not answer.
+- **Nothing in the propose jobs is hardcoded.** The commit and push they
+  each repeated is one shell function (`.propose_git`), and what it wrote in
+  as literals is now a variable with the old value as default:
+  `GITOPS_BOT_NAME`, `GITOPS_BOT_EMAIL`, `GITOPS_PUSH_USER`,
+  `GITOPS_MR_TARGET`. `rack_defaults` takes `RACK_FEED_VOLTAGE`,
+  `RACK_FEEDS` and `RACK_POWER_PANEL` besides the watts, and both library
+  jobs `DEVICETYPE_LIBRARY_REF`.
+
 - **`export` and `tidy` no longer put objects into a parked file.** A file an
   ignore pattern matches (`_*.yaml`, `--ignore-file`, `IGNORED_FILES`) counted
   as the file that "holds a kind", so objects were added or sorted into a file

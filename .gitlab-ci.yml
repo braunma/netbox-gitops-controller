@@ -48,6 +48,36 @@
 #                              the data sheet. Default: "" (none; those
 #                              devices are only named in the report).
 #
+# PROPOSE — every job of the propose stage (netbox_export, psu_defaults,
+# rack_defaults, idrac_scan, collect_proxmox, tidy_imports):
+#
+#   GITOPS_PUSH_TOKEN          Required to push: a project access token with
+#                              write_repository and api. Mask it. Without
+#                              it each job keeps its change as a .patch
+#                              artifact.
+#   GITOPS_PUSH_USER           The user name sent with it. Default:
+#                              "gitlab-ci-token" (any non-empty name works
+#                              for a project access token).
+#   GITOPS_BOT_NAME            Author of the commits. Default: "NetBox GitOps".
+#   GITOPS_BOT_EMAIL           Its e-mail. Default: "gitops-bot@example.com";
+#                              set one of your domain, e.g. the token's bot
+#                              user's, so the commits are attributed.
+#   GITOPS_MR_TARGET           Branch the merge requests go into. Default:
+#                              the default branch.
+#   The branch each job pushes is a job variable (EXPORT_BRANCH, PSU_BRANCH,
+#   RACK_BRANCH, SCAN_BRANCH, COLLECT_BRANCH, TIDY_BRANCH): a project
+#   variable of that name replaces it. The push goes to CI_SERVER_URL, which
+#   carries the scheme and port of a self-hosted GitLab.
+#
+#   DEVICETYPE_LIBRARY_REF     Branch or tag of the library psu_defaults and
+#                              rack_defaults clone. Default: "" (its default
+#                              branch). Pin it to make their guesses
+#                              repeatable.
+#   RACK_FEED_VOLTAGE          Voltage rack_defaults writes for a rack that
+#                              declares no power. Default: "230".
+#   RACK_FEEDS                 Its feed names, comma-separated. Default: "A,B".
+#   RACK_POWER_PANEL           Its power panel. Default: "" (the rack's site).
+#
 # SCAN — the manual idrac_scan job (see the job for what it does):
 #
 #   SCAN_RUNNER_TAG            Runner tag idrac_scan requests: a runner that
@@ -220,6 +250,23 @@ variables:
   # type library from. Point it at a mirror when the runner cannot reach
   # GitHub.
   DEVICETYPE_LIBRARY_REPO: "https://github.com/netbox-community/devicetype-library.git"
+
+  # The propose jobs: who commits and pushes, and where to. See PROPOSE in
+  # the header.
+  GITOPS_PUSH_USER: "gitlab-ci-token"
+  GITOPS_BOT_NAME: "NetBox GitOps"
+  GITOPS_BOT_EMAIL: "gitops-bot@example.com"
+  GITOPS_MR_TARGET: "${CI_DEFAULT_BRANCH}"
+
+  # DEVICETYPE_LIBRARY_REF: the branch or tag of the library to clone; empty
+  # is its default branch.
+  DEVICETYPE_LIBRARY_REF: ""
+
+  # What rack_defaults writes for a rack without power, besides the watts:
+  # see RACK_FEED_VOLTAGE, RACK_FEEDS and RACK_POWER_PANEL in the header.
+  RACK_FEED_VOLTAGE: "230"
+  RACK_FEEDS: "A,B"
+  RACK_POWER_PANEL: ""
 
   # RACK_FEED_WATTS: what rack_defaults writes for each feed of a rack that
   # declares no power. It is a starting value for the merge request, not a
@@ -621,6 +668,48 @@ go_apply_full:
   resource_group: production
 
 # =============================================================================
+# PROPOSE: what every job of the propose stage shares
+# =============================================================================
+
+# Shell functions the propose jobs load as their first script item. Every
+# value comes from a variable (see PROPOSE in the header), so nothing about
+# this project, its server or its bot is written in a job.
+.propose_git:
+  script:
+    - |
+      # propose_push BRANCH TITLE DESCRIPTION, with the commit message on
+      # stdin: commits what is staged on BRANCH, pushes it, and opens a merge
+      # request into GITOPS_MR_TARGET. The token goes in a header, never in
+      # the URL (git echoes URLs in errors). Do not add `set -x` to a job:
+      # it would print the header.
+      propose_push() {
+        git config user.email "${GITOPS_BOT_EMAIL}"
+        git config user.name "${GITOPS_BOT_NAME}"
+        git checkout -q -B "$1"
+        git commit -q -F -
+        PUSH_AUTH=$(printf '%s:%s' "${GITOPS_PUSH_USER}" "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
+        git -c http.extraheader="Authorization: Basic ${PUSH_AUTH}" push \
+          -o merge_request.create \
+          -o merge_request.target="${GITOPS_MR_TARGET}" \
+          -o merge_request.title="$2" \
+          -o merge_request.description="$3" \
+          "${CI_SERVER_URL}/${CI_PROJECT_PATH}.git" \
+          "HEAD:$1"
+        unset PUSH_AUTH
+      }
+
+      # clone_devicetype_library: the community device type library into
+      # .devicetype-library, at DEVICETYPE_LIBRARY_REF (a branch or tag;
+      # empty: its default branch). Only the two trees the commands read,
+      # and no file history: the library also carries elevation images.
+      clone_devicetype_library() {
+        git clone --quiet --depth 1 --filter=blob:none --sparse \
+          ${DEVICETYPE_LIBRARY_REF:+--branch "${DEVICETYPE_LIBRARY_REF}"} \
+          "${DEVICETYPE_LIBRARY_REPO}" .devicetype-library
+        git -C .devicetype-library sparse-checkout set device-types module-types
+      }
+
+# =============================================================================
 # ADOPTING EXISTING NETBOX OBJECTS
 # =============================================================================
 
@@ -648,6 +737,7 @@ netbox_export:
     # unmerged export of the first.
     EXPORT_BRANCH: "chore/netbox-export-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
@@ -698,10 +788,9 @@ netbox_export:
         exit 0
       fi
 
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${EXPORT_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${EXPORT_BRANCH}" \
+        "chore(export): adopt objects that already exist in NetBox" \
+        "Exported by \`netbox_export\`. Nothing has been written to NetBox. Read the report at the end of the job log (also in its artifacts) before merging: it lists what the YAML cannot carry." <<MSG
       chore(export): adopt objects that already exist in NetBox
 
       Written by netbox_export from pipeline ${CI_PIPELINE_ID}${EXPORT_SITES:+ (sites: ${EXPORT_SITES})}.
@@ -709,16 +798,6 @@ netbox_export:
       gitops tag and manages it from then on. Check go_plan's plan-output.txt:
       it should be tag additions. The export report is in the job's artifacts.
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(export): adopt objects that already exist in NetBox" \
-        -o merge_request.description="Exported by \`netbox_export\`. Nothing has been written to NetBox. Read the report at the end of the job log (also in its artifacts) before merging: it lists what the YAML cannot carry." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${EXPORT_BRANCH}"
   artifacts:
     when: always
     paths:
@@ -765,13 +844,11 @@ psu_defaults:
     GIT_STRATEGY: clone
     PSU_BRANCH: "chore/psu-defaults-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
-      # Only the two trees the command reads, and no file history: the
-      # library also carries elevation images.
-      git clone --quiet --depth 1 --filter=blob:none --sparse "${DEVICETYPE_LIBRARY_REPO}" .devicetype-library
-      git -C .devicetype-library sparse-checkout set device-types module-types
+      clone_devicetype_library
 
       ./netbox-gitops psu --library .devicetype-library --write > psu-report.txt 2>&1 \
         || { cat psu-report.txt; echo "❌ psu --write failed."; exit 1; }
@@ -794,10 +871,9 @@ psu_defaults:
         exit 0
       fi
 
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${PSU_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${PSU_BRANCH}" \
+        "chore(psu): declare the PSUs the YAML lacks" \
+        "Written by \`psu_defaults\`. Nothing has been written to NetBox. Lines under a comment saying \"a guess\" were not read from a machine: check them before merging. The report is at the end of the job log and in its artifacts." <<MSG
       chore(psu): declare the PSUs the YAML lacks
 
       Written by psu_defaults from pipeline ${CI_PIPELINE_ID} with
@@ -805,16 +881,6 @@ psu_defaults:
       were not read from a machine: check them, or let netbox-gitops scan
       report the real part. The report is in the job's artifacts.
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(psu): declare the PSUs the YAML lacks" \
-        -o merge_request.description="Written by \`psu_defaults\`. Nothing has been written to NetBox. Lines under a comment saying \"a guess\" were not read from a machine: check them before merging. The report is at the end of the job log and in its artifacts." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${PSU_BRANCH}"
   artifacts:
     when: always
     paths:
@@ -859,11 +925,11 @@ rack_defaults:
     GIT_STRATEGY: clone
     RACK_BRANCH: "chore/rack-power-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
-      git clone --quiet --depth 1 --filter=blob:none --sparse "${DEVICETYPE_LIBRARY_REPO}" .devicetype-library
-      git -C .devicetype-library sparse-checkout set device-types module-types
+      clone_devicetype_library
 
       # The PSUs first: rackpower cables and sizes only the devices that
       # have power ports in the YAML.
@@ -872,7 +938,9 @@ rack_defaults:
       echo >> rack-power-report.txt
       DRAW_FLAGS=""
       if [ -n "${RACK_DRAW_DEFAULTS}" ]; then DRAW_FLAGS="--draw-default ${RACK_DRAW_DEFAULTS}"; fi
+      if [ -n "${RACK_POWER_PANEL}" ]; then DRAW_FLAGS="${DRAW_FLAGS} --panel ${RACK_POWER_PANEL}"; fi
       ./netbox-gitops rackpower --library .devicetype-library --watts "${RACK_FEED_WATTS}" \
+        --voltage "${RACK_FEED_VOLTAGE}" --feeds "${RACK_FEEDS}" \
         --draw-percent "${RACK_DRAW_PERCENT}" ${DRAW_FLAGS} --write >> rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ rackpower --write failed."; exit 1; }
       cat rack-power-report.txt
@@ -893,10 +961,9 @@ rack_defaults:
         exit 0
       fi
 
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${RACK_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${RACK_BRANCH}" \
+        "chore(power): declare PSUs, rack power, feeds and draw" \
+        "Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. A draw under a comment saying \"a guess\" is ${RACK_DRAW_PERCENT} % of the PSU rating; devices a scan source reaches get theirs from \`idrac_scan\`. The report is at the end of the job log and in its artifacts." <<MSG
       chore(power): declare PSUs, rack power, feeds and draw
 
       Written by rack_defaults from pipeline ${CI_PIPELINE_ID} with
@@ -906,16 +973,6 @@ rack_defaults:
       differ. A draw under a comment saying "a guess" is a share of the PSU
       rating; devices a scan source reaches get theirs from idrac_scan.
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(power): declare PSUs, rack power, feeds and draw" \
-        -o merge_request.description="Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. A draw under a comment saying \"a guess\" is ${RACK_DRAW_PERCENT} % of the PSU rating; devices a scan source reaches get theirs from \`idrac_scan\`. The report is at the end of the job log and in its artifacts." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${RACK_BRANCH}"
   artifacts:
     when: always
     paths:
@@ -964,6 +1021,7 @@ idrac_scan:
     # branches of their own.
     SCAN_BRANCH: "chore/scan-power-${CI_JOB_NAME}-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
@@ -993,26 +1051,15 @@ idrac_scan:
         exit "${STATUS}"
       fi
 
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${SCAN_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${SCAN_BRANCH}" \
+        "chore(power): declare the power draw the scan measured" \
+        "Written by \`idrac_scan\`: the draw each BMC reported, for the devices that declare none. Once merged, the YAML owns these values. The scan report is at the end of the job log and in its artifacts." <<MSG
       chore(power): declare the power draw the scan measured
 
       Written by idrac_scan from pipeline ${CI_PIPELINE_ID} with
       netbox-gitops scan --write-power: maximum_draw is the PSU capacity,
       allocated_draw the peak the BMC recorded, split over the feeds.
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(power): declare the power draw the scan measured" \
-        -o merge_request.description="Written by \`idrac_scan\`: the draw each BMC reported, for the devices that declare none. Once merged, the YAML owns these values. The scan report is at the end of the job log and in its artifacts." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${SCAN_BRANCH}"
       exit "${STATUS}"
   artifacts:
     when: always
@@ -1072,6 +1119,7 @@ collect_proxmox:
     GIT_STRATEGY: clone
     COLLECT_BRANCH: "chore/collect-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization headers below.
     - !reference [.fetch_dns_source, script]
     - |
@@ -1102,26 +1150,15 @@ collect_proxmox:
       if [ -n "${DNS_SOURCE_COMMIT:-}" ]; then
         DNS_NOTE="DNS names from ${DNS_REPO_URL} at ${DNS_SOURCE_COMMIT} (${DNS_REPO_PATH})."
       fi
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${COLLECT_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${COLLECT_BRANCH}" \
+        "chore(collect): write what Proxmox and the dns sources report" \
+        "Written by \`collect_proxmox\`. Nothing has been written to NetBox; merging and applying this does. The report is at the end of the job log and in its artifacts." <<MSG
       chore(collect): write what Proxmox and the dns sources report
 
       Written by collect_proxmox from pipeline ${CI_PIPELINE_ID} with
       netbox-gitops collect${COLLECT_SOURCES:+ --source ${COLLECT_SOURCES}}.
       ${DNS_NOTE}
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(collect): write what Proxmox and the dns sources report" \
-        -o merge_request.description="Written by \`collect_proxmox\`. Nothing has been written to NetBox; merging and applying this does. The report is at the end of the job log and in its artifacts." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${COLLECT_BRANCH}"
   artifacts:
     when: always
     paths:
@@ -1161,6 +1198,7 @@ tidy_imports:
     GIT_STRATEGY: clone
     TIDY_BRANCH: "chore/tidy-imports-${CI_PIPELINE_ID}"
   script:
+    - !reference [.propose_git, script]
     # Do not add `set -x`: it would print the Authorization header below.
     - |
       set -e
@@ -1184,10 +1222,9 @@ tidy_imports:
         exit 0
       fi
 
-      git config user.email "gitops-bot@example.com"
-      git config user.name "NetBox GitOps"
-      git checkout -q -B "${TIDY_BRANCH}"
-      git commit -q -F - <<MSG
+      propose_push "${TIDY_BRANCH}" \
+        "chore(tidy): sort the exported files into the repository's layout" \
+        "Written by \`tidy_imports\`. Nothing has been written to NetBox, and no object changes: the imported files were sorted into the layout, and the same objects are declared as before. go_plan should show an empty plan. The report is at the end of the job log and in its artifacts." <<MSG
       chore(tidy): sort the exported files into the repository's layout
 
       Written by tidy_imports from pipeline ${CI_PIPELINE_ID} with
@@ -1195,16 +1232,6 @@ tidy_imports:
       written; the repository declares the same objects as before, which
       tidy checked field by field. The plan should be empty.
       MSG
-
-      # The token goes in a header, never in the URL (git echoes URLs in errors).
-      AUTH=$(printf 'gitlab-ci-token:%s' "${GITOPS_PUSH_TOKEN}" | base64 | tr -d '\n')
-      git -c http.extraheader="Authorization: Basic ${AUTH}" push \
-        -o merge_request.create \
-        -o merge_request.target="${CI_DEFAULT_BRANCH}" \
-        -o merge_request.title="chore(tidy): sort the exported files into the repository's layout" \
-        -o merge_request.description="Written by \`tidy_imports\`. Nothing has been written to NetBox, and no object changes: the imported files were sorted into the layout, and the same objects are declared as before. go_plan should show an empty plan. The report is at the end of the job log and in its artifacts." \
-        "https://${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git" \
-        "HEAD:${TIDY_BRANCH}"
   artifacts:
     when: always
     paths:
