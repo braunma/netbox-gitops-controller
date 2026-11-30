@@ -214,7 +214,8 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 		want := vals[0]
 
 		if k == "id" {
-			if strconv.Itoa(utils.GetIDFromObject(obj)) != want {
+			// A repeated filter (id=1&id=2) matches any of its values.
+			if !slices.Contains(vals, strconv.Itoa(utils.GetIDFromObject(obj))) {
 				return false
 			}
 			continue

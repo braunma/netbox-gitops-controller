@@ -84,6 +84,22 @@ type RackPower struct {
 // FeedSupplies are the supplies a power feed can have.
 var FeedSupplies = []string{"ac", "dc"}
 
+// FeedPhase is the phase a feed is given: the declared one, or single-phase.
+func (p *RackPower) FeedPhase() string {
+	if p.Phase != "" {
+		return p.Phase
+	}
+	return "single-phase"
+}
+
+// FeedSupply is the supply a feed is given: the declared one, or AC.
+func (p *RackPower) FeedSupply() string {
+	if p.Supply != "" {
+		return p.Supply
+	}
+	return "ac"
+}
+
 // Utilization is the max_utilization a feed is created with: the declared
 // one, or 100.
 func (p *RackPower) Utilization() int {

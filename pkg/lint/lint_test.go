@@ -1140,6 +1140,10 @@ func TestDevicePDUs(t *testing.T) {
 	assertCheck(t, Check(ds, Options{}), "unknown-pdu", 0)
 	assertCheck(t, Check(ds, Options{}), "pdu-without-outlets", 0)
 	assertCheck(t, Check(ds, Options{}), "pdu-in-another-rack", 0)
+	// Two PSUs on a PDU with one outlet: one will not be cabled.
+	assertCheck(t, Check(ds, Options{}), "pdu-over-capacity", 1)
+	pduType.PowerOutlets = append(pduType.PowerOutlets, models.PowerOutletTemplate{Name: "2", PowerPort: "Power Port 1"})
+	assertCheck(t, Check(ds, Options{}), "pdu-over-capacity", 0)
 
 	srv.Power.PDUs = []string{"pdu-zz"}
 	assertCheck(t, Check(ds, Options{}), "unknown-pdu", 1)

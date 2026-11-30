@@ -14,6 +14,36 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **Power cabling: a change-based sync ends where a full one would.**
+  - A declared power cable that could not be made (the PDU has no free
+    outlet, the PDU or the rack's feed is not in NetBox, the device has no
+    power ports) now leaves the run incomplete, as a network cable whose port
+    is missing does: the commit is not recorded as synced, so the next sync
+    is a full one and tries again, and that run prunes no cables. Before,
+    the commit was recorded and the port stayed uncabled until somebody ran
+    `--full`.
+  - Outlets added to a PDU's device type reach the PDUs that already exist.
+    NetBox copies outlet templates only when it creates a device; the sync
+    now creates the missing ones, as it does for power ports.
+  - A device that no longer declares `power.pdus` (or `power.feeds`, when no
+    other device of the run declares feeds) comes off the outlet or feed
+    cable **the sync made** in that same run, so the outlet is free for the
+    next device. Before, the cable stayed until a full `--prune`. A cable
+    made by hand is left alone.
+  - Outlets a run frees count as free in that run: two servers that swap
+    PDUs both move, also when every outlet is taken.
+  - A rack's `phase` and `supply` are sent when they are left out too
+    (single-phase, AC, as documented), so a feed goes back to them once the
+    field is removed. Before, a feed made DC stayed DC.
+- **Power is read in batches.** The power ports and outlets of the devices
+  of a run are listed 50 devices per request and their cables 50 per
+  request, instead of two listings per device and a read per cable; the rack
+  of a device on feeds is taken from the device the sync just applied.
+
+- **yamlcheck warns about a PDU with too few outlets**
+  (`pdu-over-capacity`): `power.pdus` puts more power ports on a PDU than
+  its device type has outlets.
+
 - **The propose jobs push to `CI_SERVER_URL`.** They pushed to
   `https://${CI_SERVER_HOST}/…`, which a self-hosted GitLab on another port
   or on plain http does not answer.

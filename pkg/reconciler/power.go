@@ -42,12 +42,17 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 		return nil
 	}
 
-	ports, err := dr.client.Filter("dcim", "power-ports", map[string]interface{}{"device_id": deviceID})
+	ports, err := dr.powerPortsOf(deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to list power ports: %w", err)
 	}
-	if err := dr.createMissingPowerPorts(deviceID, device, templates, ports); err != nil {
+	created, err := dr.createMissingPowerPorts(deviceID, device, templates, ports)
+	if err != nil {
 		return err
+	}
+	if created > 0 && !dr.client.IsDryRun() {
+		// The cabling steps read the ports again, with the new ones.
+		dr.forgetPowerPorts(deviceID)
 	}
 	if len(ports) == 0 {
 		// In a dry run the PSU modules this sync would install are not there
@@ -61,6 +66,8 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 	}
 
 	inlets := dr.pduInlets(device)
+	// A copy is sorted: the list is shared with the cabling steps.
+	ports = append([]client.Object(nil), ports...)
 	sort.Slice(ports, func(i, j int) bool { return portName(ports[i]) < portName(ports[j]) })
 	for _, port := range ports {
 		name := portName(port)
@@ -101,7 +108,7 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 // with the draw it should hold. They carry the managed tag like every other
 // object of the device; power ports are not pruned.
 func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models.DeviceConfig,
-	templates map[string]models.PowerPortTemplate, existing []client.Object) error {
+	templates map[string]models.PowerPortTemplate, existing []client.Object) (created int, err error) {
 	have := make(map[string]bool, len(existing))
 	for _, p := range existing {
 		have[portName(p)] = true
@@ -142,10 +149,114 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
 		if _, err := dr.client.Create("dcim", "power-ports", payload); err != nil {
-			return fmt.Errorf("failed to create power port %s: %w", name, err)
+			return created, fmt.Errorf("failed to create power port %s: %w", name, err)
 		}
+		created++
 		if !dr.client.IsDryRun() { // a dry run has logged the request it did not send
 			dr.logger.Success("  + %s: created power port %s from device type %s", device.Name, name, device.DeviceTypeSlug)
+		}
+	}
+	return created, nil
+}
+
+// reconcilePowerOutlets gives a device the power outlets of its device type.
+//
+// NetBox copies a device type's outlet templates only when it creates a
+// device, so outlets added to a PDU's type later would never reach the PDUs
+// that already exist, and the devices whose power.pdus names them would find
+// no free outlet. A template outlet the device lacks is therefore created
+// here, as power ports are. Outlets are never changed or deleted.
+func (dr *DeviceReconciler) reconcilePowerOutlets(deviceID int, device *models.DeviceConfig) error {
+	dt := dr.deviceTypes[device.DeviceTypeSlug]
+	if dt == nil || len(dt.PowerOutlets) == 0 {
+		return nil
+	}
+	existing, err := dr.powerOutletsOf(deviceID)
+	if err != nil {
+		return fmt.Errorf("failed to list power outlets: %w", err)
+	}
+	have := make(map[string]bool, len(existing))
+	for _, o := range existing {
+		have[portName(o)] = true
+	}
+	var missing []models.PowerOutletTemplate
+	for _, t := range dt.PowerOutlets {
+		if !have[t.Name] {
+			missing = append(missing, t)
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+	ports, err := dr.powerPortsOf(deviceID)
+	if err != nil {
+		return fmt.Errorf("failed to list power ports: %w", err)
+	}
+	inlets := make(map[string]int, len(ports))
+	for _, p := range ports {
+		inlets[portName(p)] = utils.GetIDFromObject(p)
+	}
+	for _, tmpl := range missing {
+		payload := map[string]interface{}{"device": deviceID, "name": tmpl.Name}
+		if tmpl.Type != "" {
+			payload["type"] = tmpl.Type
+		}
+		if tmpl.Label != "" {
+			payload["label"] = tmpl.Label
+		}
+		if tmpl.Description != "" {
+			payload["description"] = tmpl.Description
+		}
+		if tmpl.FeedLeg != "" {
+			payload["feed_leg"] = tmpl.FeedLeg
+		}
+		if tmpl.PowerPort != "" {
+			if id := inlets[tmpl.PowerPort]; id != 0 {
+				payload["power_port"] = id
+			} else if !dr.client.IsDryRun() {
+				// Without its inlet NetBox would not count what is plugged
+				// into the outlet: say so, and create it all the same.
+				dr.logger.Warning("%s outlet %s: power port %s it is fed from is not on the device; created without it",
+					device.Name, tmpl.Name, tmpl.PowerPort)
+			}
+		}
+		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
+		if _, err := dr.client.Create("dcim", "power-outlets", payload); err != nil {
+			return fmt.Errorf("failed to create power outlet %s: %w", tmpl.Name, err)
+		}
+		if !dr.client.IsDryRun() {
+			dr.logger.Success("  + %s: created power outlet %s from device type %s", device.Name, tmpl.Name, device.DeviceTypeSlug)
+		}
+	}
+	if dr.client.IsDryRun() {
+		dr.plannedOutlets[deviceID] = len(missing)
+	} else {
+		delete(dr.power.outlets, deviceID)
+		delete(dr.power.outletsLoaded, deviceID)
+	}
+	return nil
+}
+
+// reconcilePower reconciles the power ports and outlets of every device of
+// the run, once all of them exist: the ports and outlets are listed for many
+// devices per request instead of once per device.
+func (dr *DeviceReconciler) reconcilePower() error {
+	var withOutlets []int
+	for _, job := range dr.powerJobs {
+		if dt := dr.deviceTypes[job.device.DeviceTypeSlug]; dt != nil && len(dt.PowerOutlets) > 0 {
+			withOutlets = append(withOutlets, job.deviceID)
+		}
+	}
+	// Every reconciled device, not only those with a job: the cabling steps
+	// look at the ports of all of them.
+	dr.loadPowerPorts(dr.reconciledIDs())
+	dr.loadPowerOutlets(withOutlets)
+	for _, job := range dr.powerJobs {
+		if err := dr.reconcilePowerPorts(job.deviceID, job.device); err != nil {
+			return fmt.Errorf("failed to reconcile device %s: failed to reconcile power ports: %w", job.device.Name, err)
+		}
+		if err := dr.reconcilePowerOutlets(job.deviceID, job.device); err != nil {
+			return fmt.Errorf("failed to reconcile device %s: failed to reconcile power outlets: %w", job.device.Name, err)
 		}
 	}
 	return nil
