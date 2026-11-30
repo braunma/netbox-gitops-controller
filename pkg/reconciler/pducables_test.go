@@ -158,6 +158,83 @@ func TestPDUCablesLeaveHandCabling(t *testing.T) {
 	}
 }
 
+// A server on the feeds whose PDU has no free outlet left stays on the
+// feeds: nothing is taken off before there is somewhere to go.
+func TestPDUCablesFullPDUKeepsPort(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedPDU(f, c, "pdu-a", siteID, rack)
+	for _, name := range []string{"srv-01", "srv-02", "srv-03"} {
+		seedRackedServer(f, c, name, siteID, rack)
+	}
+	reconcileFed(t, c, fedDevice("srv-01", "A", "B"))
+	// srv-02 takes outlets 1 and 2, srv-03 the last one.
+	reconcileWithPDUs(t, c, fedDevice("srv-01", "A", "B"), pduDevice("srv-02", "pdu-a"), pduDevice("srv-03", "pdu-a"))
+	if n := len(outletsOf(f)); n != 3 {
+		t.Fatalf("expected the three outlets taken, got %v", outletsOf(f))
+	}
+
+	reconcileWithPDUs(t, c, pduDevice("srv-01", "pdu-a"), pduDevice("srv-02", "pdu-a"), pduDevice("srv-03", "pdu-a"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1" || got["R01-B"] != "PSU2" {
+		t.Errorf("srv-01 was taken off its feeds with no outlet to go to: %v", got)
+	}
+	if n := len(outletsOf(f)); n != 3 {
+		t.Errorf("outlets: %v", outletsOf(f))
+	}
+}
+
+// A server that was behind the PDUs and declares feeds now moves: off the
+// outlet cables the sync made and onto the feeds, in one run.
+func TestFeedCablesTakeOverFromPDUs(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedPDU(f, c, "pdu-a", siteID, rack)
+	seedPDU(f, c, "pdu-b", siteID, rack)
+	seedRackedServer(f, c, "srv-01", siteID, rack)
+
+	reconcileWithPDUs(t, c, pduDevice("srv-01", "pdu-a", "pdu-b"))
+	if got := strings.Join(outletsOf(f), " "); got != "PSU1@pdu-a:1 PSU2@pdu-b:1" {
+		t.Fatalf("on the PDUs: %s", got)
+	}
+	reconcileWithPDUs(t, c, fedDevice("srv-01", "A", "B"))
+	if got := feedPorts(t, f); got["R01-A"] != "PSU1" || got["R01-B"] != "PSU2" {
+		t.Errorf("not on the feeds: %v", got)
+	}
+	if got := outletsOf(f); len(got) != 0 {
+		t.Errorf("still on outlets: %v", got)
+	}
+	if n := len(f.objects("dcim", "cables")); n != 2 {
+		t.Errorf("expected the two feed cables only, got %d cables", n)
+	}
+}
+
+// A port holding a cable with no far end gets rid of it, when the sync made
+// it, and is cabled to its PDU; the run does not fail.
+func TestPDUCablesDropCableWithoutPeer(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedPDU(f, c, "pdu-a", siteID, rack)
+	srv := seedRackedServer(f, c, "srv-01", siteID, rack)
+	port := f.seed("dcim", "power-ports", client.Object{"name": "PSU1", "device": srv})
+	stub := f.seed("dcim", "cables", client.Object{"tags": managedTags(c),
+		"b_terminations": []interface{}{map[string]interface{}{"object_type": typePowerPort, "object_id": float64(utils.GetIDFromObject(port))}},
+	})
+	stubID := utils.GetIDFromObject(stub)
+	f.mu.Lock()
+	f.findLocked("dcim/power-ports", utils.GetIDFromObject(port))["cable"] = map[string]interface{}{"id": float64(stubID)}
+	f.mu.Unlock()
+
+	reconcileWithPDUs(t, c, pduDevice("srv-01", "pdu-a"))
+	if got := strings.Join(outletsOf(f), " "); !strings.Contains(got, "PSU1@pdu-a:1") {
+		t.Errorf("PSU1 not cabled: %s", got)
+	}
+	for _, cable := range f.objects("dcim", "cables") {
+		if utils.GetIDFromObject(cable) == stubID {
+			t.Errorf("the cable with no far end is still there")
+		}
+	}
+}
+
 // A PDU's inlet loses the rating NetBox copied onto it, so NetBox adds up
 // what is plugged into the outlets; a PDU whose YAML declares a draw keeps it.
 func TestPDUInletDrawCleared(t *testing.T) {

@@ -29,6 +29,9 @@ type pduPlan struct {
 	pduID        int
 	// drop is the cable the port has to leave first, 0 for none.
 	drop int
+	// outletID and outlet are the free outlet chosen for the port.
+	outletID int
+	outlet   string
 }
 
 // planPDUCables decides, for every device that declares power.pdus, where
@@ -39,15 +42,20 @@ type pduPlan struct {
 // managed tag, and is reported otherwise. A port cabled to anything else is
 // reported and left alone.
 //
+// The outlet is chosen here, before anything is taken off: a port whose PDU
+// has no free outlet left is reported and stays where it is, on its feed or
+// its old outlet.
+//
 // It runs before reconcileFeedCables, which needs to know the ports that
 // leave a feed, and applyPDUCables runs after it, once they are off.
 func (dr *DeviceReconciler) planPDUCables() error {
-	dr.pduPlans, dr.offFeeds = nil, map[int]int{}
+	dr.pduPlans, dr.offFeeds, dr.stayOnFeed = nil, map[int]int{}, map[int]bool{}
 	if len(dr.pduWishes) == 0 {
 		return nil
 	}
 	dr.logger.Info("Cabling the power ports of %d devices to their PDUs...", len(dr.pduWishes))
 	dr.usedOutlets = map[int]bool{}
+	outlets := map[int][]client.Object{} // PDU ID → its outlets, by name
 
 	for _, wish := range dr.pduWishes {
 		device := wish.device
@@ -89,6 +97,22 @@ func (dr *DeviceReconciler) planPDUCables() error {
 			peerType, _ := port["link_peers_type"].(string)
 			peers, _ := port["link_peers"].([]interface{})
 			cableID := utils.GetIDFromObject(port["cable"])
+			onFeed := 0
+			if cableID != 0 && len(peers) == 0 {
+				// A cable with no far end: the port cannot take another
+				// while it has this one.
+				cable, err := dr.client.Get("dcim", "cables", cableID)
+				if err != nil {
+					return fmt.Errorf("failed to read the cable of %s %s: %w", device.Name, portName(port), err)
+				}
+				if managed := dr.client.ManagedTagID(); managed != 0 && !cableHasTag(cable, managed) {
+					dr.logger.Warning("%s %s has a cable with no far end that the sync did not make; left as it is (power.pdus would put it on %s)",
+						device.Name, portName(port), pduName)
+					dr.client.MarkSeen("dcim", "cables", cableID)
+					continue
+				}
+				plan.drop = cableID
+			}
 			if cableID != 0 && len(peers) > 0 {
 				peer, _ := peers[0].(map[string]interface{})
 				peerID := utils.GetIDFromObject(peer)
@@ -120,13 +144,52 @@ func (dr *DeviceReconciler) planPDUCables() error {
 					}
 					plan.drop = cableID
 				case typePowerFeed:
-					dr.offFeeds[plan.portID] = peerID
+					onFeed = peerID
 				default:
 					dr.logger.Warning("%s %s is cabled to %s, not to a PDU outlet; left as it is (power.pdus would put it on %s)",
 						device.Name, portName(port), strings.TrimSpace(portName(peer)), pduName)
 					dr.client.MarkSeen("dcim", "cables", cableID)
 					continue
 				}
+			}
+
+			// The outlet, before the port leaves anything.
+			list, ok := outlets[pduID]
+			if !ok {
+				list, err = dr.client.Filter("dcim", "power-outlets", map[string]interface{}{"device_id": pduID})
+				if err != nil {
+					return fmt.Errorf("failed to list the outlets of PDU %s: %w", pduName, err)
+				}
+				sort.Slice(list, func(i, j int) bool { return naturalLess(portName(list[i]), portName(list[j])) })
+				outlets[pduID] = list
+			}
+			for _, o := range list {
+				id := utils.GetIDFromObject(o)
+				if utils.GetIDFromObject(o["cable"]) == 0 && !dr.usedOutlets[id] {
+					plan.outletID, plan.outlet = id, portName(o)
+					break
+				}
+			}
+			if plan.outletID == 0 {
+				if len(list) == 0 && dr.client.IsDryRun() {
+					// The outlets this sync would create are not there yet.
+					dr.logger.DryRun("CREATE", "Power cable: %s[%s] to PDU %s", device.Name, portName(port), pduName)
+				} else if cableID != 0 {
+					dr.logger.Warning("%s %s: PDU %s has no free outlet left; the port stays where it is", device.Name, portName(port), pduName)
+				} else {
+					dr.logger.Warning("%s %s: PDU %s has no free outlet left; the port is not cabled", device.Name, portName(port), pduName)
+				}
+				if cableID != 0 {
+					dr.client.MarkSeen("dcim", "cables", cableID)
+				}
+				if onFeed != 0 {
+					dr.stayOnFeed[plan.portID] = true
+				}
+				continue
+			}
+			dr.usedOutlets[plan.outletID] = true
+			if onFeed != 0 {
+				dr.offFeeds[plan.portID] = onFeed
 			}
 			dr.pduPlans = append(dr.pduPlans, plan)
 		}
@@ -135,42 +198,16 @@ func (dr *DeviceReconciler) planPDUCables() error {
 }
 
 // applyPDUCables carries out the plans: each port off the cable it has to
-// leave, then onto the first free outlet of its PDU, outlets in the order of
-// their names. A PDU without a free outlet is reported.
+// leave, then onto the outlet planPDUCables chose for it.
 func (dr *DeviceReconciler) applyPDUCables() error {
-	outlets := map[int][]client.Object{}
 	for _, plan := range dr.pduPlans {
 		if plan.drop != 0 {
 			if err := dr.client.Delete("dcim", "cables", plan.drop); err != nil {
-				return fmt.Errorf("failed to take %s %s off its outlet: %w", plan.device, plan.port, err)
+				return fmt.Errorf("failed to take %s %s off its cable: %w", plan.device, plan.port, err)
 			}
 		}
-		list, ok := outlets[plan.pduID]
-		if !ok {
-			var err error
-			list, err = dr.client.Filter("dcim", "power-outlets", map[string]interface{}{"device_id": plan.pduID})
-			if err != nil {
-				return fmt.Errorf("failed to list the outlets of PDU %s: %w", plan.pdu, err)
-			}
-			sort.Slice(list, func(i, j int) bool { return naturalLess(portName(list[i]), portName(list[j])) })
-			outlets[plan.pduID] = list
-		}
-		var outlet client.Object
-		for _, o := range list {
-			id := utils.GetIDFromObject(o)
-			if utils.GetIDFromObject(o["cable"]) == 0 && !dr.usedOutlets[id] {
-				outlet = o
-				break
-			}
-		}
-		if outlet == nil {
-			dr.logger.Warning("%s %s: PDU %s has no free outlet left; the port is not cabled", plan.device, plan.port, plan.pdu)
-			continue
-		}
-		outletID := utils.GetIDFromObject(outlet)
-		dr.usedOutlets[outletID] = true
 		payload := map[string]interface{}{
-			"a_terminations": terminations(typePowerOutlet, []int{outletID}),
+			"a_terminations": terminations(typePowerOutlet, []int{plan.outletID}),
 			"b_terminations": terminations(typePowerPort, []int{plan.portID}),
 			"status":         "connected",
 		}
@@ -181,7 +218,7 @@ func (dr *DeviceReconciler) applyPDUCables() error {
 		}
 		dr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
 		if !dr.client.IsDryRun() {
-			dr.logger.Success("  + %s %s: cabled to %s outlet %s", plan.device, plan.port, plan.pdu, portName(outlet))
+			dr.logger.Success("  + %s %s: cabled to %s outlet %s", plan.device, plan.port, plan.pdu, plan.outlet)
 		}
 	}
 	return nil

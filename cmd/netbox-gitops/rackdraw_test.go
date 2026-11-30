@@ -155,6 +155,14 @@ func TestDrawDefault(t *testing.T) {
 	if !strings.Contains(c.gaps[1].comment(50), "--draw-default storage=550") {
 		t.Errorf("comment = %s", c.gaps[1].comment(50))
 	}
+	// A default above the device's declared maximum_draw is cut to it: the
+	// YAML refuses an allocated draw over the maximum.
+	b.Power = &models.PowerDraw{MaximumDraw: 400}
+	c = checkDraw(ds, ds.Devices, drawContext{scanned: map[string]bool{}, defaults: defaults}, 50)
+	if g := c.gaps[1]; g.allocated != 400 || !g.capped || !strings.Contains(g.comment(50), "maximum_draw") {
+		t.Errorf("gap = %+v, comment = %s", g, g.comment(50))
+	}
+	b.Power = nil
 	// Without one, they are named.
 	if c := checkDraw(ds, ds.Devices, drawContext{scanned: map[string]bool{}}, 50); len(c.noRating) != 2 {
 		t.Errorf("noRating = %v", c.noRating)

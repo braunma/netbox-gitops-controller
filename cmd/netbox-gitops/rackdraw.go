@@ -57,6 +57,17 @@ type drawGap struct {
 	// from names what the value was taken from, for the report and the
 	// comment above the line.
 	from string
+	// capped is true when the value was more than the device's declared
+	// maximum_draw and was cut to it: the YAML refuses a larger one.
+	capped bool
+}
+
+// within cuts the proposed draw to the device's declared maximum_draw.
+func (g drawGap) within(d *models.DeviceConfig) drawGap {
+	if d.Power != nil && d.Power.MaximumDraw > 0 && g.allocated > d.Power.MaximumDraw {
+		g.allocated, g.capped = d.Power.MaximumDraw, true
+	}
+	return g
 }
 
 // drawCheck is what the draw step found.
@@ -161,11 +172,11 @@ func checkDraw(ds loader.Dataset, onFeeds []*models.DeviceConfig, ctx drawContex
 			continue
 		}
 		if typical, from := libraryTypicalDraw(ctx.lib, dt, d.Modules); typical > 0 {
-			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: typical, source: drawFromLibrary, from: from})
+			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: typical, source: drawFromLibrary, from: from}.within(d))
 			continue
 		}
 		if w, key := drawDefault(ctx.defaults, d); w > 0 {
-			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: w, source: drawFromDefault, from: key})
+			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: w, source: drawFromDefault, from: key}.within(d))
 			continue
 		}
 		rating, from := powerRating(d, dt, modules, ctx.lib)
@@ -325,6 +336,10 @@ func powerRating(d *models.DeviceConfig, dt *models.DeviceType, modules []*model
 
 // drawComment is the comment written above a proposed draw.
 func (g drawGap) comment(percent int) string {
+	if g.capped {
+		g.capped = false
+		return g.comment(percent) + " Cut to the declared maximum_draw."
+	}
 	if g.source == drawFromDefault {
 		return "# Power draw: the default for " + strings.SplitN(g.from, "=", 2)[0] + " (`rackpower --draw-default " + g.from + "`), per power port. No scan source reaches this device; replace it with a measurement when you have one."
 	}
@@ -412,6 +427,9 @@ func (c *drawCheck) render(w io.Writer) {
 	var library, defaults, rating []string
 	for _, g := range c.gaps {
 		line := fmt.Sprintf("%s: allocated_draw: %d (%s)", g.name, g.allocated, g.from)
+		if g.capped {
+			line += ", cut to its declared maximum_draw"
+		}
 		switch g.source {
 		case drawFromLibrary:
 			library = append(library, line)

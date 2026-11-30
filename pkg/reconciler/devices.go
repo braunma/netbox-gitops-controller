@@ -29,10 +29,12 @@ type DeviceReconciler struct {
 	feedPorts  map[int]bool
 	// pduWishes are the devices that declare power.pdus; pduPlans the ports
 	// planPDUCables decided to cable, offFeeds the ports among them that
-	// leave a feed first (port ID to feed ID), usedOutlets the outlets taken.
+	// leave a feed first (port ID to feed ID), usedOutlets the outlets taken,
+	// stayOnFeed the ports that keep their feed because their PDU is full.
 	pduWishes   []pduWish
 	pduPlans    []pduPlan
 	offFeeds    map[int]int
+	stayOnFeed  map[int]bool
 	usedOutlets map[int]bool
 	pduIDs      map[string]int
 	// toTag are the devices whose template components of each kind are

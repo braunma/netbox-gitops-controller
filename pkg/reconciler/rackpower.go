@@ -227,11 +227,29 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				peer, _ := peers[0].(map[string]interface{})
 				if peerType != typePowerFeed {
 					peerName, _ := peer["name"].(string)
-					dr.logger.Warning("%s %s is cabled to %s, not to a power feed; left as it is (power.feeds would put it on %s)",
-						device.Name, portName(port), strings.TrimSpace(peerName), feedName)
-					continue
-				}
-				if current := utils.GetIDFromObject(peer); current != target.feedID {
+					// An outlet cable the sync made is what power.pdus put
+					// there, and the device declares feeds now: it comes off.
+					// Any other cabling is left alone.
+					cableID := utils.GetIDFromObject(port["cable"])
+					moved := false
+					if peerType == typePowerOutlet && cableID != 0 {
+						// A cable that cannot be read is not known to be the
+						// sync's, and is left alone like any other.
+						cable, err := dr.client.Get("dcim", "cables", cableID)
+						if managed := dr.client.ManagedTagID(); err == nil && (managed == 0 || cableHasTag(cable, managed)) {
+							if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
+								return fmt.Errorf("failed to take %s %s off outlet %s: %w", device.Name, portName(port), strings.TrimSpace(peerName), err)
+							}
+							dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+							moved = true
+						}
+					}
+					if !moved {
+						dr.logger.Warning("%s %s is cabled to %s, not to a power feed; left as it is (power.feeds would put it on %s)",
+							device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+						continue
+					}
+				} else if current := utils.GetIDFromObject(peer); current != target.feedID {
 					// On another feed: take it off there first. The peer as a
 					// link peer carries no cable, so read the feed.
 					other, err := dr.client.Get("dcim", "power-feeds", current)
@@ -273,7 +291,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 	for _, id := range order {
 		fc := cables[id]
 		for portID := range fc.had {
-			if dr.reconciled[fc.owner[portID]] && !undecided[portID] && !dr.feedPorts[portID] {
+			if dr.reconciled[fc.owner[portID]] && !undecided[portID] && !dr.feedPorts[portID] && !dr.stayOnFeed[portID] {
 				delete(fc.want, portID)
 			}
 		}
