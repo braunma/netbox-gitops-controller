@@ -139,6 +139,75 @@ func TestReconcileVLANsResolvesSiteAndGroup(t *testing.T) {
 	f.requireMutationCount(t, 0)
 }
 
+// A VLAN already in its declared group but at another site — the site was
+// merged into the declared one — is found through its group and moved, not
+// created again: NetBox keeps a VID unique per group and refuses the create.
+func TestReconcileVLANsFindsVLANInGroupAtOtherSite(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	oldSite := f.seed("dcim", "sites", client.Object{"name": "Old", "slug": "old"})
+	site := f.seed("dcim", "sites", client.Object{"name": "Berlin DC", "slug": "berlin-dc"})
+	siteID := utils.GetIDFromObject(site)
+	group := f.seed("ipam", "vlan-groups", client.Object{
+		"name": "Fabric", "slug": "fabric", "site": siteID,
+	})
+	existing := f.seed("ipam", "vlans", client.Object{
+		"name": "mgmt", "vid": 100, "status": "active",
+		"site": utils.GetIDFromObject(oldSite), "group": utils.GetIDFromObject(group),
+	})
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+
+	nr := NewNetworkReconciler(c)
+	vlans := []*models.VLAN{{Name: "mgmt", VID: 100, SiteSlug: "berlin-dc", GroupSlug: "fabric", Status: "active"}}
+	if err := nr.ReconcileVLANs(vlans); err != nil {
+		t.Fatalf("ReconcileVLANs() error = %v", err)
+	}
+
+	stored := f.objects("ipam", "vlans")
+	if len(stored) != 1 {
+		t.Fatalf("expected the existing VLAN to be updated, got %d VLANs", len(stored))
+	}
+	if utils.GetIDFromObject(stored[0]) != utils.GetIDFromObject(existing) {
+		t.Errorf("VLAN id = %d, expected the existing VLAN %d", utils.GetIDFromObject(stored[0]), utils.GetIDFromObject(existing))
+	}
+	if got := utils.GetIDFromObject(stored[0]["site"]); got != siteID {
+		t.Errorf("VLAN site = %d, expected it moved to %d", got, siteID)
+	}
+
+	f.resetMutations()
+	if err := nr.ReconcileVLANs(vlans); err != nil {
+		t.Fatalf("ReconcileVLANs() second run error = %v", err)
+	}
+	f.requireMutationCount(t, 0)
+}
+
+// A VLAN that only gains its group is still found at its site and updated.
+func TestReconcileVLANsAddsGroupToVLANAtSite(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	site := f.seed("dcim", "sites", client.Object{"name": "Berlin DC", "slug": "berlin-dc"})
+	siteID := utils.GetIDFromObject(site)
+	group := f.seed("ipam", "vlan-groups", client.Object{
+		"name": "Fabric", "slug": "fabric", "site": siteID,
+	})
+	f.seed("ipam", "vlans", client.Object{"name": "mgmt", "vid": 100, "status": "active", "site": siteID})
+	if err := c.Cache().LoadSite("berlin-dc"); err != nil {
+		t.Fatalf("LoadSite() error = %v", err)
+	}
+
+	nr := NewNetworkReconciler(c)
+	if err := nr.ReconcileVLANs([]*models.VLAN{{Name: "mgmt", VID: 100, SiteSlug: "berlin-dc", GroupSlug: "fabric", Status: "active"}}); err != nil {
+		t.Fatalf("ReconcileVLANs() error = %v", err)
+	}
+	stored := f.objects("ipam", "vlans")
+	if len(stored) != 1 {
+		t.Fatalf("expected 1 VLAN, got %d", len(stored))
+	}
+	if got := utils.GetIDFromObject(stored[0]["group"]); got != utils.GetIDFromObject(group) {
+		t.Errorf("VLAN group = %d, expected %d", got, utils.GetIDFromObject(group))
+	}
+}
+
 func TestReconcileVLANsSkipsUnknownSite(t *testing.T) {
 	f, c := newFakeNetBox(t)
 	nr := NewNetworkReconciler(c)

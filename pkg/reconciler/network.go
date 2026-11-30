@@ -163,6 +163,10 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 			"status": defaultStatus(vlan.Status),
 		}
 
+		lookup := map[string]interface{}{
+			"site_id": siteID,
+			"vid":     vlan.VID,
+		}
 		if vlan.GroupSlug != "" {
 			// VLAN groups can be site-specific OR global
 			// Try site-scoped lookup first (most common), then global fallback
@@ -173,6 +177,7 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 			}
 			if ok {
 				payload["group"] = groupID
+				lookup = nr.vlanLookupInGroup(groupID, vlan.VID, lookup)
 			} else {
 				nr.logger.Warning("VLAN group %s not found for VLAN %s", vlan.GroupSlug, vlan.Name)
 			}
@@ -191,12 +196,9 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		setTenant(nr.client, payload, vlan.Tenant, "VLAN", vlan.Name)
 
 		if _, err := ensure(nr.client, "ipam", "vlans", ensureSpec{
-			kind: "VLAN",
-			name: vlan.Name,
-			lookup: map[string]interface{}{
-				"site_id": siteID,
-				"vid":     vlan.VID,
-			},
+			kind:   "VLAN",
+			name:   vlan.Name,
+			lookup: lookup,
 			// A VLAN is identified by its VID, so rename_from carries the
 			// previous VID; correcting the *name* alone needs no declaration.
 			renameField: "vid",
@@ -220,6 +222,22 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 	}
 
 	return nil
+}
+
+// vlanLookupInGroup returns the lookup for a VLAN declared in a group. NetBox
+// keeps a VID unique within its group, so a VLAN already in the group is the
+// declared one even when its site differs — for example after the site was
+// merged into another. Looking it up by site alone would miss it, and the
+// create would then fail on the group's uniqueness. A VLAN not yet in the
+// group keeps the site lookup, so a VLAN that only gains its group is updated,
+// not created twice.
+func (nr *NetworkReconciler) vlanLookupInGroup(groupID, vid int, siteLookup map[string]interface{}) map[string]interface{} {
+	byGroup := map[string]interface{}{"group_id": groupID, "vid": vid}
+	found, err := nr.client.Filter("ipam", "vlans", byGroup)
+	if err != nil || len(found) == 0 {
+		return siteLookup
+	}
+	return byGroup
 }
 
 // ReconcilePrefixes reconciles prefix definitions
