@@ -391,6 +391,11 @@ fields every interface of that name gets. It works in device and VM files.
   * A name under `defaults.interfaces` that no device in the file lists is an
     error (it is a typo or a leftover), and so is a field the interface does
     not have.
+  * A name may hold a range, as a template name may:
+    `"ethernet1/1/{1-52}": { mtu: 9216 }` is the default of all 52 ports, for
+    the ones a device lists. A key that names one of those ports is merged
+    over the range, so a single port can differ; two ranges may not cover the
+    same port. A range is an error only when none of its ports is listed.
 
 ### Interfaces as a mapping
 

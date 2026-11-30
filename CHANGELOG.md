@@ -12,6 +12,16 @@ are about to run before applying a sync with pruning enabled.
 
 ## [Unreleased]
 
+### Added
+
+- **`defaults.interfaces` accepts a range of ports as a key.**
+  `"ethernet1/1/{1-52}": { mtu: 9216 }` gives every listed port of that range
+  the default, so a switch file no longer repeats the same value on each
+  port. A key naming a single port is merged over the range it falls into,
+  and a device's own value still wins over both. Two ranges covering the
+  same port are an error; a range none of whose ports is listed is reported
+  like a name that matches nothing.
+
 ### Fixed
 
 - **`interface-not-in-template` no longer reports breakout ports.** A switch
