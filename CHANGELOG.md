@@ -83,9 +83,12 @@ are about to run before applying a sync with pruning enabled.
   left out. `--write` puts the value into the device's own `power:` block.
 - **Storage systems count in the rack's power.** `psu` looks at a parent
   chassis though it has no interfaces, matches it to the library under its
-  current name (Isilon to PowerScale, "Chassis" dropped), and, where the
-  library has PSU bays but no PSU module for them, proposes a fixed power
-  port per bay so the chassis has ports to cable. `rackpower
+  current name (Isilon to PowerScale, "Chassis" dropped) and gives it the
+  library's PSU bays. For the PowerScale / Isilon A300 it declares a default
+  PSU module carrying Dell's figures for the chassis (allocated 1070 W,
+  maximum 1230 W), so the sync fills its draw. Other storage whose library
+  entry has PSU bays but no PSU module gets a fixed power port per bay, so
+  the chassis has ports to cable. `rackpower
   --draw-default <role or device type>=<watts>` (CI: `RACK_DRAW_DEFAULTS`)
   gives such hardware its draw from the data sheet.
 - **`rack_defaults` does the whole chain in one merge request.** It clones

@@ -633,6 +633,18 @@ var knownPSUs = map[string]*models.ModuleType{
 		Description:  "2800 W power supply of the PowerEdge XE9680",
 		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", Type: "iec-60320-c20", MaximumDraw: 2800}},
 	},
+	// The library has the A300's two PSU bays but no PSU. Dell gives the
+	// chassis's draw, not the PSU's rating: 1230 W at most at 25 °C (4197
+	// BTU/hr, 2023 sheet) and 1070 W (3651 BTU/hr, current product page).
+	// Either PSU carries the whole chassis when the other fails, so each port
+	// declares all of it, as a server's PSU does.
+	"powerscalea300": {
+		Model:        "PowerScale A300 PSU",
+		Slug:         "powerscale-a300-psu",
+		Manufacturer: "Dell",
+		Description:  "Power supply of the PowerScale (Isilon) A300 chassis; draw per Dell's spec sheet for the whole chassis",
+		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", MaximumDraw: 1230, AllocatedDraw: 1070}},
+	},
 }
 
 // knownPSU returns the known PSU of that model name, nil when there is none.
@@ -677,7 +689,13 @@ func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loade
 	if len(words) == 0 {
 		return "", ""
 	}
-	if mt := knownPSUs[squash(dt.Model)]; mt != nil && sameMaker(mt.Manufacturer, dt.Manufacturer) {
+	mt := knownPSUs[squash(dt.Model)]
+	if mt == nil {
+		// Under its current product name: "Isilon A300 Chassis" is the
+		// PowerScale A300.
+		mt = knownPSUs[modelCore(dt.Model)]
+	}
+	if mt != nil && sameMaker(mt.Manufacturer, dt.Manufacturer) {
 		return mt.Model, fmt.Sprintf("the PSU that model ships with%s", psuRating(mt))
 	}
 	if token := strings.ToLower(words[len(words)-1]); len(token) >= 4 {
@@ -895,7 +913,17 @@ func declareKnownPSU(path string, mt *models.ModuleType) error {
 	}
 	fmt.Fprintf(&b, "  manufacturer: %q\n  description: %q\n  power_ports:\n", mt.Manufacturer, mt.Description)
 	for _, p := range mt.PowerPorts {
-		fmt.Fprintf(&b, "    - { name: %q, type: %q, maximum_draw: %d }\n", p.Name, p.Type, p.MaximumDraw)
+		line := fmt.Sprintf("    - { name: %q", p.Name)
+		if p.Type != "" {
+			line += fmt.Sprintf(", type: %q", p.Type)
+		}
+		if p.MaximumDraw > 0 {
+			line += fmt.Sprintf(", maximum_draw: %d", p.MaximumDraw)
+		}
+		if p.AllocatedDraw > 0 {
+			line += fmt.Sprintf(", allocated_draw: %d", p.AllocatedDraw)
+		}
+		b.WriteString(line + " }\n")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err

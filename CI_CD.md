@@ -232,10 +232,11 @@ of it:
      `RACK_DRAW_PERCENT` of its PSU rating, marked as a guess. Devices a
      scan source reaches are left to step 3.
 
-   Storage systems are included: a chassis gets a power port per PSU bay
-   the library has, and as the library gives storage neither a typical draw
-   nor a rating, set `RACK_DRAW_DEFAULTS` (e.g. `storage=550`) from the
-   data sheet when you start the job.
+   Storage systems are included. A PowerScale / Isilon A300 chassis gets the
+   library's PSU bays and a default PSU carrying Dell's figures for the
+   chassis (1070 W typical, 1230 W at most), so it needs nothing set. Other
+   storage the library names no PSU for gets a power port per bay; set
+   `RACK_DRAW_DEFAULTS` (e.g. `storage=550`) from its data sheet.
 2. Correct the racks you know to differ in the merge request. The values are
    a starting point, written under a comment that says so. `go_plan` lists
    the power panels, power feeds and cables the apply will create. Merge,

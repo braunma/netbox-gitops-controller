@@ -713,10 +713,19 @@ PDUs are left out: their load is what is plugged into them.
 
 Storage systems come in through `psu`: a parent chassis is looked at though
 it has no interfaces of its own, and is matched to the library under its
-current name ("Isilon A300 Chassis" to "PowerScale A300"). The library has
-the bays of its PSUs but no PSU module for them, so the chassis gets a fixed
-power port per bay instead, without a rating. Its draw is then the
-`--draw-default` for its role or type. A device with
+current name ("Isilon A300 Chassis" to "PowerScale A300"). It gets the PSU
+bays the library gives it. The library has no PSU module for storage, so:
+
+* **PowerScale / Isilon A300:** `psu --write` declares a default PSU, `PowerScale
+  A300 PSU`, in `definitions/module_types/psu-guessed.yaml` and installs it.
+  Its port carries Dell's figures for the whole chassis, as either PSU
+  carries all of it when the other fails: `allocated_draw: 1070`,
+  `maximum_draw: 1230` (W at 25 °C, from the product page and the 2023
+  spec sheet). The sync fills them in; no `--draw-default` is needed.
+  Correct them in that file if yours differ.
+* **Other storage the library names no PSU for:** a fixed power port per bay
+  instead, without a rating, and the draw from `--draw-default` for its role
+  or type. A device with
 neither a draw nor a rating is named. A `collectors.yaml` that cannot be
 read leaves the step unchecked rather than guessing.
 
