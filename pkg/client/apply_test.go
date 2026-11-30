@@ -377,3 +377,61 @@ func TestApplyFilterErrorAborts(t *testing.T) {
 		t.Errorf("Apply() issued %d mutating request(s) after a failed filter", mutations)
 	}
 }
+
+// TestApplyClearsHalfAssignment covers an IP address NetBox holds with an
+// assigned_object_type but a null assigned_object_id. NetBox rejects every
+// change to such an object ("assigned_object_id: This field cannot be null."),
+// so the update must clear the dangling type along with its own changes.
+func TestApplyClearsHalfAssignment(t *testing.T) {
+	existing := Object{
+		"id":                   float64(1822),
+		"address":              "172.22.21.0/23",
+		"assigned_object_type": "dcim.interface",
+		"assigned_object_id":   nil,
+		"tags":                 []interface{}{},
+	}
+	ats := newApplyTestServer(t, []Object{existing})
+	c := newApplyTestClient(ats.srv, 7)
+
+	if _, err := c.Apply("ipam", "ip-addresses",
+		map[string]interface{}{"address": "172.22.21.0/23"},
+		map[string]interface{}{"address": "172.22.21.0/23"}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if len(ats.mutations) != 1 {
+		t.Fatalf("expected 1 PATCH, got %+v", ats.mutations)
+	}
+	body := ats.mutations[0].body
+	if v, ok := body["assigned_object_type"]; !ok || v != nil {
+		t.Errorf("PATCH body = %v, expected assigned_object_type: null", body)
+	}
+	if _, ok := body["assigned_object_id"]; ok {
+		t.Errorf("PATCH body = %v, expected no assigned_object_id", body)
+	}
+}
+
+// TestApplyKeepsCompleteAssignment makes sure an address on an interface is
+// left on it: both halves set means nothing to clear.
+func TestApplyKeepsCompleteAssignment(t *testing.T) {
+	existing := Object{
+		"id":                   float64(5),
+		"address":              "10.0.0.1/24",
+		"assigned_object_type": "dcim.interface",
+		"assigned_object_id":   float64(12),
+		"tags":                 []interface{}{},
+	}
+	ats := newApplyTestServer(t, []Object{existing})
+	c := newApplyTestClient(ats.srv, 7)
+
+	if _, err := c.Apply("ipam", "ip-addresses",
+		map[string]interface{}{"address": "10.0.0.1/24"},
+		map[string]interface{}{"address": "10.0.0.1/24"}); err != nil {
+		t.Fatalf("Apply() error = %v", err)
+	}
+	if len(ats.mutations) != 1 {
+		t.Fatalf("expected 1 PATCH, got %+v", ats.mutations)
+	}
+	if _, ok := ats.mutations[0].body["assigned_object_type"]; ok {
+		t.Errorf("PATCH body = %v, expected the assignment untouched", ats.mutations[0].body)
+	}
+}
