@@ -231,28 +231,34 @@ func sortedKeys[V any](m map[string]V) []string {
 // need not be repeated by name on each object; the returned always set names
 // those entries. The entries are normalized against the interface type of
 // the model, so a typo inside them is reported like one on the object itself.
-func interfaceDefaults(defaults map[string]interface{}, t reflect.Type) (map[string]map[string]interface{}, map[string]bool, error) {
+//
+// A key may hold a range, as a template name may: `"Eth1/{1-48}": { mtu:
+// 9216 }` is the default of all 48 ports. A key without a range that names
+// one of them is merged over it field by field, so a single port can differ.
+// The returned keys map says which interface names each written key covers,
+// so a key that matched nothing can be reported as it was written.
+func interfaceDefaults(defaults map[string]interface{}, t reflect.Type) (map[string]map[string]interface{}, map[string]bool, map[string][]string, error) {
 	value, ok := defaults["interfaces"]
 	if !ok {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	delete(defaults, "interfaces")
 
 	field, known := yamlFields(structType(t))["interfaces"]
 	if !known {
-		return nil, nil, fmt.Errorf("defaults: unknown field \"interfaces\" (not a field of %s)", modelLabel(structType(t)))
+		return nil, nil, nil, fmt.Errorf("defaults: unknown field \"interfaces\" (not a field of %s)", modelLabel(structType(t)))
 	}
 	byName, ok := value.(map[string]interface{})
 	if !ok {
-		return nil, nil, fmt.Errorf("defaults.interfaces must map an interface name to its defaults, e.g. `idrac: { description: ... }`")
+		return nil, nil, nil, fmt.Errorf("defaults.interfaces must map an interface name to its defaults, e.g. `idrac: { description: ... }`")
 	}
 	elem := structType(field)
 	if elem == nil && field.Kind() == reflect.Slice {
 		elem = structType(field.Elem())
 	}
 
-	out := make(map[string]map[string]interface{}, len(byName))
-	always := make(map[string]bool)
+	written := make(map[string]map[string]interface{}, len(byName))
+	writtenAlways := make(map[string]bool)
 	var errs []error
 	for _, name := range sortedKeys(byName) {
 		entry, ok := byName[name].(map[string]interface{})
@@ -271,16 +277,60 @@ func interfaceDefaults(defaults map[string]interface{}, t reflect.Type) (map[str
 			if !ok {
 				errs = append(errs, fmt.Errorf("defaults.interfaces.%s: `always` must be true or false", name))
 			} else if b {
-				always[name] = true
+				writtenAlways[name] = true
 			}
 			delete(entry, "always")
 		}
 		if err := normalizeFields(entry, elem, "defaults.interfaces."+name); err != nil {
 			errs = append(errs, err)
 		}
-		out[name] = entry
+		written[name] = entry
 	}
-	return out, always, errors.Join(errs...)
+
+	// Ranges first, then the keys that name one interface, so the single
+	// name is merged over the range it falls into.
+	out := make(map[string]map[string]interface{}, len(written))
+	always := make(map[string]bool)
+	keys := make(map[string][]string, len(written))
+	fromRange := make(map[string]string)
+	var single []string
+	for _, key := range sortedKeys(written) {
+		span, ranged, err := parseRange(key)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("defaults.interfaces.%s %w", key, err))
+			continue
+		}
+		if !ranged {
+			single = append(single, key)
+			continue
+		}
+		for i := 0; i < span.count(); i++ {
+			name := span.at(i)
+			if other, taken := fromRange[name]; taken {
+				errs = append(errs, fmt.Errorf("defaults.interfaces: %s and %s both cover %s; give an interface that differs a key of its own", other, key, name))
+				break
+			}
+			fromRange[name] = key
+			out[name], _ = deepCopy(written[key]).(map[string]interface{})
+			always[name] = writtenAlways[key]
+			keys[key] = append(keys[key], name)
+		}
+	}
+	for _, name := range single {
+		if base, covered := out[name]; covered {
+			out[name] = deepMerge(base, written[name])
+		} else {
+			out[name] = written[name]
+		}
+		always[name] = always[name] || writtenAlways[name]
+		keys[name] = []string{name}
+	}
+	for name, on := range always {
+		if !on {
+			delete(always, name)
+		}
+	}
+	return out, always, keys, errors.Join(errs...)
 }
 
 // applyInterfaceDefaults merges the per-interface defaults into every listed

@@ -190,12 +190,13 @@ func declaredFromFile[T models.Validator](path string, parked bool) ([]Declared[
 	var defaults map[string]interface{}
 	var ifaceDefaults map[string]map[string]interface{}
 	var alwaysIfaces map[string]bool
+	var ifaceDefaultKeys map[string][]string
 	var errs []error
 	if defaultsNode != nil {
 		if err := defaultsNode.Decode(&defaults); err != nil {
 			return nil, prefixed(file+": defaults: must be a mapping of fields", err)
 		}
-		if ifaceDefaults, alwaysIfaces, err = interfaceDefaults(defaults, modelType); err != nil {
+		if ifaceDefaults, alwaysIfaces, ifaceDefaultKeys, err = interfaceDefaults(defaults, modelType); err != nil {
 			errs = append(errs, err)
 		}
 		if err := normalizeFields(defaults, modelType, "defaults"); err != nil {
@@ -278,9 +279,15 @@ func declaredFromFile[T models.Validator](path string, parked bool) ([]Declared[
 	// when entries failed, since the interface that would have used it may be
 	// among them.
 	if len(errs) == 0 {
-		for _, name := range sortedKeys(ifaceDefaults) {
-			if !usedIfaceDefaults[name] {
-				errs = append(errs, fmt.Errorf("%s: defaults.interfaces.%s matches no interface listed in this file", file, name))
+		// A key with a range is used when any of its interfaces is: a
+		// switch file need not list every port of the model.
+		for _, key := range sortedKeys(ifaceDefaultKeys) {
+			used := false
+			for _, name := range ifaceDefaultKeys[key] {
+				used = used || usedIfaceDefaults[name]
+			}
+			if !used {
+				errs = append(errs, fmt.Errorf("%s: defaults.interfaces.%s matches no interface listed in this file", file, key))
 			}
 		}
 	}

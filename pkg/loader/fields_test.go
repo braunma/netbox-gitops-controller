@@ -465,6 +465,21 @@ defaults:
 devices:
   - { name: "srv-01", site: "s", role: "r", device_type: "dt", interfaces: [{ name: "idrac" }] }
 `, "defaults.interfaces.idrca matches no interface"},
+		{"range matches no interface", "devices", `
+defaults:
+  interfaces:
+    "eth1/{1-4}": { mtu: 9216 }
+devices:
+  - { name: "srv-01", site: "s", role: "r", device_type: "dt", interfaces: [{ name: "idrac" }] }
+`, "defaults.interfaces.eth1/{1-4} matches no interface"},
+		{"two ranges overlap", "devices", `
+defaults:
+  interfaces:
+    "eth1/{1-4}": { mtu: 9216 }
+    "eth1/{4-8}": { mtu: 1500 }
+devices:
+  - { name: "srv-01", site: "s", role: "r", device_type: "dt", interfaces: [{ name: "eth1/1" }, { name: "eth1/5" }] }
+`, "both cover eth1/4"},
 		{"written as a list", "devices", `
 defaults:
   interfaces:
@@ -530,6 +545,54 @@ devices:
 // A default marked `always: true` is added to every device of the file that
 // does not list the interface, so a port whose whole configuration is shared
 // need not be named on each device. A device that lists it merges as usual.
+// A key may cover a range of ports. A key naming one of them is merged over
+// the range, the device's own value wins over both, and a port the file does
+// not list is no error as long as the range matched something.
+func TestInterfaceDefaultsRange(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, dir, "devices", "x.yaml", `
+defaults:
+  site: "s"
+  role: "r"
+  device_type: "dt"
+  interfaces:
+    "eth1/{1-4}": { mtu: 9216, description: "fabric" }
+    "eth1/2": { description: "uplink" }
+
+devices:
+  - name: "sw-01"
+    interfaces:
+      - { name: "eth1/1" }
+      - { name: "eth1/2" }
+      - { name: "eth1/3", mtu: 1500 }
+      - { name: "mgmt0" }
+`)
+	devices, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDevices("devices")
+	if err != nil {
+		t.Fatalf("LoadDevices: %v", err)
+	}
+	got := map[string]models.InterfaceConfig{}
+	for _, i := range devices[0].Interfaces {
+		got[i.Name] = i
+	}
+	if len(got) != 4 {
+		t.Fatalf("want the 4 listed interfaces and no eth1/4, got %d", len(got))
+	}
+	mtu := func(name string) int { return got[name].MTU }
+	if mtu("eth1/1") != 9216 || got["eth1/1"].Description != "fabric" {
+		t.Errorf("eth1/1 should take the range's defaults, got mtu %d, %q", mtu("eth1/1"), got["eth1/1"].Description)
+	}
+	if mtu("eth1/2") != 9216 || got["eth1/2"].Description != "uplink" {
+		t.Errorf("eth1/2 should keep the range's mtu and take its own description, got mtu %d, %q", mtu("eth1/2"), got["eth1/2"].Description)
+	}
+	if mtu("eth1/3") != 1500 {
+		t.Errorf("the device's own mtu should win, got %d", mtu("eth1/3"))
+	}
+	if mtu("mgmt0") != 0 {
+		t.Errorf("mgmt0 is outside the range, got mtu %d", mtu("mgmt0"))
+	}
+}
+
 func TestInterfaceDefaultsAlways(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, "devices", "x.yaml", `
