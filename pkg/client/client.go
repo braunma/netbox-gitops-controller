@@ -543,6 +543,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	// Calculate diff
 	changes := c.calculateDiff(obj, payload)
 	if len(changes) > 0 {
+		c.clearHalfAssignments(endpoint, objID, obj, payload, changes)
 		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, c.formatLookup(lookup))
 		c.printDiff("UPDATE", obj, changes)
 		if err := c.update(app, endpoint, objID, changes); err != nil {
@@ -562,6 +563,36 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	}
 
 	return obj, nil
+}
+
+// clearHalfAssignments adds to changes the clearing of every generic
+// reference the existing object holds only half of: a `<x>_type` that is set
+// while its `<x>_id` is null. NetBox validates the whole object on every
+// write and rejects such an object with "<x>_id: This field cannot be null.",
+// so without this not even a tag could be added to it. An IP address whose
+// interface is gone can be left like this. The reference points at nothing,
+// so clearing its type loses nothing. A reference the payload sets itself is
+// left to the payload.
+func (c *NetBoxClient) clearHalfAssignments(endpoint string, objID int, existing Object, payload, changes map[string]interface{}) {
+	for key, typ := range existing {
+		prefix, ok := strings.CutSuffix(key, "_type")
+		if !ok || typ == nil {
+			continue
+		}
+		idKey := prefix + "_id"
+		id, present := existing[idKey]
+		if !present || id != nil {
+			continue
+		}
+		if _, set := payload[key]; set {
+			continue
+		}
+		if _, set := payload[idKey]; set {
+			continue
+		}
+		c.logger.Warning("  %s (ID: %d) has %s %v but no %s; clearing it, as NetBox rejects any change to the object otherwise", endpoint, objID, key, typ, idKey)
+		changes[key] = nil
+	}
 }
 
 // trimStringValues returns a copy of the payload with leading and trailing

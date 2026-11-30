@@ -24,6 +24,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **An object with a half assignment can be adopted.** NetBox can hold an IP
+  address with an `assigned_object_type` but no `assigned_object_id`, for
+  example when its interface is gone. NetBox rejects every change to such an
+  object with "assigned_object_id: This field cannot be null.", so the first
+  sync stopped at the tag write. An update now clears the dangling type
+  along with its own changes and logs a warning; the reference points at
+  nothing, so no information is lost.
+
 - **A VLAN already in its declared group is found even when its site
   differs.** The sync looked a VLAN up by site and VID only, so after a site
   was merged into another, every VLAN still at the old site was missed and
