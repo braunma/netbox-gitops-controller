@@ -1326,6 +1326,11 @@ func (c *NetBoxClient) IsDryRun() bool {
 	return c.dryRun
 }
 
+// HasManagedTag reports whether a NetBox object carries the gitops tag.
+func (c *NetBoxClient) HasManagedTag(obj Object) bool {
+	return c.hasManagedTag(obj)
+}
+
 // ManagedTagID returns the managed tag ID
 func (c *NetBoxClient) ManagedTagID() int {
 	return c.managedTagID

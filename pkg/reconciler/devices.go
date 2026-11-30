@@ -675,6 +675,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	if err != nil {
 		return err
 	}
+	if device.RenameFrom == "" {
+		lookup = dr.deviceLookupAcrossSites(device.Name, siteID, lookup)
+	}
 
 	setTags(dr.client, payload, device.Tags, "device", device.Name)
 	deviceObj, err := dr.client.Apply("dcim", "devices", lookup, payload)
@@ -944,6 +947,37 @@ func declaredInterfaceTags(device *models.DeviceConfig, name string) []string {
 		}
 	}
 	return nil
+}
+
+// deviceLookupAcrossSites returns the lookup for a device that this tool
+// manages at another site. A device is looked up by name within its declared
+// site, so after the YAML moved it to another site the lookup misses it and
+// the create fails, or with no unique field set, creates a second device
+// while prune deletes the first with its interfaces, addresses and cables.
+// The lint keeps device names unique across the repository, so a single
+// managed device of that name elsewhere is the declared one: it is looked up
+// by ID and the update moves it. An unmanaged device of the same name is left
+// alone, like rename_from does, since it may be something unrelated.
+func (dr *DeviceReconciler) deviceLookupAcrossSites(name string, siteID int, siteLookup map[string]interface{}) map[string]interface{} {
+	found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
+	if err != nil || len(found) == 0 {
+		return siteLookup
+	}
+	var managed []client.Object
+	for _, d := range found {
+		if siteID != 0 && utils.GetIDFromObject(d["site"]) == siteID {
+			return siteLookup
+		}
+		if dr.client.HasManagedTag(d) {
+			managed = append(managed, d)
+		}
+	}
+	if len(managed) != 1 {
+		return siteLookup
+	}
+	id := utils.GetIDFromObject(managed[0])
+	dr.logger.Info("  ⟳ Moving device %s to its declared site (ID: %d)", name, id)
+	return map[string]interface{}{"id": id}
 }
 
 // lookupDeviceInterface resolves an interface by name on a device.
