@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"gopkg.in/yaml.v3"
+
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 )
@@ -167,5 +169,64 @@ func TestWritePowerLines(t *testing.T) {
 	lines, changed := powerEditLines(edits, "rack")
 	if !changed || len(lines) != 1 || !strings.Contains(lines[0], "defaults, for 2 racks (r01, r02)") {
 		t.Errorf("lines = %v, changed = %v", lines, changed)
+	}
+}
+
+// Every rack power field has a flag; a field left at its default is not
+// written, and what is written is a block the YAML accepts.
+func TestRackPowerLineFields(t *testing.T) {
+	base := rackPowerOptions{voltage: 230, feeds: []string{"A", "B"}}
+	cases := []struct {
+		change func(*rackPowerOptions)
+		want   string
+	}{
+		{func(o *rackPowerOptions) { o.watts = 15000 },
+			`power: { panel: "berlin", feeds: ["A", "B"], voltage: 230, watts: 15000 }`},
+		{func(o *rackPowerOptions) {
+			o.voltage, o.phase, o.amperage, o.maxUtilization = 400, "three-phase", 32, 80
+		},
+			`power: { panel: "berlin", feeds: ["A", "B"], voltage: 400, phase: "three-phase", amperage: 32, max_utilization: 80 }`},
+		{func(o *rackPowerOptions) { o.voltage, o.supply, o.watts, o.feeds = 48, "dc", 3840, []string{"L1"} },
+			`power: { panel: "berlin", feeds: ["L1"], voltage: 48, supply: "dc", watts: 3840 }`},
+		{func(o *rackPowerOptions) {}, `power: { panel: "berlin", feeds: ["A", "B"], voltage: 230, watts: TODO }`},
+	}
+	for _, tc := range cases {
+		o := base
+		tc.change(&o)
+		if err := o.validateRackFlags(); err != nil {
+			t.Errorf("%+v: %v", o, err)
+		}
+		line := rackPowerLine("berlin", o)
+		if line != tc.want {
+			t.Errorf("line = %s\nwant   %s", line, tc.want)
+		}
+		if !o.sized() {
+			continue
+		}
+		var rack struct {
+			Power models.RackPower `yaml:"power"`
+		}
+		if err := yaml.Unmarshal([]byte(line), &rack); err != nil {
+			t.Fatalf("%s: %v", line, err)
+		}
+		r := &models.Rack{Name: "r01", Slug: "r01", SiteSlug: "berlin", Power: &rack.Power}
+		if err := r.Validate(); err != nil {
+			t.Errorf("%s does not validate: %v", line, err)
+		}
+	}
+
+	for _, bad := range []func(*rackPowerOptions){
+		func(o *rackPowerOptions) { o.watts, o.amperage = 15000, 32 },
+		func(o *rackPowerOptions) { o.phase = "two-phase" },
+		func(o *rackPowerOptions) { o.supply = "battery" },
+		func(o *rackPowerOptions) { o.supply, o.phase = "dc", "three-phase" },
+		func(o *rackPowerOptions) { o.maxUtilization = 101 },
+		func(o *rackPowerOptions) { o.voltage = 0 },
+	} {
+		o := base
+		bad(&o)
+		if o.validateRackFlags() == nil {
+			t.Errorf("%+v was accepted", o)
+		}
 	}
 }

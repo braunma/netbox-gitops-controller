@@ -92,6 +92,15 @@ func (p *RackPower) validate() []error {
 	if err := validateChoice("phase", p.Phase, FeedPhases); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validateChoice("supply", p.Supply, FeedSupplies); err != nil {
+		errs = append(errs, err)
+	}
+	if p.Supply == "dc" && p.Phase == PhaseThree {
+		errs = append(errs, errors.New("a dc supply is single-phase: NetBox refuses a three-phase DC feed"))
+	}
+	if p.MaxUtilization < 0 || p.MaxUtilization > 100 {
+		errs = append(errs, fmt.Errorf("max_utilization is a percentage from 1 to 100, e.g. 80 (found %d)", p.MaxUtilization))
+	}
 	return errs
 }
 

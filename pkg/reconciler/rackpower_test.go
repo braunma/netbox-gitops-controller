@@ -58,6 +58,28 @@ func TestRackPowerCreatesPanelAndFeeds(t *testing.T) {
 	f.requireMutationCount(t, 0)
 }
 
+// A derated DC feed: the utilisation and the supply reach NetBox, and the
+// watts are what the feed shows after the utilisation.
+func TestRackPowerDeratedDCFeed(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	seedDeviceFoundation(t, f, c)
+	rack := poweredRack()
+	rack.Power.Feeds = []string{"A"}
+	rack.Power.Voltage, rack.Power.Watts, rack.Power.MaxUtilization, rack.Power.Supply = 48, 3840, 80, "dc"
+
+	if err := NewFoundationReconciler(c).ReconcileRacks([]*models.Rack{rack}); err != nil {
+		t.Fatalf("ReconcileRacks() error = %v", err)
+	}
+	feeds := f.objects("dcim", "power-feeds")
+	if len(feeds) != 1 {
+		t.Fatalf("feeds = %v", feeds)
+	}
+	feed := feeds[0]
+	if drawValue(feed["max_utilization"]) != 80 || feed["supply"] != "dc" || drawValue(feed["amperage"]) != 100 {
+		t.Errorf("feed = %v, want 80 %%, dc and 100 A (3840 W at 48 V and 80 %%)", feed)
+	}
+}
+
 // seedFedRack seeds rack R01 with feeds A and B and returns their IDs.
 func seedFedRack(t *testing.T, f *fakeNetBox, c *client.NetBoxClient) (siteID int, rack client.Object, feedA, feedB int) {
 	t.Helper()

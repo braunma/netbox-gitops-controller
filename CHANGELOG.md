@@ -111,6 +111,14 @@ are about to run before applying a sync with pruning enabled.
   **Upgrade:** copy `example/definitions/power_defaults.yaml` to
   `definitions/` to keep proposing the XE9680's 2800 W PSU, six bays for
   it, and `7DWXY` for PowerEdge servers.
+- **Every power feed field can be declared and proposed.** A rack's
+  `power:` takes `max_utilization` (the derating, in percent; default 100
+  as before) and `supply` (`ac`/`dc`); a three-phase DC feed is refused, as
+  NetBox does. `rackpower` writes all of them: `--amperage` (instead of
+  `--watts`), `--phase`, `--supply` and `--max-utilization`, and so does
+  `rack_defaults` with `RACK_FEED_AMPERAGE`, `RACK_FEED_PHASE`,
+  `RACK_FEED_SUPPLY` and `RACK_FEED_MAX_UTILIZATION`. With `watts` and a
+  derating, the feed is sized so NetBox still shows the watts.
 - **`rack_defaults` does the whole chain in one merge request.** It clones
   the library, runs `psu --write` and then `rackpower --library
   --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and

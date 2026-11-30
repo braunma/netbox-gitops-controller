@@ -73,6 +73,24 @@ type RackPower struct {
 	// Amperage is the rating of each feed in amperes, for a rack whose
 	// circuits are known. Set this or Watts.
 	Amperage int `yaml:"amperage,omitempty" json:"amperage,omitempty"`
+	// MaxUtilization is the share of the circuit that may be drawn, in
+	// percent (NetBox max_utilization): 80 for the usual derating of a
+	// breaker. Left out, 100: the feed delivers all of it.
+	MaxUtilization int `yaml:"max_utilization,omitempty" json:"max_utilization,omitempty"`
+	// Supply is "ac" or "dc". Left out, NetBox makes the feed AC.
+	Supply string `yaml:"supply,omitempty" json:"supply,omitempty"`
+}
+
+// FeedSupplies are the supplies a power feed can have.
+var FeedSupplies = []string{"ac", "dc"}
+
+// Utilization is the max_utilization a feed is created with: the declared
+// one, or 100.
+func (p *RackPower) Utilization() int {
+	if p.MaxUtilization > 0 {
+		return p.MaxUtilization
+	}
+	return 100
 }
 
 // PhaseThree is the RackPower phase of a three-phase feed.
@@ -86,8 +104,9 @@ var FeedPhases = []string{"single-phase", PhaseThree}
 const phaseFactor = 1.732
 
 // FeedAmperage is the amperage each feed is created with: the declared one,
-// or Watts converted with the voltage and phase, rounded to whole amperes
-// (at least 1).
+// or Watts converted with the voltage, phase and utilisation, rounded to
+// whole amperes (at least 1). Watts is what NetBox is to show the feed
+// delivering, which is after the utilisation is taken off.
 func (p *RackPower) FeedAmperage() int {
 	if p.Amperage > 0 || p.Voltage <= 0 {
 		return p.Amperage
@@ -100,8 +119,8 @@ func (p *RackPower) FeedAmperage() int {
 }
 
 // FeedWatts is what NetBox shows each feed to deliver: volts times amperes,
-// times 1.732 on three phases. It differs from Watts by the rounding to
-// whole amperes.
+// times 1.732 on three phases, times the utilisation. It differs from Watts
+// by the rounding to whole amperes.
 func (p *RackPower) FeedWatts() int {
 	return int(math.Round(float64(p.FeedAmperage()) * p.perAmpere()))
 }
@@ -111,7 +130,7 @@ func (p *RackPower) perAmpere() float64 {
 	if p.Phase == PhaseThree {
 		v *= phaseFactor
 	}
-	return v
+	return v * float64(p.Utilization()) / 100
 }
 
 // FeedName is the NetBox name of a rack's feed: a feed is unique within its

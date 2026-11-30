@@ -12,11 +12,6 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// feedFullUtilization is the max_utilization a feed is created with. NetBox
-// multiplies a feed's volts and amperes by it, and defaults it to 80; the
-// YAML declares what a feed delivers, so nothing is taken off.
-const feedFullUtilization = 100
-
 const (
 	typePowerFeed = "dcim.powerfeed"
 	typePowerPort = "dcim.powerport"
@@ -54,15 +49,19 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 	for _, feed := range p.Feeds {
 		name := models.FeedName(rack.Name, feed)
 		payload := map[string]interface{}{
-			"power_panel":     panelID,
-			"rack":            rackID,
-			"name":            name,
-			"voltage":         p.Voltage,
-			"amperage":        amperage,
-			"max_utilization": feedFullUtilization,
+			"power_panel": panelID,
+			"rack":        rackID,
+			"name":        name,
+			"voltage":     p.Voltage,
+			"amperage":    amperage,
+			// NetBox defaults it to 80; the YAML says it, 100 when left out.
+			"max_utilization": p.Utilization(),
 		}
 		if p.Phase != "" {
 			payload["phase"] = p.Phase
+		}
+		if p.Supply != "" {
+			payload["supply"] = p.Supply
 		}
 		if _, err := fr.client.Apply("dcim", "power-feeds",
 			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {

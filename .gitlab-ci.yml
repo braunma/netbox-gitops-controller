@@ -77,6 +77,15 @@
 #                              declares no power. Default: "230".
 #   RACK_FEEDS                 Its feed names, comma-separated. Default: "A,B".
 #   RACK_POWER_PANEL           Its power panel. Default: "" (the rack's site).
+#   RACK_FEED_AMPERAGE         The rating of each of its feeds in amperes,
+#                              instead of RACK_FEED_WATTS. Default: "".
+#   RACK_FEED_PHASE            "single-phase" or "three-phase". Default: ""
+#                              (left out: NetBox makes it single-phase).
+#   RACK_FEED_SUPPLY           "ac" or "dc". Default: "" (left out: ac).
+#   RACK_FEED_MAX_UTILIZATION  Share of each feed that may be drawn, in
+#                              percent, e.g. "80" for the derating of a
+#                              breaker. Default: "" (left out: 100).
+#   An empty value writes no field, so the block says only what was set.
 #
 # SCAN — the manual idrac_scan job (see the job for what it does):
 #
@@ -263,10 +272,14 @@ variables:
   DEVICETYPE_LIBRARY_REF: ""
 
   # What rack_defaults writes for a rack without power, besides the watts:
-  # see RACK_FEED_VOLTAGE, RACK_FEEDS and RACK_POWER_PANEL in the header.
+  # see the RACK_ variables in the header.
   RACK_FEED_VOLTAGE: "230"
   RACK_FEEDS: "A,B"
   RACK_POWER_PANEL: ""
+  RACK_FEED_AMPERAGE: ""
+  RACK_FEED_PHASE: ""
+  RACK_FEED_SUPPLY: ""
+  RACK_FEED_MAX_UTILIZATION: ""
 
   # RACK_FEED_WATTS: what rack_defaults writes for each feed of a rack that
   # declares no power. It is a starting value for the merge request, not a
@@ -936,12 +949,25 @@ rack_defaults:
       ./netbox-gitops psu --library .devicetype-library --write > rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ psu --write failed."; exit 1; }
       echo >> rack-power-report.txt
-      DRAW_FLAGS=""
-      if [ -n "${RACK_DRAW_DEFAULTS}" ]; then DRAW_FLAGS="--draw-default ${RACK_DRAW_DEFAULTS}"; fi
-      if [ -n "${RACK_POWER_PANEL}" ]; then DRAW_FLAGS="${DRAW_FLAGS} --panel ${RACK_POWER_PANEL}"; fi
-      ./netbox-gitops rackpower --library .devicetype-library --watts "${RACK_FEED_WATTS}" \
-        --voltage "${RACK_FEED_VOLTAGE}" --feeds "${RACK_FEEDS}" \
-        --draw-percent "${RACK_DRAW_PERCENT}" ${DRAW_FLAGS} --write >> rack-power-report.txt 2>&1 \
+      # The arguments as positional parameters, each quoted: a panel name
+      # may hold a space. A variable left empty passes no flag, so the
+      # command's own default (and NetBox's) applies.
+      set -- --library .devicetype-library --voltage "${RACK_FEED_VOLTAGE}" \
+        --feeds "${RACK_FEEDS}" --draw-percent "${RACK_DRAW_PERCENT}"
+      if [ -n "${RACK_FEED_AMPERAGE}" ]; then
+        set -- "$@" --amperage "${RACK_FEED_AMPERAGE}"
+        FEED_SIZE="${RACK_FEED_AMPERAGE} A"
+      else
+        set -- "$@" --watts "${RACK_FEED_WATTS}"
+        FEED_SIZE="${RACK_FEED_WATTS} W"
+      fi
+      if [ -n "${RACK_FEED_PHASE}" ]; then set -- "$@" --phase "${RACK_FEED_PHASE}"; fi
+      if [ -n "${RACK_FEED_SUPPLY}" ]; then set -- "$@" --supply "${RACK_FEED_SUPPLY}"; fi
+      if [ -n "${RACK_FEED_MAX_UTILIZATION}" ]; then set -- "$@" --max-utilization "${RACK_FEED_MAX_UTILIZATION}"; fi
+      if [ -n "${RACK_POWER_PANEL}" ]; then set -- "$@" --panel "${RACK_POWER_PANEL}"; fi
+      if [ -n "${RACK_DRAW_DEFAULTS}" ]; then set -- "$@" --draw-default "${RACK_DRAW_DEFAULTS}"; fi
+      echo "rackpower $*" >> rack-power-report.txt
+      ./netbox-gitops rackpower "$@" --write >> rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ rackpower --write failed."; exit 1; }
       cat rack-power-report.txt
 
@@ -963,14 +989,13 @@ rack_defaults:
 
       propose_push "${RACK_BRANCH}" \
         "chore(power): declare PSUs, rack power, feeds and draw" \
-        "Written by \`rack_defaults\` with ${RACK_FEED_WATTS} W per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. A draw under a comment saying \"a guess\" is ${RACK_DRAW_PERCENT} % of the PSU rating; devices a scan source reaches get theirs from \`idrac_scan\`. The report is at the end of the job log and in its artifacts." <<MSG
+        "Written by \`rack_defaults\` with ${FEED_SIZE} per feed. Nothing has been written to NetBox. The watts are a starting value: correct the racks that differ before merging. A draw under a comment saying \"a guess\" is ${RACK_DRAW_PERCENT} % of the PSU rating; devices a scan source reaches get theirs from \`idrac_scan\`. The report is at the end of the job log and in its artifacts." <<MSG
       chore(power): declare PSUs, rack power, feeds and draw
 
       Written by rack_defaults from pipeline ${CI_PIPELINE_ID} with
-      netbox-gitops psu --write and netbox-gitops rackpower --watts
-      ${RACK_FEED_WATTS} --draw-percent ${RACK_DRAW_PERCENT} --write. The
-      watts are a starting value, not a measurement: correct the racks that
-      differ. A draw under a comment saying "a guess" is a share of the PSU
+      netbox-gitops psu --write and netbox-gitops rackpower $* --write.
+      ${FEED_SIZE} per feed is a starting value, not a measurement: correct
+      the racks that differ. A draw under a comment saying "a guess" is a share of the PSU
       rating; devices a scan source reaches get theirs from idrac_scan.
       MSG
   artifacts:

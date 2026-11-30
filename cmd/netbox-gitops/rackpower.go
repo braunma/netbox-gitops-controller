@@ -3,9 +3,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +27,13 @@ type rackPowerOptions struct {
 	voltage int
 	feeds   []string
 	panel   string
-	write   bool
+	// amperage replaces watts for a rack whose circuits are known; phase,
+	// supply and maxUtilization are written only when set.
+	amperage       int
+	phase          string
+	supply         string
+	maxUtilization int
+	write          bool
 	// drawPercent is the share of the PSU rating a device no scan reaches
 	// and no type gives a typical draw is proposed; 0 proposes none.
 	drawPercent int
@@ -83,7 +91,11 @@ Exit codes: 0 when the run completed, whatever it found.`,
 		SilenceUsage: true,
 	}
 	f := &rackPowerFlags
-	cmd.Flags().IntVar(&f.watts, "watts", 0, "What each feed of a rack without a power block delivers, in watts (required to propose or write rack power)")
+	cmd.Flags().IntVar(&f.watts, "watts", 0, "What each feed of a rack without a power block delivers, in watts (this or --amperage is required to write rack power)")
+	cmd.Flags().IntVar(&f.amperage, "amperage", 0, "The rating of each feed of a rack without a power block, in amperes, instead of --watts")
+	cmd.Flags().StringVar(&f.phase, "phase", "", "Phase written for a rack without a power block: single-phase or three-phase (default: left out, which NetBox makes single-phase)")
+	cmd.Flags().StringVar(&f.supply, "supply", "", "Supply written for a rack without a power block: ac or dc (default: left out, which NetBox makes ac)")
+	cmd.Flags().IntVar(&f.maxUtilization, "max-utilization", 0, "Share of each feed that may be drawn, in percent, written for a rack without a power block, e.g. 80 (default: left out, which is 100)")
 	cmd.Flags().IntVar(&f.voltage, "voltage", 230, "Voltage written for a rack without a power block")
 	cmd.Flags().StringSliceVar(&f.feeds, "feeds", []string{"A", "B"}, "Feed names written for a rack without a power block")
 	cmd.Flags().StringVar(&f.panel, "panel", "", "Power panel name written for a rack without a power block (default: the rack's site)")
@@ -112,13 +124,13 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	opts := rackPowerFlags
-	if opts.watts < 0 || opts.voltage <= 0 || len(opts.feeds) == 0 {
-		return fmt.Errorf("--watts and --voltage must be positive and --feeds must name at least one feed")
+	if err := opts.validateRackFlags(); err != nil {
+		return err
 	}
 	if opts.drawPercent < 0 || opts.drawPercent > 100 {
 		return fmt.Errorf("--draw-percent must be between 0 and 100")
 	}
-	defaults, err := parseDrawDefaults(opts.drawDefaults)
+	drawDefaults, err := parseDrawDefaults(opts.drawDefaults)
 	if err != nil {
 		return err
 	}
@@ -137,14 +149,14 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 	// What the scan measures is read once: writing feeds and draw does not
 	// change which devices a scan source selects.
 	scanned, scanNote := scanCoverage(dataset)
-	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib, defaults: defaults}
+	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib, defaults: drawDefaults}
 	report := checkRackPower(dataset, opts, ctx)
 	out := utils.DefaultOutput()
 
 	if opts.write {
 		var written []string
-		if len(report.rackGaps) > 0 && opts.watts == 0 {
-			written = append(written, "  ✗ racks: not written; say what each feed delivers with --watts")
+		if len(report.rackGaps) > 0 && !opts.sized() {
+			written = append(written, "  ✗ racks: not written; say what each feed delivers with --watts or --amperage")
 		} else {
 			edits, err := writePowerLines(report.rackPlans())
 			if err != nil {
@@ -283,13 +295,71 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *
 }
 
 // rackPowerLine is the power block a rack without one is proposed.
+// Fields left at their default are not written: the block says only what
+// was chosen.
 func rackPowerLine(panel string, opts rackPowerOptions) string {
-	watts := "TODO"
-	if opts.watts > 0 {
-		watts = strconv.Itoa(opts.watts)
+	fields := []string{
+		fmt.Sprintf("panel: %q", panel),
+		"feeds: " + flowList(opts.feeds),
+		fmt.Sprintf("voltage: %d", opts.voltage),
 	}
-	return fmt.Sprintf("power: { panel: %q, feeds: %s, voltage: %d, watts: %s }",
-		panel, flowList(opts.feeds), opts.voltage, watts)
+	if opts.phase != "" {
+		fields = append(fields, fmt.Sprintf("phase: %q", opts.phase))
+	}
+	if opts.supply != "" {
+		fields = append(fields, fmt.Sprintf("supply: %q", opts.supply))
+	}
+	switch {
+	case opts.amperage > 0:
+		fields = append(fields, "amperage: "+strconv.Itoa(opts.amperage))
+	case opts.watts > 0:
+		fields = append(fields, "watts: "+strconv.Itoa(opts.watts))
+	default:
+		fields = append(fields, "watts: TODO")
+	}
+	if opts.maxUtilization > 0 {
+		fields = append(fields, "max_utilization: "+strconv.Itoa(opts.maxUtilization))
+	}
+	return "power: { " + strings.Join(fields, ", ") + " }"
+}
+
+// sized reports whether the flags say what a feed delivers.
+func (o rackPowerOptions) sized() bool {
+	return o.watts > 0 || o.amperage > 0
+}
+
+// validateRackFlags checks the flags as the YAML they become is checked, so
+// --write never writes a block the next run refuses.
+func (o rackPowerOptions) validateRackFlags() error {
+	var errs []string
+	if o.voltage <= 0 {
+		errs = append(errs, "--voltage must be a positive number of volts")
+	}
+	if len(o.feeds) == 0 {
+		errs = append(errs, "--feeds must name at least one feed")
+	}
+	if o.watts < 0 || o.amperage < 0 {
+		errs = append(errs, "--watts and --amperage must be positive")
+	}
+	if o.watts > 0 && o.amperage > 0 {
+		errs = append(errs, "set --watts or --amperage, not both: each is what one feed delivers")
+	}
+	if o.phase != "" && !slices.Contains(models.FeedPhases, o.phase) {
+		errs = append(errs, fmt.Sprintf("--phase %q: one of %s", o.phase, strings.Join(models.FeedPhases, ", ")))
+	}
+	if o.supply != "" && !slices.Contains(models.FeedSupplies, o.supply) {
+		errs = append(errs, fmt.Sprintf("--supply %q: one of %s", o.supply, strings.Join(models.FeedSupplies, ", ")))
+	}
+	if o.supply == "dc" && o.phase == models.PhaseThree {
+		errs = append(errs, "--supply dc is single-phase: NetBox refuses a three-phase DC feed")
+	}
+	if o.maxUtilization < 0 || o.maxUtilization > 100 {
+		errs = append(errs, "--max-utilization is a percentage from 1 to 100")
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func flowList(items []string) string {
@@ -341,7 +411,11 @@ type powerFilePlan struct {
 }
 
 func (r *rackPowerReport) rackPlans() []powerFilePlan {
-	comment := fmt.Sprintf("# Power: a default written by `rackpower --write`, %d W per feed. Correct it on the racks that differ.", r.opts.watts)
+	size := fmt.Sprintf("%d W", r.opts.watts)
+	if r.opts.amperage > 0 {
+		size = fmt.Sprintf("%d A", r.opts.amperage)
+	}
+	comment := fmt.Sprintf("# Power: a default written by `rackpower --write`, %s per feed. Correct it on the racks that differ.", size)
 	return r.filePlans(r.rackGaps, "rack", comment)
 }
 
@@ -513,8 +587,8 @@ func (r *rackPowerReport) render(w io.Writer) {
 		fmt.Fprintf(w, "  ✓ power declared: %s\n", plural(r.withPower, "rack"))
 	}
 	renderPowerGaps(w, r.rackGaps, "rack", "no power block")
-	if len(r.rackGaps) > 0 && r.opts.watts == 0 {
-		fmt.Fprintln(w, "    Replace TODO with what each feed delivers, or pass --watts.")
+	if len(r.rackGaps) > 0 && !r.opts.sized() {
+		fmt.Fprintln(w, "    Replace TODO with what each feed delivers, or pass --watts or --amperage.")
 	}
 	if r.racks == 0 {
 		fmt.Fprintln(w, "  No racks declared.")

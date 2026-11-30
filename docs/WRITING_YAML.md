@@ -599,7 +599,7 @@ items:
   - { name: "rack-a02", slug: "rack-a02", power: { watts: 22000 } }   # the rack that differs
   - name: "rack-a03"                                                   # a known circuit
     slug: "rack-a03"
-    power: { voltage: 400, phase: "three-phase", amperage: 32 }
+    power: { voltage: 400, phase: "three-phase", amperage: 32, max_utilization: 80 }
 ```
 
 ```yaml
@@ -622,12 +622,17 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
   * **NetBox stores volts and whole amperes.** `watts` is converted with the
     declared `voltage` (and `phase`): 15000 W at 230 V is 65 A, which NetBox
     shows as 14950 W. When you know the circuit, declare `amperage` instead of
-    `watts` and the feed is exact. The feed's `max_utilization` is set to 100,
-    so it delivers what you declared (NetBox's own default would take 20 %
-    off).
-  * **Everything is declared.** `panel`, `feeds`, `voltage` and one of `watts`
-    or `amperage` are required; only `phase` may be left out, and is then
-    NetBox's default, single-phase. A rack's own `power:` is merged with
+    `watts` and the feed is exact.
+  * **`max_utilization` is the derating.** The share of the circuit that may
+    be drawn, in percent: `{ amperage: 32, max_utilization: 80 }` is a 32 A
+    breaker loaded to 80 %, which NetBox shows as 5888 W at 230 V. Left out,
+    it is 100, so the feed delivers what you declared (NetBox's own default
+    would take 20 % off). With `watts`, the amperage is sized so NetBox still
+    shows the watts after the derating.
+  * **`supply` is `ac` or `dc`.** Left out, AC. A DC feed is single-phase.
+  * **What is required.** `panel`, `feeds`, `voltage` and one of `watts`
+    or `amperage`. `phase`, `supply` and `max_utilization` may be left out
+    and are then NetBox's single-phase and AC, and 100 %. A rack's own `power:` is merged with
     the one in `defaults` field by field, so it names only what differs;
     `watts` and `amperage` replace each other.
   * **A device names feeds its rack has.** `power.feeds` on a device whose

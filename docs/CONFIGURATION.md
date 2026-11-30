@@ -232,10 +232,17 @@ sync makes of the lines.
 
 | Flag | Environment | Default | Description |
 |---|---|---|---|
-| `--watts` | — | — | What each feed of a rack without a `power:` block delivers. Required by `--write` when a rack lacks the block; without it the proposal says `watts: TODO`. |
+| `--watts` | — | — | What each feed of a rack without a `power:` block delivers. This or `--amperage` is required by `--write` when a rack lacks the block; without either the proposal says `watts: TODO`. |
+| `--amperage` | — | — | The rating of each feed of those racks in amperes, instead of `--watts`. |
 | `--voltage` | — | `230` | Voltage written for those racks. |
+| `--phase` | — | not written | `single-phase` or `three-phase`. Left out, NetBox makes the feed single-phase. |
+| `--supply` | — | not written | `ac` or `dc`. Left out, NetBox makes the feed AC. A DC feed is single-phase. |
+| `--max-utilization` | — | not written | Share of each feed that may be drawn, in percent: `80` for the usual derating of a breaker. Left out, 100. |
 | `--feeds` | — | `A,B` | Feed names written for those racks. |
 | `--panel` | — | the rack's site | Power panel name written for those racks. |
+| `--library` | `LIBRARY_CLONE` | — | A clone of the community device type library: the typical draw and the PSU ratings of its entries. |
+| `--draw-percent` | — | `50` | Share of the PSU rating proposed as the draw of a device on a feed that no scan reaches and nothing else gives a draw; `0` proposes none. |
+| `--draw-default` | — | — | `<role or device type>=<watts per port>`, repeatable or comma-separated: the draw of hardware the library gives no figure for, from its data sheet. |
 | `--write` | — | off | Inserts the missing `power:` lines: into a file's `defaults:` when every rack (or device) of the file lacks the same line, else into each entry. Nothing that is there is rewritten; an entry that cannot take the line is named. Review with `git diff`. |
 
 ### `collectors.yaml`
