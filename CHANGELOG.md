@@ -14,6 +14,12 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **`interface-not-in-template` no longer reports breakout ports.** A switch
+  names the sub-ports of a port in breakout mode after the port, with a colon
+  and a lane number (`ethernet1/1/25:1`). Which ports are broken out differs
+  from switch to switch, so they cannot be in the device type; an interface
+  named like that is now accepted when the port before the colon is a
+  template port.
 - **`ip-vrf-mismatch` accepts a network declared in several VRFs.** NetBox
   allows the same prefix in more than one VRF. The check kept one VRF per
   prefix, so every address in the other VRF was reported as an error. An

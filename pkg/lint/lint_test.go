@@ -711,6 +711,28 @@ func TestInterfaceNotInTemplate(t *testing.T) {
 	}
 }
 
+// A switch names the sub-ports of a port in breakout mode after the port, with
+// a colon and a lane number. Those belong to a template port, so they are not
+// reported; a colon name with no such template port still is.
+func TestInterfaceNotInTemplateSkipsBreakouts(t *testing.T) {
+	ds := baseDataset()
+	srv := server("srv-01", 10)
+	srv.Interfaces = []models.InterfaceConfig{
+		{Name: "eth0:1", Type: "10gbase-x-sfpp"}, // breakout of template port eth0
+		{Name: "eth0:4", Type: "10gbase-x-sfpp"},
+		{Name: "eth9:1", Type: "10gbase-x-sfpp"}, // no template port eth9
+		{Name: "eth0:a", Type: "10gbase-x-sfpp"}, // not a lane number
+	}
+	ds.Devices = []*models.DeviceConfig{srv}
+
+	got := assertCheck(t, Check(ds, Options{}), "interface-not-in-template", 2)
+	for _, f := range got {
+		if strings.Contains(f.Object, "eth0:1") || strings.Contains(f.Object, "eth0:4") {
+			t.Errorf("a breakout of a template port should not be reported, got %q", f.Object)
+		}
+	}
+}
+
 // Interfaces a module contributes are not in the device type template, so a
 // device with modules installed is exempt from that check.
 func TestInterfaceNotInTemplateSkippedWithModules(t *testing.T) {
