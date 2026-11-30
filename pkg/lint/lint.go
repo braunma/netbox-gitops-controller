@@ -531,6 +531,61 @@ func (c *checker) checkDevicePower() {
 			"%s: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
 			what, d.DeviceTypeSlug)
 	}
+	c.checkPDUCapacity()
+}
+
+// checkPDUCapacity reports a PDU that is given more power ports than its
+// device type has outlets. The sync cables the ports in turn over
+// power.pdus and leaves the ones that find no outlet uncabled, with a
+// warning on every run; this says so before anything is applied. A PDU or a
+// device whose ports come from modules of an unknown type is not counted.
+func (c *checker) checkPDUCapacity() {
+	moduleTypes := map[string]*models.ModuleType{}
+	for _, mt := range c.ds.ModuleTypes {
+		moduleTypes[utils.Slugify(mt.Manufacturer)+"/"+mt.Slug] = mt
+		if mt.Slug != "" {
+			moduleTypes[mt.Slug] = mt
+		}
+		if mt.Model != "" {
+			moduleTypes[mt.Model] = mt
+		}
+	}
+	demand := map[string]int{}
+	for _, d := range c.ds.Devices {
+		if d.Power == nil || len(d.Power.PDUs) == 0 {
+			continue
+		}
+		ports := 0
+		if dt := c.deviceTypes[d.DeviceTypeSlug]; dt != nil {
+			ports = len(dt.PowerPorts)
+		}
+		for _, m := range d.Modules {
+			if mt := moduleTypes[m.ModuleTypeSlug]; mt != nil {
+				ports += len(mt.PowerPorts)
+			}
+		}
+		for i := 0; i < ports; i++ {
+			demand[d.Power.PDUs[i%len(d.Power.PDUs)]]++
+		}
+	}
+	names := make([]string, 0, len(demand))
+	for name := range demand {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		pdu, ok := c.devices[name]
+		if !ok || len(pdu.Modules) > 0 {
+			continue
+		}
+		dt := c.deviceTypes[pdu.DeviceTypeSlug]
+		if dt == nil || len(dt.PowerOutlets) == 0 || demand[name] <= len(dt.PowerOutlets) {
+			continue
+		}
+		c.add(Warning, "pdu-over-capacity", deviceRef(name),
+			"power.pdus puts %d power ports on this PDU, and device type %s has %d power_outlets: %d ports will not be cabled",
+			demand[name], pdu.DeviceTypeSlug, len(dt.PowerOutlets), demand[name]-len(dt.PowerOutlets))
+	}
 }
 
 // checkDevicePDUs reports a device whose power.pdus names a device that is

@@ -37,6 +37,21 @@ type DeviceReconciler struct {
 	stayOnFeed  map[int]bool
 	usedOutlets map[int]bool
 	pduIDs      map[string]int
+	// reconciledNames names the reconciled devices, and noPowerWish are
+	// those among them that declare neither power.feeds nor power.pdus: a
+	// power cable the sync made for one of them is no longer declared.
+	reconciledNames map[int]string
+	noPowerWish     map[int]bool
+	// powerJobs are the devices whose power ports and outlets are reconciled
+	// once every device exists; power is what was listed for them.
+	powerJobs []powerJob
+	power     *powerLists
+	// pduDrops are the outlet cables to delete before any is made; leftFeeds
+	// the feeds a device without power.feeds still has a port on.
+	pduDrops  []pduDrop
+	leftFeeds map[int]bool
+	// plannedOutlets counts, per device, the outlets a dry run would create.
+	plannedOutlets map[int]int
 	// toTag are the devices whose template components of each kind are
 	// tagged once every device is reconciled; deviceNames names them.
 	toTag       map[string][]int
@@ -355,6 +370,10 @@ func NewDeviceReconciler(c *client.NetBoxClient) *DeviceReconciler {
 		pendingCables:   make([]pendingCable, 0),
 		reconciled:      map[int]bool{},
 		feedPorts:       map[int]bool{},
+		reconciledNames: map[int]string{},
+		noPowerWish:     map[int]bool{},
+		power:           newPowerLists(),
+		plannedOutlets:  map[int]int{},
 	}
 }
 
@@ -378,6 +397,12 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 		if err := dr.reconcileDevice(device); err != nil {
 			return fmt.Errorf("failed to reconcile device %s: %w", device.Name, err)
 		}
+	}
+
+	// Power ports and outlets, after every device and its modules: a PSU
+	// installed as a module brings its own port.
+	if err := dr.reconcilePower(); err != nil {
+		return err
 	}
 
 	dr.tagTemplateComponents()
@@ -660,6 +685,8 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	deviceID := utils.GetIDFromObject(deviceObj)
 	if deviceID != 0 {
 		dr.reconciled[deviceID] = true
+		dr.reconciledNames[deviceID] = device.Name
+		dr.noPowerWish[deviceID] = !device.Power.Cabled()
 	}
 	if deviceID == 0 {
 		dr.logger.Debug("Device created in dry-run mode")
@@ -718,12 +745,18 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		return fmt.Errorf("failed to reconcile modules: %w", err)
 	}
 
-	// After the modules: a PSU installed as a module brings its own port.
-	if err := dr.reconcilePowerPorts(deviceID, device); err != nil {
-		return fmt.Errorf("failed to reconcile power ports: %w", err)
-	}
+	// The power ports and outlets wait until every device exists: see
+	// reconcilePower.
+	dr.powerJobs = append(dr.powerJobs, powerJob{device: device, deviceID: deviceID})
 	if device.Power != nil && len(device.Power.Feeds) > 0 {
-		dr.feedWishes = append(dr.feedWishes, feedWish{device: device, deviceID: deviceID})
+		wish := feedWish{device: device, deviceID: deviceID}
+		// The rack as NetBox holds it, where the device is in the rack the
+		// YAML names already; a device this run moves is read again.
+		if rack, _ := deviceObj["rack"].(map[string]interface{}); finalRackID > 0 && utils.GetIDFromObject(rack) == finalRackID {
+			wish.rackID = finalRackID
+			wish.rackName, _ = rack["name"].(string)
+		}
+		dr.feedWishes = append(dr.feedWishes, wish)
 	}
 	if device.Power != nil && len(device.Power.PDUs) > 0 {
 		dr.pduWishes = append(dr.pduWishes, pduWish{device: device, deviceID: deviceID})

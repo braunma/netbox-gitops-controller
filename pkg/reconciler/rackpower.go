@@ -57,12 +57,10 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 			// NetBox defaults it to 80; the YAML says it, 100 when left out.
 			"max_utilization": p.Utilization(),
 		}
-		if p.Phase != "" {
-			payload["phase"] = p.Phase
-		}
-		if p.Supply != "" {
-			payload["supply"] = p.Supply
-		}
+		// Sent when left out as well: a feed that was three-phase or DC
+		// goes back to what the YAML says once the field is removed.
+		payload["phase"] = p.FeedPhase()
+		payload["supply"] = p.FeedSupply()
 		if _, err := fr.client.Apply("dcim", "power-feeds",
 			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {
 			return fmt.Errorf("failed to reconcile power feed %s: %w", name, err)
@@ -76,6 +74,10 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 type feedWish struct {
 	device   *models.DeviceConfig
 	deviceID int
+	// rackID and rackName are the device's rack where reconcileDevice knows
+	// it; 0 when the device has to be read for it.
+	rackID   int
+	rackName string
 }
 
 // feedCable is the one cable of a power feed as this run found it and as it
@@ -106,7 +108,7 @@ type feedCable struct {
 // it is. A port cabled to something that is not a feed, a PDU outlet for one,
 // is reported and left alone: that cabling is more exact than a feed list.
 func (dr *DeviceReconciler) reconcileFeedCables() error {
-	if len(dr.feedWishes) == 0 && len(dr.offFeeds) == 0 {
+	if len(dr.feedWishes) == 0 && len(dr.offFeeds) == 0 && len(dr.leftFeeds) == 0 {
 		return nil
 	}
 	if len(dr.feedWishes) > 0 {
@@ -158,17 +160,21 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				device.Name, strings.Join(device.Power.Feeds, ", "), device.RackSlug)
 			continue
 		}
-		obj, err := dr.client.Get("dcim", "devices", wish.deviceID)
-		if err != nil {
-			return fmt.Errorf("failed to read device %s: %w", device.Name, err)
+		rackID, rackName := wish.rackID, wish.rackName
+		if rackID == 0 || rackName == "" {
+			obj, err := dr.client.Get("dcim", "devices", wish.deviceID)
+			if err != nil {
+				return fmt.Errorf("failed to read device %s: %w", device.Name, err)
+			}
+			rack, _ := obj["rack"].(map[string]interface{})
+			rackID = utils.GetIDFromObject(rack)
+			rackName, _ = rack["name"].(string)
 		}
-		rack, _ := obj["rack"].(map[string]interface{})
-		rackID := utils.GetIDFromObject(rack)
 		if rackID == 0 {
 			dr.logger.Warning("%s declares power.feeds but is in no rack in NetBox; its power ports are not cabled", device.Name)
+			dr.powerCableSkipped()
 			continue
 		}
-		rackName, _ := rack["name"].(string)
 
 		feeds, ok := feedsByRack[rackID]
 		if !ok {
@@ -184,7 +190,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			feedsByRack[rackID] = feeds
 		}
 
-		ports, err := dr.client.Filter("dcim", "power-ports", map[string]interface{}{"device_id": wish.deviceID})
+		ports, err := dr.powerPortsOf(wish.deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to list the power ports of %s: %w", device.Name, err)
 		}
@@ -195,9 +201,11 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			} else {
 				dr.logger.Warning("%s declares power.feeds but has no power ports in NetBox; install its PSU modules or give device type %s power_ports",
 					device.Name, device.DeviceTypeSlug)
+				dr.powerCableSkipped()
 			}
 			continue
 		}
+		ports = append([]client.Object(nil), ports...)
 		sort.Slice(ports, func(i, j int) bool { return naturalLess(portName(ports[i]), portName(ports[j])) })
 
 		for i, port := range ports {
@@ -211,6 +219,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				} else {
 					dr.logger.Warning("%s %s: rack %s has no power feed %s in NetBox; run the foundation phase so the rack's power block is applied",
 						device.Name, portName(port), rackName, feedName)
+					dr.powerCableSkipped()
 				}
 				continue
 			}
@@ -235,7 +244,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 					if peerType == typePowerOutlet && cableID != 0 {
 						// A cable that cannot be read is not known to be the
 						// sync's, and is left alone like any other.
-						cable, err := dr.client.Get("dcim", "cables", cableID)
+						cable, err := dr.cable(cableID)
 						if managed := dr.client.ManagedTagID(); err == nil && (managed == 0 || cableHasTag(cable, managed)) {
 							if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
 								return fmt.Errorf("failed to take %s %s off outlet %s: %w", device.Name, portName(port), strings.TrimSpace(peerName), err)
@@ -284,6 +293,39 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			return err
 		}
 		delete(fc.want, portID)
+	}
+
+	// The feeds a reconciled device without power.feeds or power.pdus still
+	// has a port on: where the sync made the feed's cable, the rule below
+	// takes the port off. A cable made by hand is not the YAML's to undo.
+	leftIDs := make([]int, 0, len(dr.leftFeeds))
+	for feedID := range dr.leftFeeds {
+		leftIDs = append(leftIDs, feedID)
+	}
+	sort.Ints(leftIDs)
+	for _, feedID := range leftIDs {
+		if _, loaded := cables[feedID]; loaded {
+			continue
+		}
+		feed, err := dr.client.Get("dcim", "power-feeds", feedID)
+		if err != nil {
+			return fmt.Errorf("failed to read power feed %d: %w", feedID, err)
+		}
+		cableID := utils.GetIDFromObject(feed["cable"])
+		if cableID == 0 {
+			continue
+		}
+		cable, err := dr.cable(cableID)
+		if err != nil {
+			return fmt.Errorf("failed to read the cable of power feed %v: %w", feed["name"], err)
+		}
+		if managed := dr.client.ManagedTagID(); managed != 0 && !cableHasTag(cable, managed) {
+			dr.client.MarkSeen("dcim", "cables", cableID)
+			continue
+		}
+		if _, err := loadCable(feed); err != nil {
+			return err
+		}
 	}
 
 	// A port of a device this run reconciled is only where its YAML put it
@@ -373,6 +415,14 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 	dr.logger.Info("  ⟳ power feed %s: %d → %d power ports", fc.feedName, len(fc.had), len(ports))
 	fc.had = setOf(ports)
 	return nil
+}
+
+// powerCableSkipped notes that a power cable the YAML declares could not be
+// made. The run is then not recorded as having brought NetBox to its commit,
+// so the next sync is a full one and tries again, and prune leaves the
+// cables alone: the same as for a network cable whose port is missing.
+func (dr *DeviceReconciler) powerCableSkipped() {
+	dr.client.MarkReconcileIncomplete("dcim", "cables")
 }
 
 // portOwner returns the device of a power port on a fetched cable. NetBox

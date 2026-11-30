@@ -12,7 +12,9 @@
 #      when NETBOX_MANAGE can run NetBox's manage.py);
 #   4. a second sync has nothing to do, and drift detection agrees;
 #   5. a server on the feeds moves behind the PDUs when its YAML says so;
-#   6. a full --prune with the power declarations removed takes the cables
+#   6. an outlet added to the PDU's device type reaches the PDUs, and a
+#      server whose power block is removed comes off its outlets at once;
+#   7. a full --prune with the power declarations removed takes the cables
 #      and feeds away.
 #
 #   NETBOX_URL     base URL, e.g. http://127.0.0.1:8000
@@ -226,6 +228,29 @@ is "onto the next free outlets" "$(outlets | tr ' ' '\n' | grep pdu-srv-03 | tr 
   "pdu-srv-03/PSU-1@pdu-r01-a:out-10 pdu-srv-03/PSU-2@pdu-r01-b:out-10"
 is "the others kept their outlets" "$(outlets | tr ' ' '\n' | grep -c ':out-[12]$')" "4"
 converged "after the move"
+
+# ---------------------------------------------------------------------------
+echo "==> an outlet added to the PDU's type reaches the PDUs that exist"
+sed -i 's/^    - { name: "out-10", \(.*\) }$/&\n    - { name: "out-11", \1 }/' "${DIR}/definitions/device_types/types.yaml"
+sync outlet --full || { fail "sync after adding an outlet" "exit $?"; tail -20 "${WORK}/outlet.log"; }
+is "both PDUs have out-11, fed from the inlet" \
+  "$(q 'dcim/power-outlets/?site=pdu-lab&name=out-11' '" ".join(sorted(o["device"]["name"] + "<" + o["power_port"]["name"] for o in r))')" \
+  "pdu-r01-a<in pdu-r01-b<in"
+converged "after the new outlet"
+
+# ---------------------------------------------------------------------------
+echo "==> a server that leaves the PDUs frees its outlets, without --prune"
+python3 - "${DIR}/inventory/hardware/active/servers.yaml" <<'PY'
+import re, sys
+p = sys.argv[1]
+s = open(p).read()
+block = re.search(r'  - name: "pdu-srv-03"\n(?:    .*\n?)*', s).group(0)
+open(p, 'w').write(s.replace(block, re.sub(r'    power: \{[^}]*\}\n', '', block)))
+PY
+sync left --full || { fail "sync after the server left" "exit $?"; tail -20 "${WORK}/left.log"; }
+is "pdu-srv-03 is off its outlets" "$(outlets | tr ' ' '\n' | grep -c pdu-srv-03)" "0"
+is "the others kept theirs" "$(outlets | tr ' ' '\n' | grep -c ':out-[12]$')" "4"
+converged "after the server left"
 
 # ---------------------------------------------------------------------------
 echo "==> the power declarations removed"

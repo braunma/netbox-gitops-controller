@@ -672,7 +672,12 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
     with neither, NetBox adds up what is plugged into the outlets, and the
     rack counts it. A PDU whose `power:` declares a draw keeps that. `power.pdus`
     naming a device that is not declared (`unknown-pdu`) or has no outlets
-    (`pdu-without-outlets`) is an error; a PDU in another rack is a warning.
+    (`pdu-without-outlets`) is an error; a PDU in another rack is a warning,
+    and so is one given more ports than its type has outlets
+    (`pdu-over-capacity`). A port that finds no outlet is reported and the
+    sync is not recorded as complete, so the next one is a full sync that
+    tries again. A device whose `power.pdus` is removed comes off the outlet
+    cables the sync made, in the next sync that reconciles it.
   * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
     which `scan` measures or the device's `power:` block declares. Until one
     of them has run, a rack shows its feeds at 0 %. `scan --write-power` (or

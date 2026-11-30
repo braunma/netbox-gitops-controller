@@ -42,8 +42,10 @@ func TestRackPowerCreatesPanelAndFeeds(t *testing.T) {
 		if got := drawValue(feed["max_utilization"]); got != 100 {
 			t.Errorf("%s max_utilization = %d, want 100", feed["name"], got)
 		}
-		if _, sent := feed["phase"]; sent {
-			t.Errorf("%s was sent a phase the YAML does not declare", feed["name"])
+		// Left out of the YAML, they are sent as what the docs say they
+		// are, so a feed goes back to them once the field is removed.
+		if feed["phase"] != "single-phase" || feed["supply"] != "ac" {
+			t.Errorf("%s phase %v, supply %v; want single-phase and ac", feed["name"], feed["phase"], feed["supply"])
 		}
 	}
 	sort.Strings(names)
