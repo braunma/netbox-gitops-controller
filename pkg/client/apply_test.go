@@ -435,3 +435,55 @@ func TestApplyKeepsCompleteAssignment(t *testing.T) {
 		t.Errorf("PATCH body = %v, expected the assignment untouched", ats.mutations[0].body)
 	}
 }
+
+// TestApplyFitsModeToVLANs covers interfaces NetBox holds with VLANs their
+// mode does not allow. NetBox rejects any change to them, so the update raises
+// the mode to one that keeps the VLANs; a declared mode is left alone.
+func TestApplyFitsModeToVLANs(t *testing.T) {
+	vlan := map[string]interface{}{"id": float64(480)}
+	cases := []struct {
+		name     string
+		existing Object
+		payload  map[string]interface{}
+		want     interface{} // expected "mode" in the PATCH; nil = absent
+	}{
+		{"tagged VLANs, no mode", Object{"mode": nil, "tagged_vlans": []interface{}{vlan}}, nil, "tagged"},
+		{"tagged VLANs, access", Object{"mode": map[string]interface{}{"value": "access"}, "tagged_vlans": []interface{}{vlan}}, nil, "tagged"},
+		{"tagged VLANs, tagged-all", Object{"mode": map[string]interface{}{"value": "tagged-all"}, "tagged_vlans": []interface{}{vlan}}, nil, "tagged"},
+		{"untagged VLAN, no mode", Object{"mode": nil, "untagged_vlan": vlan, "tagged_vlans": []interface{}{}}, nil, "access"},
+		{"tagged and fitting", Object{"mode": map[string]interface{}{"value": "tagged"}, "tagged_vlans": []interface{}{vlan}}, nil, nil},
+		{"untagged, access", Object{"mode": map[string]interface{}{"value": "access"}, "untagged_vlan": vlan, "tagged_vlans": []interface{}{}}, nil, nil},
+		{"no VLANs", Object{"mode": nil, "tagged_vlans": []interface{}{}}, nil, nil},
+		{"mode declared", Object{"mode": nil, "tagged_vlans": []interface{}{vlan}}, map[string]interface{}{"mode": "access"}, "access"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			existing := Object{"id": float64(8989), "name": "ens2f0", "tags": []interface{}{}}
+			for k, v := range tc.existing {
+				existing[k] = v
+			}
+			payload := map[string]interface{}{"name": "ens2f0"}
+			for k, v := range tc.payload {
+				payload[k] = v
+			}
+			ats := newApplyTestServer(t, []Object{existing})
+			c := newApplyTestClient(ats.srv, 7)
+			if _, err := c.Apply("dcim", "interfaces", map[string]interface{}{"name": "ens2f0"}, payload); err != nil {
+				t.Fatalf("Apply() error = %v", err)
+			}
+			if len(ats.mutations) != 1 {
+				t.Fatalf("expected 1 PATCH, got %+v", ats.mutations)
+			}
+			got, ok := ats.mutations[0].body["mode"]
+			if tc.want == nil {
+				if ok {
+					t.Errorf("PATCH body = %v, expected no mode", ats.mutations[0].body)
+				}
+				return
+			}
+			if got != tc.want {
+				t.Errorf("PATCH mode = %v, expected %v", got, tc.want)
+			}
+		})
+	}
+}

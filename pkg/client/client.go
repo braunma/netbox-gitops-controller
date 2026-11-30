@@ -544,6 +544,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	changes := c.calculateDiff(obj, payload)
 	if len(changes) > 0 {
 		c.clearHalfAssignments(endpoint, objID, obj, payload, changes)
+		c.fitModeToVLANs(endpoint, objID, obj, payload, changes)
 		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, c.formatLookup(lookup))
 		c.printDiff("UPDATE", obj, changes)
 		if err := c.update(app, endpoint, objID, changes); err != nil {
@@ -593,6 +594,45 @@ func (c *NetBoxClient) clearHalfAssignments(endpoint string, objID int, existing
 		c.logger.Warning("  %s (ID: %d) has %s %v but no %s; clearing it, as NetBox rejects any change to the object otherwise", endpoint, objID, key, typ, idKey)
 		changes[key] = nil
 	}
+}
+
+// fitModeToVLANs sets an interface's 802.1Q mode to one that allows the VLANs
+// it already holds. NetBox can hold an interface with tagged VLANs but no mode
+// (or mode access or tagged-all), or with an untagged VLAN but no mode, and
+// rejects every change to it with "Interface mode does not support tagged
+// vlans". Clearing the VLANs would lose them, so the mode is raised instead:
+// to tagged when it has tagged VLANs, to access when it only has an untagged
+// one. A mode the payload sets itself is left to the payload.
+func (c *NetBoxClient) fitModeToVLANs(endpoint string, objID int, existing Object, payload, changes map[string]interface{}) {
+	if endpoint != "interfaces" {
+		return
+	}
+	if _, set := payload["mode"]; set {
+		return
+	}
+	mode := ""
+	switch m := existing["mode"].(type) {
+	case string:
+		mode = m
+	case map[string]interface{}:
+		mode, _ = m["value"].(string)
+	}
+	tagged, _ := existing["tagged_vlans"].([]interface{})
+	want := ""
+	switch {
+	case len(tagged) > 0 && mode != "tagged":
+		want = "tagged"
+	case existing["untagged_vlan"] != nil && mode == "":
+		want = "access"
+	default:
+		return
+	}
+	shown := mode
+	if shown == "" {
+		shown = "none"
+	}
+	c.logger.Warning("  interface (ID: %d) holds VLANs its mode %s does not allow; setting mode %s to keep them, as NetBox rejects any change to it otherwise", objID, shown, want)
+	changes["mode"] = want
 }
 
 // trimStringValues returns a copy of the payload with leading and trailing
