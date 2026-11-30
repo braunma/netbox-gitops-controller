@@ -698,13 +698,25 @@ however full it is. For each device on a feed whose YAML declares no
    into ports that have none.
 3. **The library's typical draw.** With `--library`, the same from the
    library's entry for the type when the repository's type lacks it.
-4. **A share of the PSU rating.** `--draw-percent` (50) of the
+4. **A default you give.** `--draw-default storage=550` (repeatable, or
+   comma-separated) is the draw per power port of every device of that
+   role or device type slug; a device type's wins over a role's. This is
+   for hardware the library has no figure for, storage systems mostly:
+   take the value from the data sheet.
+5. **A share of the PSU rating.** `--draw-percent` (50) of the
    `maximum_draw` of a power port, written under a comment that calls it a
    guess. Server PSUs carry only their rating in the library, so this is
    what most servers no scan reaches get. The share is per port, as the
    scan's value is: 50 % of a 1400 W PSU is 700 W on each port.
 
-PDUs are left out: their load is what is plugged into them. A device with
+PDUs are left out: their load is what is plugged into them.
+
+Storage systems come in through `psu`: a parent chassis is looked at though
+it has no interfaces of its own, and is matched to the library under its
+current name ("Isilon A300 Chassis" to "PowerScale A300"). The library has
+the bays of its PSUs but no PSU module for them, so the chassis gets a fixed
+power port per bay instead, without a rating. Its draw is then the
+`--draw-default` for its role or type. A device with
 neither a draw nor a rating is named. A `collectors.yaml` that cannot be
 read leaves the step unchecked rather than guessing.
 

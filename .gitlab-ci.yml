@@ -41,6 +41,12 @@
 #                              gives no typical draw: this share of its PSU
 #                              rating, written as a guess. Default: "50";
 #                              "0" proposes no guess.
+#   RACK_DRAW_DEFAULTS         Draw per power port rack_defaults writes for
+#                              hardware the library has no figure for, by
+#                              role or device type slug, comma-separated:
+#                              "storage=550,unity-xt-380=400". Take it from
+#                              the data sheet. Default: "" (none; those
+#                              devices are only named in the report).
 #
 # SCAN — the manual idrac_scan job (see the job for what it does):
 #
@@ -224,6 +230,11 @@ variables:
   # the draw of a device no scan reaches and no library entry gives a typical
   # draw for. "0" proposes no guess; those devices are only named.
   RACK_DRAW_PERCENT: "50"
+
+  # RACK_DRAW_DEFAULTS: draw per power port for hardware the library gives no
+  # figure for (storage, mostly), as <role or device type>=<watts>,
+  # comma-separated. From the data sheet; empty writes none.
+  RACK_DRAW_DEFAULTS: ""
 
   # idrac_scan: see the SCAN variables in the header.
   SCAN_RUNNER_TAG: "${GITLAB_RUNNER_TAG}"
@@ -829,8 +840,8 @@ psu_defaults:
 #   3. a draw on every device on a feed. A device a scan source in
 #      collectors.yaml reaches gets none here: idrac_scan measures it. Any
 #      other device gets the typical draw its device or PSU module type has
-#      in the library, else RACK_DRAW_PERCENT of its PSU rating, written as
-#      a guess. PDUs get none: their load is what is plugged into them.
+#      in the library, else RACK_DRAW_DEFAULTS for its type or role, else
+#      RACK_DRAW_PERCENT of its PSU rating, written as a guess. PDUs get none: their load is what is plugged into them.
 #
 # Every line sits under a comment saying where it comes from; guesses say so.
 # It reads the YAML and the library only.
@@ -859,8 +870,10 @@ rack_defaults:
       ./netbox-gitops psu --library .devicetype-library --write > rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ psu --write failed."; exit 1; }
       echo >> rack-power-report.txt
+      DRAW_FLAGS=""
+      if [ -n "${RACK_DRAW_DEFAULTS}" ]; then DRAW_FLAGS="--draw-default ${RACK_DRAW_DEFAULTS}"; fi
       ./netbox-gitops rackpower --library .devicetype-library --watts "${RACK_FEED_WATTS}" \
-        --draw-percent "${RACK_DRAW_PERCENT}" --write >> rack-power-report.txt 2>&1 \
+        --draw-percent "${RACK_DRAW_PERCENT}" ${DRAW_FLAGS} --write >> rack-power-report.txt 2>&1 \
         || { cat rack-power-report.txt; echo "❌ rackpower --write failed."; exit 1; }
       cat rack-power-report.txt
 

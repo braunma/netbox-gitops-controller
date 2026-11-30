@@ -29,6 +29,8 @@ type rackPowerOptions struct {
 	// drawPercent is the share of the PSU rating a device no scan reaches
 	// and no type gives a typical draw is proposed; 0 proposes none.
 	drawPercent int
+	// drawDefaults is --draw-default, KEY=WATTS.
+	drawDefaults []string
 }
 
 var rackPowerFlags rackPowerOptions
@@ -58,8 +60,10 @@ It reads the YAML and nothing else. Two declarations build on each other:
      nothing for a device a scan source in collectors.yaml reaches
      (` + "`scan --write-power`" + ` proposes the measurement), nothing where its device or
      module type gives a typical draw already (the sync fills it in), else
-     the typical draw the library's entry gives (--library), else
-     --draw-percent of the PSU rating, written as a guess. PDUs are left out:
+     the typical draw the library's entry gives (--library), else the
+     --draw-default for its device type or role (storage=550: watts per
+     power port, from the data sheet), else --draw-percent of the PSU
+     rating, written as a guess. PDUs are left out:
      their load is what is plugged into them.
 
 With an A and a B feed, each feed is declared with the whole rack: either
@@ -85,6 +89,7 @@ Exit codes: 0 when the run completed, whatever it found.`,
 	cmd.Flags().StringVar(&f.panel, "panel", "", "Power panel name written for a rack without a power block (default: the rack's site)")
 	cmd.Flags().BoolVar(&f.write, "write", false, "Write the missing power blocks into the rack files, and the missing power.feeds and draw into the inventory files")
 	cmd.Flags().IntVar(&f.drawPercent, "draw-percent", 50, "Share of the PSU rating, in percent, proposed as the draw of a device no scan reaches and no type gives a typical draw (0: propose none)")
+	cmd.Flags().StringSliceVar(&f.drawDefaults, "draw-default", nil, "Draw per power port for the devices of a device type or role the library gives no figure for, as <slug>=<watts> (repeatable, or comma-separated)")
 	cmd.Flags().StringVar(&typeLibrary, "library", "",
 		"Clone of the community device type library to take typical draws and PSU ratings from (default $"+libraryCloneEnv+")")
 	return cmd
@@ -109,6 +114,10 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 	if opts.drawPercent < 0 || opts.drawPercent > 100 {
 		return fmt.Errorf("--draw-percent must be between 0 and 100")
 	}
+	defaults, err := parseDrawDefaults(opts.drawDefaults)
+	if err != nil {
+		return err
+	}
 
 	dataset, err := loadScanDataset(utils.NewDiscardLogger())
 	if err != nil {
@@ -124,7 +133,7 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 	// What the scan measures is read once: writing feeds and draw does not
 	// change which devices a scan source selects.
 	scanned, scanNote := scanCoverage(dataset)
-	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib}
+	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib, defaults: defaults}
 	report := checkRackPower(dataset, opts, ctx)
 	out := utils.DefaultOutput()
 

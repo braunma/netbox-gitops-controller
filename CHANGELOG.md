@@ -81,6 +81,13 @@ are about to run before applying a sync with pruning enabled.
   library's typical draw (`--library`), else `--draw-percent` (default 50)
   of its PSU rating, written under a comment calling it a guess. PDUs are
   left out. `--write` puts the value into the device's own `power:` block.
+- **Storage systems count in the rack's power.** `psu` looks at a parent
+  chassis though it has no interfaces, matches it to the library under its
+  current name (Isilon to PowerScale, "Chassis" dropped), and, where the
+  library has PSU bays but no PSU module for them, proposes a fixed power
+  port per bay so the chassis has ports to cable. `rackpower
+  --draw-default <role or device type>=<watts>` (CI: `RACK_DRAW_DEFAULTS`)
+  gives such hardware its draw from the data sheet.
 - **`rack_defaults` does the whole chain in one merge request.** It clones
   the library, runs `psu --write` and then `rackpower --library
   --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and

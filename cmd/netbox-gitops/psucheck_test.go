@@ -120,7 +120,7 @@ func TestPSUCheckWithLibrary(t *testing.T) {
 		`          - { name: "PSU-1", position: "1" }`,
 		`          - { name: "PSU-2", position: "2" }`,
 		// A switch has fixed ports, found on the end of its model name.
-		"has 2 fixed power ports — matched on the end of the model name",
+		"has 2 fixed power ports — matched on part of the model name",
 		`          - { name: "PS1", type: "iec-60320-c14", maximum_draw: 647 }`,
 		"✓ poweredge-r7615 (3 devices): 2 PSU bays",
 		// Devices with empty bays get what the others install.
@@ -244,5 +244,42 @@ func TestPSUCheckLeavesPassiveDevicesOut(t *testing.T) {
 	}
 	if plans, _ := report.modulePlans(ds); len(plans) != 0 {
 		t.Errorf("modulePlans() = %v; want none for a type without bays", plans)
+	}
+}
+
+// A storage chassis has no interfaces of its own and an older product name
+// than the library's. It is still looked at, found under its new name, and,
+// as the library names no PSU module for it, given a fixed power port per
+// PSU bay the library has: bays nothing can be installed in would leave it
+// without the ports its rack's feeds are cabled to.
+func TestPSUStorageChassis(t *testing.T) {
+	chassis := &models.DeviceType{Model: "Isilon A300 Chassis", Slug: "isilon-a300-chassis", Manufacturer: "Dell",
+		SubdeviceRole: "parent", DeviceBays: []models.DeviceBayTemplate{{Name: "Node 1"}}}
+	node := &models.DeviceType{Model: "Isilon A300 Node", Slug: "isilon-a300-node", Manufacturer: "Dell",
+		SubdeviceRole: "child", Interfaces: []models.InterfaceTemplate{{Name: "idrac", Type: "1000base-t"}}}
+	lib := &loader.ReferenceLibrary{DeviceTypes: []loader.LibraryDeviceType{{
+		Path: "device-types/Dell/PowerScale-A300.yaml",
+		DeviceType: &models.DeviceType{Model: "PowerScale A300", Slug: "dell-powerscale-a300", Manufacturer: "Dell",
+			ModuleBays: []models.ModuleBayTemplate{{Name: "PSU1", Position: "PSU1"}, {Name: "PSU2", Position: "PSU2"}}},
+	}}}
+	ds := loader.Dataset{
+		DeviceTypes: []*models.DeviceType{chassis, node},
+		Devices: []*models.DeviceConfig{
+			{Name: "stor-01", DeviceTypeSlug: "isilon-a300-chassis", RackSlug: "r01"},
+			{Name: "stor-01-n1", DeviceTypeSlug: "isilon-a300-node", ParentDevice: "stor-01"},
+		},
+		Origins: map[any]loader.Origin{},
+	}
+	r := checkPSUs(ds, lib)
+	if len(r.types) != 1 || r.types[0].dt.Slug != "isilon-a300-chassis" || r.skipped != 1 {
+		t.Fatalf("types = %d, skipped = %d", len(r.types), r.skipped)
+	}
+	tc := r.types[0]
+	if tc.lib == nil || tc.exact || !tc.fixed {
+		t.Fatalf("lib = %v, exact = %v, fixed = %v", tc.lib, tc.exact, tc.fixed)
+	}
+	want := []string{"power_ports:", `  - { name: "PSU-1" }`, `  - { name: "PSU-2" }`}
+	if strings.Join(tc.proposal, "\n") != strings.Join(want, "\n") {
+		t.Errorf("proposal = %q", tc.proposal)
 	}
 }

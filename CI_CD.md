@@ -64,6 +64,7 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `EXPORT_REFERENCE` | unset | Set to `true` for a `netbox_export` run to also get `export-reference/` in the job artifacts: everything NetBox holds as YAML, including what the repository already declares (`export --all`). For comparing, not merging; it is never committed. |
 | `DEVICETYPE_LIBRARY_REPO` | `https://github.com/netbox-community/devicetype-library.git` | Where `psu_defaults` and `rack_defaults` clone the community device type library from. Point it at a mirror when the runner cannot reach GitHub. |
 | `RACK_FEED_WATTS` | `15000` | What `rack_defaults` writes for each power feed of a rack that declares no power, in watts. A starting value for the merge request; set it when you start the job. |
+| `RACK_DRAW_DEFAULTS` | `""` | Draw per power port `rack_defaults` writes for hardware the library has no figure for, storage systems mostly, as `<role or device type>=<watts>`, comma-separated: `storage=550,unity-xt-380=400`. Take it from the data sheet. Used after the library's typical draw and before `RACK_DRAW_PERCENT`; empty writes none, and those devices are named in the report. |
 | `RACK_DRAW_PERCENT` | `50` | What `rack_defaults` proposes as the draw of a device on a feed that no scan source reaches and no library entry gives a typical draw for: this share of its PSU rating, per port, under a comment calling it a guess. `0` proposes no guess and only names those devices. |
 | `SCAN_RUNNER_TAG` | `$GITLAB_RUNNER_TAG` | Runner tag `idrac_scan` requests: one that reaches the BMCs and NetBox. |
 | `SCAN_SOURCES` | `""` | Scan sources `idrac_scan` reads, comma-separated, as named in `collectors.yaml`. Empty: every scan source. The BMC credentials are the CI variables each source's `username_env` and `password_env` name; mask them. |
@@ -227,8 +228,14 @@ of it:
      PSUs;
    - a draw on every device on a feed that declares none and that no scan
      source in `collectors.yaml` reaches: the typical draw its type has in
-     the library, else `RACK_DRAW_PERCENT` of its PSU rating, marked as a
-     guess. Devices a scan source reaches are left to step 3.
+     the library, else `RACK_DRAW_DEFAULTS` for its type or role, else
+     `RACK_DRAW_PERCENT` of its PSU rating, marked as a guess. Devices a
+     scan source reaches are left to step 3.
+
+   Storage systems are included: a chassis gets a power port per PSU bay
+   the library has, and as the library gives storage neither a typical draw
+   nor a rating, set `RACK_DRAW_DEFAULTS` (e.g. `storage=550`) from the
+   data sheet when you start the job.
 2. Correct the racks you know to differ in the merge request. The values are
    a starting point, written under a comment that says so. `go_plan` lists
    the power panels, power feeds and cables the apply will create. Merge,

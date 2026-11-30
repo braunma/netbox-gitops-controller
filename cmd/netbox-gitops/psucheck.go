@@ -192,7 +192,7 @@ func typeEditLines(edits []psuTypeEdit) (lines []string, changed bool) {
 		if e.assumed {
 			line = fmt.Sprintf("  ✓ %s: added %s to %s — a guess, the library has nothing on this model's PSUs; correct the number if it is wrong", e.slug, e.what, e.path)
 		} else if e.guessed {
-			line += " — matched on the end of the model name, check that it is the same hardware"
+			line += " — matched on part of the model name or an older product name, check that it is the same hardware"
 		}
 		lines = append(lines, line)
 	}
@@ -313,6 +313,13 @@ type psuTypeCheck struct {
 	// assumed is true when the proposal is a guess: the library has nothing
 	// on this model's PSUs, so the usual number of bays is proposed.
 	assumed bool
+	// slots are the PSU bays the proposal declares, by number; nil when it
+	// declares power ports.
+	slots []int
+	// fixed is true when the proposal was PSU bays and became a fixed power
+	// port per PSU instead: no PSU module can be named for the model, and a
+	// bay with nothing to install gives the device no power port.
+	fixed bool
 
 	// installed counts the PSU module types the type's devices install.
 	installed map[string]int
@@ -407,9 +414,11 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 		}
 		if tc.state == psuByNothing {
 			tc.propose()
-			// A type with no interfaces, or one that sits in a parent's bay,
-			// has no PSU of its own; unless the library says otherwise.
-			if tc.proposal == nil && (len(dt.Interfaces) == 0 || dt.SubdeviceRole == "child") {
+			// A type that sits in a parent's bay, or one with no interfaces,
+			// has no PSU of its own; unless the library says otherwise. A
+			// parent chassis (a storage system, a blade enclosure) has the
+			// PSUs of the nodes in it, interfaces or not.
+			if tc.proposal == nil && (dt.SubdeviceRole == "child" || (len(dt.Interfaces) == 0 && dt.SubdeviceRole != "parent")) {
 				report.skipped++
 				continue
 			}
@@ -418,6 +427,13 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 			}
 		}
 		tc.guess, tc.guessWhy = guessPSUModule(dt, report.repoPSUs, lib)
+		// Bays nothing can be installed in. A model the library has bays for
+		// (but no PSU for), or a chassis, gets ports instead; a model the
+		// library has nothing on keeps its guessed bays, which a scan can
+		// later name the PSUs for.
+		if tc.state == psuByNothing && tc.slots != nil && tc.guess == "" && (!tc.assumed || dt.SubdeviceRole == "parent") {
+			tc.proposeFixedPorts()
+		}
 		tc.checkModules(catalog, missing)
 		report.types = append(report.types, tc)
 	}
@@ -467,6 +483,7 @@ func (tc *psuTypeCheck) propose() {
 	}
 	if len(slots) > 0 {
 		sort.Ints(slots)
+		tc.slots = slots
 		tc.proposalWhat = plural(len(slots), "PSU bay")
 		tc.proposal = append(tc.proposal, "module_bays:")
 		for _, n := range slots {
@@ -514,8 +531,25 @@ func (tc *psuTypeCheck) proposeAssumed() {
 	tc.proposalWhat = plural(n, "PSU bay")
 	tc.proposal = []string{"module_bays:"}
 	for i := 1; i <= n; i++ {
+		tc.slots = append(tc.slots, i)
 		tc.proposal = append(tc.proposal, fmt.Sprintf(`  - { name: "PSU-%d", position: "%d" }`, i, i))
 	}
+}
+
+// proposeFixedPorts turns a proposal of PSU bays into a fixed power port per
+// PSU, named as the bay would be. It is for a model no PSU module can be
+// named for (storage systems, mostly: the library has their bays but not
+// their PSUs). A bay would stay empty, and the device without the power
+// ports its rack's feeds are cabled to. The ports carry no rating: declare
+// one, or a draw, when the data sheet gives it.
+func (tc *psuTypeCheck) proposeFixedPorts() {
+	tc.fixed = true
+	tc.proposalWhat = plural(len(tc.slots), "fixed power port")
+	tc.proposal = []string{"power_ports:"}
+	for _, n := range tc.slots {
+		tc.proposal = append(tc.proposal, fmt.Sprintf(`  - { name: "PSU-%d" }`, n))
+	}
+	tc.slots = nil
 }
 
 // checkModules looks at the PSU modules the type's devices install: which
@@ -696,6 +730,64 @@ func mostCommon(counts map[string]int) string {
 // that ends in this one ("PowerSwitch S5248F-ON" for "S5248F-ON") is taken
 // when it is the only one, and exact is false so the caller says it guessed.
 func findLibraryType(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match *loader.LibraryDeviceType, exact bool) {
+	if m, ok := findLibraryTypeExact(lib, dt); m != nil {
+		return m, ok
+	}
+	// The same hardware under an older or plainer name: "Isilon A300
+	// Chassis" for the library's "PowerScale A300". Never exact.
+	model := modelCore(dt.Model)
+	var cores []*loader.LibraryDeviceType
+	for i := range lib.DeviceTypes {
+		cand := &lib.DeviceTypes[i]
+		if sameMaker(cand.Manufacturer, dt.Manufacturer) && len(model) >= 4 && modelCore(cand.Model) == model {
+			cores = append(cores, cand)
+		}
+	}
+	// A chassis and its node can share the core ("PowerScale H700 Chassis",
+	// "PowerScale H700"): the one in the same place wins.
+	var placed []*loader.LibraryDeviceType
+	for _, c := range cores {
+		if c.SubdeviceRole == dt.SubdeviceRole {
+			placed = append(placed, c)
+		}
+	}
+	switch {
+	case len(placed) == 1:
+		return placed[0], false
+	case len(cores) == 1:
+		return cores[0], false
+	}
+	return nil, false
+}
+
+// modelAliases are older product names the library files under their new
+// name.
+var modelAliases = map[string]string{
+	"isilon": "powerscale",
+	"emc":    "",
+}
+
+// modelWords are words a model name carries for the form, not the hardware.
+var modelWords = map[string]bool{"chassis": true, "enclosure": true}
+
+// modelCore is a model name with the aliases applied and the form words
+// dropped, squashed.
+func modelCore(model string) string {
+	var b strings.Builder
+	for _, w := range strings.Fields(strings.ToLower(model)) {
+		if modelWords[squash(w)] {
+			continue
+		}
+		if alias, ok := modelAliases[squash(w)]; ok {
+			w = alias
+		}
+		b.WriteString(squash(w))
+	}
+	return b.String()
+}
+
+// findLibraryTypeExact is findLibraryType on the model as it is written.
+func findLibraryTypeExact(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match *loader.LibraryDeviceType, exact bool) {
 	model := squash(dt.Model)
 	var tails []*loader.LibraryDeviceType
 	for i := range lib.DeviceTypes {
@@ -865,7 +957,11 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 				} else {
 					fmt.Fprintf(w, "    The library has no %s %s.", tc.dt.Manufacturer, tc.dt.Model)
 				}
-				fmt.Fprintf(w, " A guess: %s. Add to the device type, and correct the number if it is wrong:\n", tc.proposalWhat)
+				what := tc.proposalWhat
+				if tc.fixed {
+					what += " (no PSU module can be named for it, so ports rather than bays)"
+				}
+				fmt.Fprintf(w, " A guess: %s. Add to the device type, and correct the number if it is wrong:\n", what)
 				for _, line := range tc.proposal {
 					fmt.Fprintf(w, "        %s\n", line)
 				}
@@ -875,10 +971,14 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 			case tc.proposal != nil:
 				guess := ""
 				if !tc.exact {
-					guess = " — matched on the end of the model name, check that it is the same hardware"
+					guess = " — matched on part of the model name or an older product name, check that it is the same hardware"
+				}
+				what := tc.proposalWhat
+				if tc.fixed {
+					what = plural(len(tc.proposal)-1, "PSU bay") + ", and no PSU module for them; one fixed power port per PSU instead"
 				}
 				fmt.Fprintf(w, "    The library's %s %s (%s) has %s%s. Add to the device type:\n",
-					tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path), tc.proposalWhat, guess)
+					tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path), what, guess)
 				for _, line := range tc.proposal {
 					fmt.Fprintf(w, "        %s\n", line)
 				}

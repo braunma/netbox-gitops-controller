@@ -131,3 +131,37 @@ devices:
 		}
 	}
 }
+
+// A --draw-default gives a device without any figure its draw: by its device
+// type before its role.
+func TestDrawDefault(t *testing.T) {
+	defaults, err := parseDrawDefaults([]string{"storage=550", "isilon-a300-chassis=600"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	chassis := &models.DeviceType{Model: "Isilon A300 Chassis", Slug: "isilon-a300-chassis", Manufacturer: "Dell",
+		PowerPorts: []models.PowerPortTemplate{{Name: "PSU-1"}, {Name: "PSU-2"}}}
+	unity := &models.DeviceType{Model: "Unity XT 380", Slug: "unity-xt-380", Manufacturer: "Dell",
+		PowerPorts: []models.PowerPortTemplate{{Name: "PSU-1"}}}
+	a := &models.DeviceConfig{Name: "stor-a", DeviceTypeSlug: "isilon-a300-chassis", RoleSlug: "storage"}
+	b := &models.DeviceConfig{Name: "stor-b", DeviceTypeSlug: "unity-xt-380", RoleSlug: "storage"}
+	ds := loader.Dataset{Devices: []*models.DeviceConfig{a, b}, DeviceTypes: []*models.DeviceType{chassis, unity},
+		Origins: map[any]loader.Origin{}}
+
+	c := checkDraw(ds, ds.Devices, drawContext{scanned: map[string]bool{}, defaults: defaults}, 50)
+	if len(c.gaps) != 2 || c.gaps[0].allocated != 600 || c.gaps[1].allocated != 550 || c.gaps[1].source != drawFromDefault {
+		t.Fatalf("gaps = %+v", c.gaps)
+	}
+	if !strings.Contains(c.gaps[1].comment(50), "--draw-default storage=550") {
+		t.Errorf("comment = %s", c.gaps[1].comment(50))
+	}
+	// Without one, they are named.
+	if c := checkDraw(ds, ds.Devices, drawContext{scanned: map[string]bool{}}, 50); len(c.noRating) != 2 {
+		t.Errorf("noRating = %v", c.noRating)
+	}
+	for _, bad := range []string{"storage", "storage=", "=550", "storage=-1", "storage=x"} {
+		if _, err := parseDrawDefaults([]string{bad}); err == nil {
+			t.Errorf("%q was accepted", bad)
+		}
+	}
+}

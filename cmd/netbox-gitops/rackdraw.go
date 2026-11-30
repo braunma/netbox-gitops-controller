@@ -24,7 +24,9 @@ import (
 //     is written for it, `scan --write-power` proposes the measurement;
 //  3. the typical draw (allocated_draw) of its device type or PSU module
 //     type, in the YAML or, with --library, in the community library;
-//  4. a share of the PSU rating (maximum_draw), --draw-percent, written as a
+//  4. a draw --draw-default gives the device's type or role, for hardware
+//     the library has no figure for (storage, mostly): the data sheet's;
+//  5. a share of the PSU rating (maximum_draw), --draw-percent, written as a
 //     guess.
 //
 // A PDU is left out: its load is what is plugged into it.
@@ -40,6 +42,8 @@ const (
 	drawFromLibrary
 	// drawFromRating: a share of the PSU rating, a guess.
 	drawFromRating
+	// drawFromDefault: --draw-default for the device's type or role.
+	drawFromDefault
 )
 
 // drawGap is one device on a feed that would count as 0 W, and the draw it
@@ -78,6 +82,9 @@ type drawContext struct {
 	// scanNote says why scanned is unknown; the step then writes nothing.
 	scanNote string
 	lib      *loader.ReferenceLibrary
+	// defaults is --draw-default: watts per port, by device type slug or
+	// role slug.
+	defaults map[string]int
 }
 
 // scanCoverage returns the devices the scan sources of collectors.yaml reach:
@@ -157,6 +164,10 @@ func checkDraw(ds loader.Dataset, onFeeds []*models.DeviceConfig, ctx drawContex
 			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: typical, source: drawFromLibrary, from: from})
 			continue
 		}
+		if w, key := drawDefault(ctx.defaults, d); w > 0 {
+			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: w, source: drawFromDefault, from: key})
+			continue
+		}
 		rating, from := powerRating(d, dt, modules, ctx.lib)
 		if rating > 0 && percent > 0 {
 			c.gaps = append(c.gaps, drawGap{name: d.Name, file: file, allocated: max(1, rating*percent/100),
@@ -170,6 +181,37 @@ func checkDraw(ds loader.Dataset, onFeeds []*models.DeviceConfig, ctx drawContex
 	sort.Strings(c.pdus)
 	sort.Strings(c.noRating)
 	return c
+}
+
+// drawDefault is the --draw-default for a device: its device type's, else
+// its role's.
+func drawDefault(defaults map[string]int, d *models.DeviceConfig) (int, string) {
+	if w := defaults[d.DeviceTypeSlug]; w > 0 {
+		return w, d.DeviceTypeSlug + "=" + fmt.Sprint(w)
+	}
+	if w := defaults[d.RoleSlug]; w > 0 {
+		return w, d.RoleSlug + "=" + fmt.Sprint(w)
+	}
+	return 0, ""
+}
+
+// parseDrawDefaults reads --draw-default: KEY=WATTS, KEY a device type or
+// role slug.
+func parseDrawDefaults(entries []string) (map[string]int, error) {
+	out := map[string]int{}
+	for _, e := range entries {
+		key, value, ok := strings.Cut(strings.TrimSpace(e), "=")
+		var w int
+		if ok {
+			_, err := fmt.Sscanf(strings.TrimSpace(value), "%d", &w)
+			ok = err == nil && w > 0 && strings.TrimSpace(key) != ""
+		}
+		if !ok {
+			return nil, fmt.Errorf("--draw-default %q: want <device type or role>=<watts per power port>, e.g. storage=550", e)
+		}
+		out[strings.TrimSpace(key)] = w
+	}
+	return out, nil
 }
 
 // isPDU reports whether a device hands power on: it has power outlets, from
@@ -283,6 +325,9 @@ func powerRating(d *models.DeviceConfig, dt *models.DeviceType, modules []*model
 
 // drawComment is the comment written above a proposed draw.
 func (g drawGap) comment(percent int) string {
+	if g.source == drawFromDefault {
+		return "# Power draw: the default for " + strings.SplitN(g.from, "=", 2)[0] + " (`rackpower --draw-default " + g.from + "`), per power port. No scan source reaches this device; replace it with a measurement when you have one."
+	}
 	if g.source == drawFromLibrary {
 		return "# Power draw: the typical draw of " + g.from + ", written by `rackpower --write`. No scan source reaches this device; replace it with a measurement when you have one."
 	}
@@ -364,13 +409,22 @@ func (c *drawCheck) render(w io.Writer) {
 	if len(c.scanned) > 0 {
 		fmt.Fprintf(w, "  … measured by `scan` (run idrac_scan): %s: %s\n", plural(len(c.scanned), "device"), shortList(c.scanned, 6))
 	}
-	var library, rating []string
+	var library, defaults, rating []string
 	for _, g := range c.gaps {
 		line := fmt.Sprintf("%s: allocated_draw: %d (%s)", g.name, g.allocated, g.from)
-		if g.source == drawFromLibrary {
+		switch g.source {
+		case drawFromLibrary:
 			library = append(library, line)
-		} else {
+		case drawFromDefault:
+			defaults = append(defaults, line)
+		default:
 			rating = append(rating, line)
+		}
+	}
+	if len(defaults) > 0 {
+		fmt.Fprintf(w, "  ✗ no draw, the --draw-default for their type or role: %s\n", plural(len(defaults), "device"))
+		for _, l := range defaults {
+			fmt.Fprintln(w, "        "+l)
 		}
 	}
 	if len(library) > 0 {
@@ -386,7 +440,7 @@ func (c *drawCheck) render(w io.Writer) {
 		}
 	}
 	if len(c.noRating) > 0 {
-		hint := "declare power: { allocated_draw: <watts> }"
+		hint := "declare power: { allocated_draw: <watts> }, or pass --draw-default <role or device type>=<watts per port> from the data sheet"
 		if c.percent == 0 {
 			hint += ", or pass --draw-percent to guess from the PSU rating"
 		}
