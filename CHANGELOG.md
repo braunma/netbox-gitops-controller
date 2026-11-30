@@ -24,6 +24,12 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A VM interface's MAC address no longer fails with "Select a valid
+  choice".** The sync looked up an existing MAC address by
+  `assigned_object_type=virtualization.vminterface`, which some NetBox
+  releases only accept as a content type ID, so every VM with a
+  `mac_address` stopped the run with a 400. The lookup now uses
+  `vminterface_id`, with `assigned_object_id` kept as a guard.
 - **`interface-not-in-template` no longer reports breakout ports.** A switch
   names the sub-ports of a port in breakout mode after the port, with a colon
   and a lane number (`ethernet1/1/25:1`). Which ports are broken out differs
