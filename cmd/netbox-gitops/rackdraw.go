@@ -144,7 +144,7 @@ func checkDraw(ds loader.Dataset, onFeeds []*models.DeviceConfig, ctx drawContex
 		case d.Power != nil && d.Power.AllocatedDraw > 0:
 			c.declared++
 			continue
-		case isPDU(d, dt, modules):
+		case isPDU(dt, modules):
 			c.pdus = append(c.pdus, d.Name)
 			continue
 		case ctx.scanned == nil:
@@ -215,9 +215,9 @@ func parseDrawDefaults(entries []string) (map[string]int, error) {
 }
 
 // isPDU reports whether a device hands power on: it has power outlets, from
-// its type or a module, or the pdu role.
-func isPDU(d *models.DeviceConfig, dt *models.DeviceType, modules []*models.ModuleType) bool {
-	if d.RoleSlug == "pdu" || (dt != nil && len(dt.PowerOutlets) > 0) {
+// its type or a module. What a device is called, or its role, says nothing.
+func isPDU(dt *models.DeviceType, modules []*models.ModuleType) bool {
+	if dt != nil && len(dt.PowerOutlets) > 0 {
 		return true
 	}
 	for _, mt := range modules {
@@ -389,7 +389,7 @@ func (c *drawCheck) writeDraw() ([]string, bool, error) {
 
 // render prints the draw step.
 func (c *drawCheck) render(w io.Writer) {
-	fmt.Fprintln(w, "3. Draw: what NetBox adds up for each device on a feed")
+	fmt.Fprintln(w, "3. Draw: what NetBox adds up for each device on a feed or behind a PDU")
 	if c.scanNote != "" {
 		fmt.Fprintf(w, "  ✗ not checked: %s. Nothing is proposed while it is unknown which devices `scan` measures.\n", c.scanNote)
 		fmt.Fprintln(w)

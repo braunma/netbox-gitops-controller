@@ -119,6 +119,22 @@ are about to run before applying a sync with pruning enabled.
   `rack_defaults` with `RACK_FEED_AMPERAGE`, `RACK_FEED_PHASE`,
   `RACK_FEED_SUPPLY` and `RACK_FEED_MAX_UTILIZATION`. With `watts` and a
   derating, the feed is sized so NetBox still shows the watts.
+- **PDUs in the power chain: `power.pdus`.** A device names the PDUs its
+  power ports are cabled to, in turn, as it names feeds; the sync cables
+  each port to the first free outlet of its PDU and leaves a port that is
+  on the right PDU already where it is. A PDU (any device with power
+  outlets) names the feeds of its inlets. `rackpower` proposes the chain
+  for a rack with PDUs: the PDUs on the feeds in turn, the second PDU on
+  the second feed, and every other device behind the PDUs; PDUs filed as
+  passive hardware are included. Lint: `unknown-pdu`, `pdu-without-outlets`
+  (errors) and `pdu-in-another-rack` (warning).
+- **A PDU's inlet no longer blocks the rack's utilisation.** The sync
+  copied the device type's `maximum_draw` onto every power port, a PDU's
+  inlet included, and NetBox adds up what is plugged into a PDU only when
+  its inlet has no draw. The sync now clears the draw of a port that feeds
+  outlets, unless the PDU's YAML declares one.
+- **`rackpower` no longer takes the `pdu` role for a PDU**: a PDU is a
+  device with power outlets, whatever its role.
 - **`rack_defaults` does the whole chain in one merge request.** It clones
   the library, runs `psu --write` and then `rackpower --library
   --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and

@@ -60,10 +60,17 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 		return nil
 	}
 
+	inlets := dr.pduInlets(device)
 	sort.Slice(ports, func(i, j int) bool { return portName(ports[i]) < portName(ports[j]) })
 	for _, port := range ports {
 		name := portName(port)
 		current := portDraw{maximum: drawValue(port[fieldMaximumDraw]), allocated: drawValue(port[fieldAllocatedDraw])}
+		if inlets[name] && !device.Power.DeclaresDraw() {
+			if err := dr.clearInletDraw(device, port, current); err != nil {
+				return err
+			}
+			continue
+		}
 		desired := desiredDraw(device.Power, templates[name], current)
 
 		update := desired.diff(current)
@@ -107,9 +114,13 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 	}
 	sort.Strings(names)
 
+	inlets := dr.pduInlets(device)
 	for _, name := range names {
 		tmpl := templates[name]
 		draw := desiredDraw(device.Power, tmpl, portDraw{})
+		if inlets[name] && !device.Power.DeclaresDraw() {
+			draw = portDraw{} // NetBox adds up the outlets of a port with none
+		}
 		if draw.maximum > 0 && draw.allocated > draw.maximum {
 			// Validated on both sides; only a mix of the two can get here.
 			dr.logger.Warning("%s %s: allocated_draw %d W would exceed maximum_draw %d W; created without an allocated draw. Declare both in the device's power block.",
@@ -137,6 +148,46 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 			dr.logger.Success("  + %s: created power port %s from device type %s", device.Name, name, device.DeviceTypeSlug)
 		}
 	}
+	return nil
+}
+
+// pduInlets returns the names of the device type's power ports that feed
+// its outlets: the inlets of a PDU.
+func (dr *DeviceReconciler) pduInlets(device *models.DeviceConfig) map[string]bool {
+	dt := dr.deviceTypes[device.DeviceTypeSlug]
+	if dt == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	for _, o := range dt.PowerOutlets {
+		if o.PowerPort != "" {
+			out[o.PowerPort] = true
+		}
+	}
+	return out
+}
+
+// clearInletDraw takes the draw off a PDU's inlet. NetBox adds up what is
+// plugged into a power port's outlets only when the port has neither a
+// maximum_draw nor an allocated_draw; with either, it takes the port's own
+// values, and a PDU's inlet carries the PDU's rating from its device type,
+// which NetBox copies onto it. The rack would then count nothing behind the
+// PDU. A PDU whose YAML declares a draw keeps it: that is a measurement of
+// the whole PDU.
+func (dr *DeviceReconciler) clearInletDraw(device *models.DeviceConfig, port client.Object, current portDraw) error {
+	if current == (portDraw{}) {
+		return nil
+	}
+	id := utils.GetIDFromObject(port)
+	if id == 0 {
+		return nil
+	}
+	update := map[string]interface{}{fieldMaximumDraw: nil, fieldAllocatedDraw: nil}
+	if err := dr.client.Update("dcim", "power-ports", id, update); err != nil {
+		return fmt.Errorf("failed to clear the draw of PDU inlet %s: %w", portName(port), err)
+	}
+	dr.logger.Info("  %s %s: maximum_draw %s and allocated_draw %s cleared, so NetBox adds up what is plugged into the PDU's outlets",
+		device.Name, portName(port), watts(current.maximum), watts(current.allocated))
 	return nil
 }
 

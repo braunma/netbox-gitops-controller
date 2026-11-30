@@ -1120,3 +1120,34 @@ func TestPowerFeedNameClash(t *testing.T) {
 	ds.Racks[1].Power.Panel = "east"
 	assertCheck(t, Check(ds, Options{}), "power-feed-name-clash", 0)
 }
+
+// A device may only name PDUs that are declared and have outlets; one in
+// another rack is a warning.
+func TestDevicePDUs(t *testing.T) {
+	ds := baseDataset()
+	ds.DeviceTypes[0].PowerPorts = []models.PowerPortTemplate{{Name: "PSU1"}, {Name: "PSU2"}}
+	pduType := &models.DeviceType{Slug: "ap8941", Model: "AP8941", Manufacturer: "APC",
+		PowerPorts:   []models.PowerPortTemplate{{Name: "Power Port 1"}},
+		PowerOutlets: []models.PowerOutletTemplate{{Name: "1", PowerPort: "Power Port 1"}}}
+	ds.DeviceTypes = append(ds.DeviceTypes, pduType)
+	srv := server("srv-01", 10)
+	pdu := server("pdu-a", 0)
+	pdu.DeviceTypeSlug, pdu.Position = "ap8941", 0
+	notPDU := server("srv-02", 12)
+	srv.Power = &models.PowerDraw{PDUs: []string{"pdu-a"}}
+	ds.Devices = []*models.DeviceConfig{srv, pdu, notPDU}
+
+	assertCheck(t, Check(ds, Options{}), "unknown-pdu", 0)
+	assertCheck(t, Check(ds, Options{}), "pdu-without-outlets", 0)
+	assertCheck(t, Check(ds, Options{}), "pdu-in-another-rack", 0)
+
+	srv.Power.PDUs = []string{"pdu-zz"}
+	assertCheck(t, Check(ds, Options{}), "unknown-pdu", 1)
+
+	srv.Power.PDUs = []string{"srv-02"}
+	assertCheck(t, Check(ds, Options{}), "pdu-without-outlets", 1)
+
+	srv.Power.PDUs = []string{"pdu-a"}
+	pdu.RackSlug = "other-rack"
+	assertCheck(t, Check(ds, Options{}), "pdu-in-another-rack", 1)
+}

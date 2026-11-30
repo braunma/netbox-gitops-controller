@@ -515,6 +515,7 @@ func (c *checker) checkDeviceCustomFields() {
 func (c *checker) checkDevicePower() {
 	for _, d := range c.ds.Devices {
 		c.checkDeviceFeeds(d)
+		c.checkDevicePDUs(d)
 		if d.Power == nil || len(d.Modules) > 0 {
 			continue
 		}
@@ -524,11 +525,36 @@ func (c *checker) checkDevicePower() {
 		}
 		what := "declares power but has no power ports to set it on"
 		if !d.Power.DeclaresDraw() {
-			what = "declares power.feeds but has no power ports to cable"
+			what = "declares power.feeds or power.pdus but has no power ports to cable"
 		}
 		c.add(Warning, "power-without-ports", deviceRef(d.Name),
 			"%s: install its PSUs as modules (modules: [{ name: \"PSU-1\", module_type: ... }]) or give device type %s power_ports",
 			what, d.DeviceTypeSlug)
+	}
+}
+
+// checkDevicePDUs reports a device whose power.pdus names a device that is
+// not declared, or one with no power outlets to cable it to. A PDU in another
+// rack is a warning: a cable across racks is possible, rarely meant.
+func (c *checker) checkDevicePDUs(d *models.DeviceConfig) {
+	if d.Power == nil {
+		return
+	}
+	for _, name := range d.Power.PDUs {
+		pdu, ok := c.devices[name]
+		if !ok {
+			c.reference(deviceRef(d.Name), "unknown-pdu", "PDU", name, len(c.ds.Devices), keys(c.devices)...)
+			continue
+		}
+		if dt := c.deviceTypes[pdu.DeviceTypeSlug]; dt != nil && len(dt.PowerOutlets) == 0 && len(pdu.Modules) == 0 {
+			c.add(Error, "pdu-without-outlets", deviceRef(d.Name),
+				"power.pdus names %s, whose device type %s has no power_outlets to cable to", name, pdu.DeviceTypeSlug)
+			continue
+		}
+		if pdu.RackSlug != "" && d.RackSlug != "" && pdu.RackSlug != d.RackSlug {
+			c.add(Warning, "pdu-in-another-rack", deviceRef(d.Name),
+				"power.pdus names %s, which is in rack %s, not in the device's rack %s", name, pdu.RackSlug, d.RackSlug)
+		}
 	}
 }
 

@@ -330,6 +330,18 @@ type PowerDraw struct {
 	// feeds in turn. With ["A", "B"], PSU-1 goes to feed A, PSU-2 to B, PSU-3
 	// to A again. Left out, the sync cables no power port.
 	Feeds []string `yaml:"feeds,omitempty" json:"feeds,omitempty"`
+	// PDUs names the PDUs the device's power ports are cabled to, by device
+	// name, in the same way: with ["pdu-a", "pdu-b"], PSU-1 goes to a free
+	// outlet of pdu-a, PSU-2 to one of pdu-b. A port already on an outlet of
+	// the PDU it is given stays where it is. Set this or Feeds: a device
+	// behind PDUs is on the feeds their inlets are on.
+	PDUs []string `yaml:"pdus,omitempty" json:"pdus,omitempty"`
+}
+
+// Cabled reports whether the block says where the device's power ports go:
+// to its rack's feeds or to PDUs.
+func (p *PowerDraw) Cabled() bool {
+	return p != nil && (len(p.Feeds) > 0 || len(p.PDUs) > 0)
 }
 
 // DeclaresDraw reports whether the block sets a draw, which makes the YAML

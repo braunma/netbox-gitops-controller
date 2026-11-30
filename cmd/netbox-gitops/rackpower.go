@@ -257,18 +257,46 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *
 	for _, dt := range ds.DeviceTypes {
 		deviceTypes[dt.Slug] = dt
 	}
-	// onFeeds are the devices on a feed, or proposed one: the draw step
-	// looks at those.
+	// The PDUs of each rack, by name: a device with power outlets. They are
+	// looked at though passive hardware is not, which is where they are
+	// often filed.
+	pdu := func(d *models.DeviceConfig) bool {
+		var modules []*models.ModuleType
+		for _, m := range d.Modules {
+			if mt := moduleTypes.byRef[m.ModuleTypeSlug]; mt != nil {
+				modules = append(modules, mt)
+			}
+		}
+		return isPDU(deviceTypes[d.DeviceTypeSlug], modules)
+	}
+	pdusOf := map[*models.Rack][]string{}
+	for _, d := range ds.Devices {
+		if d.RackSlug == "" || d.ParentDevice != "" || !pdu(d) {
+			continue
+		}
+		if rack := findRack(ds.Racks, d); rack != nil {
+			pdusOf[rack] = append(pdusOf[rack], d.Name)
+		}
+	}
+	for _, names := range pdusOf {
+		sort.Slice(names, func(i, j int) bool { return naturalLess(names[i], names[j]) })
+	}
+
+	// onFeeds are the devices on a feed or behind a PDU, or proposed to be:
+	// the draw step looks at those.
 	var onFeeds []*models.DeviceConfig
 	for _, d := range ds.Devices {
 		file := ds.Origins[any(d)].File
 		r.filePop["device\x00"+file]++
-		if isPassive(ds, d) || d.RackSlug == "" {
+		isPDU := pdu(d)
+		if (isPassive(ds, d) && !isPDU) || d.RackSlug == "" {
 			continue
 		}
-		if d.Power != nil && len(d.Power.Feeds) > 0 {
+		if d.Power.Cabled() {
 			r.fed++
-			onFeeds = append(onFeeds, d)
+			if !isPDU {
+				onFeeds = append(onFeeds, d)
+			}
 			continue
 		}
 		hasPSU := hasPowerPorts(d, deviceTypes[d.DeviceTypeSlug], moduleTypes)
@@ -282,6 +310,16 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *
 			}
 		case !hasPSU:
 			r.noPSU = append(r.noPSU, d.Name)
+		case isPDU:
+			// The PDUs of a rack on its feeds in turn: the first PDU's first
+			// inlet on the first feed, the second PDU's on the second.
+			at := slices.Index(pdusOf[rack], d.Name)
+			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
+				line: "power: { feeds: " + flowList(rotate(rack.Power.Feeds, at)) + " }"})
+		case len(pdusOf[rack]) > 0:
+			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
+				line: "power: { pdus: " + flowList(pdusOf[rack]) + " }"})
+			onFeeds = append(onFeeds, d)
 		default:
 			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
 				line: "power: { feeds: " + flowList(rack.Power.Feeds) + " }"})
@@ -292,6 +330,37 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *
 	sort.Strings(r.waiting)
 	r.draw = checkDraw(ds, onFeeds, ctx, opts.drawPercent)
 	return r
+}
+
+// rotate returns the list started at its at-th entry: the feeds of the
+// at-th PDU of a rack.
+func rotate(list []string, at int) []string {
+	if len(list) == 0 || at <= 0 {
+		return list
+	}
+	at %= len(list)
+	return append(append([]string{}, list[at:]...), list[:at]...)
+}
+
+// naturalLess orders names with the number at their end as a number:
+// pdu-2 before pdu-10.
+func naturalLess(a, b string) bool {
+	ai, bi := len(a), len(b)
+	for ai > 0 && a[ai-1] >= '0' && a[ai-1] <= '9' {
+		ai--
+	}
+	for bi > 0 && b[bi-1] >= '0' && b[bi-1] <= '9' {
+		bi--
+	}
+	if a[:ai] != b[:bi] || ai == len(a) || bi == len(b) || len(a)-ai > 9 || len(b)-bi > 9 {
+		return a < b
+	}
+	an, _ := strconv.Atoi(a[ai:])
+	bn, _ := strconv.Atoi(b[bi:])
+	if an != bn {
+		return an < bn
+	}
+	return a < b
 }
 
 // rackPowerLine is the power block a rack without one is proposed.
@@ -421,7 +490,7 @@ func (r *rackPowerReport) rackPlans() []powerFilePlan {
 
 func (r *rackPowerReport) devicePlans() []powerFilePlan {
 	return r.filePlans(r.deviceGaps, "device",
-		"# Power ports to the rack's feeds in turn (the first to the first feed), written by `rackpower --write`.")
+		"# Power ports to the rack's feeds, or its PDUs, in turn (the first to the first), written by `rackpower --write`.")
 }
 
 func (r *rackPowerReport) filePlans(gaps []powerGap, kind, comment string) []powerFilePlan {
@@ -595,11 +664,11 @@ func (r *rackPowerReport) render(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 
-	fmt.Fprintln(w, "2. Devices: which feeds the power ports are cabled to")
+	fmt.Fprintln(w, "2. Devices: which feeds or PDUs the power ports are cabled to")
 	if r.fed > 0 {
-		fmt.Fprintf(w, "  ✓ power.feeds declared: %s\n", plural(r.fed, "device"))
+		fmt.Fprintf(w, "  ✓ power.feeds or power.pdus declared: %s\n", plural(r.fed, "device"))
 	}
-	renderPowerGaps(w, r.deviceGaps, "device", "no power.feeds")
+	renderPowerGaps(w, r.deviceGaps, "device", "no power.feeds or power.pdus")
 	if len(r.waiting) > 0 {
 		fmt.Fprintf(w, "  … waiting for their rack's power block: %s: %s\n",
 			plural(len(r.waiting), "device"), shortList(r.waiting, 6))

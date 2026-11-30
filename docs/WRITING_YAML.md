@@ -648,6 +648,31 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
     is reported and left alone. The power panels, feeds and cables carry the
     `gitops` tag and are removed by a `--prune` sync once the YAML no longer
     declares them.
+  * **Behind PDUs.** A device behind PDUs names them instead of feeds, and
+    each PDU names the feeds its inlets are on:
+
+    ```yaml
+    # inventory/hardware/passive/pdus.yaml
+    devices:
+      - { name: "pdu-a01-a", device_type: "apc-ap8941", rack: "rack-a01", power: { feeds: ["A"] } }
+      - { name: "pdu-a01-b", device_type: "apc-ap8941", rack: "rack-a01", power: { feeds: ["B"] } }
+    # inventory/hardware/active/servers.yaml
+    defaults:
+      power: { pdus: ["pdu-a01-a", "pdu-a01-b"] }   # PSU-1 to PDU A, PSU-2 to PDU B
+    ```
+
+    The sync cables each port to the first free outlet of its PDU, outlets
+    in the order of their names, with one cable per port. A port already on
+    an outlet of the PDU it is given stays where it is, so the outlets do
+    not shift from one sync to the next. A port moves from a feed to a PDU
+    when the list changes. A port on another PDU's outlet moves only when the
+    sync made that cable; one cabled by hand is reported and left. A PDU is
+    any device with power outlets. Its inlet keeps no `maximum_draw` or
+    `allocated_draw`, which NetBox would otherwise copy from the device type:
+    with neither, NetBox adds up what is plugged into the outlets, and the
+    rack counts it. A PDU whose `power:` declares a draw keeps that. `power.pdus`
+    naming a device that is not declared (`unknown-pdu`) or has no outlets
+    (`pdu-without-outlets`) is an error; a PDU in another rack is a warning.
   * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
     which `scan` measures or the device's `power:` block declares. Until one
     of them has run, a rack shows its feeds at 0 %. `scan --write-power` (or
@@ -658,7 +683,12 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
 #### Adding rack power step by step
 
 `netbox-gitops rackpower` names the racks without a `power:` block and the
-devices with PSUs that declare no feeds, with the line each lacks:
+devices with PSUs that declare neither feeds nor PDUs, with the line each
+lacks. In a rack with PDUs it proposes the chain: each PDU on the rack's
+feeds in turn (the first PDU's inlet on feed A, the second's on B, by the
+order of their names), and every other device with PSUs behind the PDUs. A
+rack without PDUs has its devices on the feeds. PDUs are included though
+they are often filed as passive hardware:
 
 ```bash
 ./netbox-gitops rackpower --watts 15000

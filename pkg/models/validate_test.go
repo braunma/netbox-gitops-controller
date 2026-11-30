@@ -639,9 +639,13 @@ func TestDevicePowerValidate(t *testing.T) {
 		{"both", &PowerDraw{MaximumDraw: 1100, AllocatedDraw: 450}, ""},
 		{"maximum only", &PowerDraw{MaximumDraw: 1100}, ""},
 		{"allocated only", &PowerDraw{AllocatedDraw: 450}, ""},
-		{"empty block", &PowerDraw{}, "set maximum_draw, allocated_draw (in watts) or feeds"},
+		{"empty block", &PowerDraw{}, "set maximum_draw, allocated_draw (in watts), feeds or pdus"},
 		{"allocated above maximum", &PowerDraw{MaximumDraw: 750, AllocatedDraw: 900}, "exceeds maximum_draw"},
 		{"negative", &PowerDraw{MaximumDraw: -1}, "positive number of watts"},
+		{"pdus", &PowerDraw{PDUs: []string{"pdu-a", "pdu-b"}}, ""},
+		{"feeds and pdus", &PowerDraw{Feeds: []string{"A"}, PDUs: []string{"pdu-a"}}, "feeds or pdus, not both"},
+		{"pdu twice", &PowerDraw{PDUs: []string{"pdu-a", "pdu-a"}}, `pdus names "pdu-a" twice`},
+		{"itself", &PowerDraw{PDUs: []string{"srv-01"}}, "names the device itself"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

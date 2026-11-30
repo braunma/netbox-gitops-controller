@@ -1379,6 +1379,13 @@
         "maximum_draw": {
           "minimum": 0,
           "type": "integer"
+        },
+        "pdus": {
+          "description": "PDUs (device names) the device's power ports are cabled to, in turn, each port to a free outlet: with [\"pdu-a\", \"pdu-b\"], PSU-1 goes to pdu-a, PSU-2 to pdu-b. Set this or feeds.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"
@@ -1400,6 +1407,13 @@
         "maximum_draw": {
           "minimum": 0,
           "type": "integer"
+        },
+        "pdus": {
+          "description": "PDUs (device names) the device's power ports are cabled to, in turn, each port to a free outlet: with [\"pdu-a\", \"pdu-b\"], PSU-1 goes to pdu-a, PSU-2 to pdu-b. Set this or feeds.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
         }
       },
       "type": "object"

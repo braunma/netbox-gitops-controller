@@ -232,8 +232,10 @@ of it:
    it writes:
    - the PSUs the devices lack (`psu --write`, as `psu_defaults` does);
    - a `power:` block (power panel, feeds A and B, 230 V, the watts) in
-     every rack file without one, and `power.feeds` on every device with
-     PSUs;
+     every rack file without one, and where each device's power ports go:
+     in a rack with PDUs, the PDUs on the feeds in turn and every other
+     device behind them (`power.pdus`); in a rack without, every device
+     with PSUs on the feeds (`power.feeds`);
    - a draw on every device on a feed that declares none and that no scan
      source in `collectors.yaml` reaches: the typical draw its type has in
      the library, else `RACK_DRAW_DEFAULTS` for its type or role, else

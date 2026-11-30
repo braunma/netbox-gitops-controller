@@ -130,6 +130,7 @@ var descriptions = map[string]string{
 	"DeviceConfig.custom_fields":   "Values for NetBox custom fields, by field name. Only the fields named here are written.",
 	"DeviceConfig.power":           "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone. feeds: the feeds of the rack the ports are cabled to.",
 	"PowerDraw.feeds":              "Feeds of the device's rack its power ports are cabled to, in turn: with [\"A\", \"B\"], PSU-1 goes to feed A, PSU-2 to B, PSU-3 to A again.",
+	"PowerDraw.pdus":               "PDUs (device names) the device's power ports are cabled to, in turn, each port to a free outlet: with [\"pdu-a\", \"pdu-b\"], PSU-1 goes to pdu-a, PSU-2 to pdu-b. Set this or feeds.",
 	"Rack.power":                   "The rack's power feeds and what each delivers. The sync creates the power panel and one feed per name, called \"<rack name>-<feed>\".",
 	"RackPower.panel":              "Name of the power panel the feeds come from; created at the rack's site.",
 	"RackPower.feeds":              "Names of the rack's feeds, e.g. [\"A\", \"B\"]. Devices name them in power.feeds.",

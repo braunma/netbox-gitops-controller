@@ -106,10 +106,12 @@ type feedCable struct {
 // it is. A port cabled to something that is not a feed, a PDU outlet for one,
 // is reported and left alone: that cabling is more exact than a feed list.
 func (dr *DeviceReconciler) reconcileFeedCables() error {
-	if len(dr.feedWishes) == 0 {
+	if len(dr.feedWishes) == 0 && len(dr.offFeeds) == 0 {
 		return nil
 	}
-	dr.logger.Info("Cabling the power ports of %d devices to their rack's feeds...", len(dr.feedWishes))
+	if len(dr.feedWishes) > 0 {
+		dr.logger.Info("Cabling the power ports of %d devices to their rack's feeds...", len(dr.feedWishes))
+	}
 
 	feedsByRack := map[int]map[string]client.Object{} // rack ID → feed name → feed
 	cables := map[int]*feedCable{}                    // feed ID → its cable
@@ -246,6 +248,24 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			target.want[portID] = true
 			dr.feedPorts[portID] = true
 		}
+	}
+
+	// The ports planPDUCables moves from a feed to a PDU come off the feed.
+	offIDs := make([]int, 0, len(dr.offFeeds))
+	for portID := range dr.offFeeds {
+		offIDs = append(offIDs, portID)
+	}
+	sort.Ints(offIDs)
+	for _, portID := range offIDs {
+		feed, err := dr.client.Get("dcim", "power-feeds", dr.offFeeds[portID])
+		if err != nil {
+			return fmt.Errorf("failed to read the power feed of power port %d: %w", portID, err)
+		}
+		fc, err := loadCable(feed)
+		if err != nil {
+			return err
+		}
+		delete(fc.want, portID)
 	}
 
 	// A port of a device this run reconciled is only where its YAML put it
