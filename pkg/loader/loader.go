@@ -411,8 +411,9 @@ func mergeDefaults(defaults, item map[string]interface{}) map[string]interface{}
 }
 
 // mergePower overlays an item's `power` block on the one in defaults, field
-// by field. A rack gives its capacity as watts or as amperage, so the one the
-// item sets replaces whichever the defaults had.
+// by field. A rack gives its capacity as watts or as amperage, and a device
+// its cabling as feeds or as pdus, so the one the item sets replaces
+// whichever the defaults had.
 func mergePower(base, over map[string]interface{}) map[string]interface{} {
 	out := deepMerge(base, over)
 	_, watts := over["watts"]
@@ -422,6 +423,15 @@ func mergePower(base, over map[string]interface{}) map[string]interface{} {
 	}
 	if amperage && !watts {
 		delete(out, "watts")
+	}
+	// A device is on its rack's feeds or behind PDUs, likewise.
+	_, feeds := over["feeds"]
+	_, pdus := over["pdus"]
+	if pdus && !feeds {
+		delete(out, "feeds")
+	}
+	if feeds && !pdus {
+		delete(out, "pdus")
 	}
 	return out
 }

@@ -103,6 +103,10 @@ func runPSU(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir = resolvedDir
+	if err := loadPowerDefaults(dataDir); err != nil {
+		logger.Error("Failed to read the power defaults", err)
+		return err
+	}
 
 	dataset, err := loadScanDataset(utils.NewDiscardLogger())
 	if err != nil {
@@ -192,7 +196,7 @@ func typeEditLines(edits []psuTypeEdit) (lines []string, changed bool) {
 		if e.assumed {
 			line = fmt.Sprintf("  ✓ %s: added %s to %s — a guess, the library has nothing on this model's PSUs; correct the number if it is wrong", e.slug, e.what, e.path)
 		} else if e.guessed {
-			line += " — matched on the end of the model name, check that it is the same hardware"
+			line += " — matched on part of the model name or an older product name, check that it is the same hardware"
 		}
 		lines = append(lines, line)
 	}
@@ -313,6 +317,13 @@ type psuTypeCheck struct {
 	// assumed is true when the proposal is a guess: the library has nothing
 	// on this model's PSUs, so the usual number of bays is proposed.
 	assumed bool
+	// slots are the PSU bays the proposal declares, by number; nil when it
+	// declares power ports.
+	slots []int
+	// fixed is true when the proposal was PSU bays and became a fixed power
+	// port per PSU instead: no PSU module can be named for the model, and a
+	// bay with nothing to install gives the device no power port.
+	fixed bool
 
 	// installed counts the PSU module types the type's devices install.
 	installed map[string]int
@@ -407,9 +418,11 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 		}
 		if tc.state == psuByNothing {
 			tc.propose()
-			// A type with no interfaces, or one that sits in a parent's bay,
-			// has no PSU of its own; unless the library says otherwise.
-			if tc.proposal == nil && (len(dt.Interfaces) == 0 || dt.SubdeviceRole == "child") {
+			// A type that sits in a parent's bay, or one with no interfaces,
+			// has no PSU of its own; unless the library says otherwise. A
+			// parent chassis (a storage system, a blade enclosure) has the
+			// PSUs of the nodes in it, interfaces or not.
+			if tc.proposal == nil && (dt.SubdeviceRole == "child" || (len(dt.Interfaces) == 0 && dt.SubdeviceRole != "parent")) {
 				report.skipped++
 				continue
 			}
@@ -418,6 +431,13 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 			}
 		}
 		tc.guess, tc.guessWhy = guessPSUModule(dt, report.repoPSUs, lib)
+		// Bays nothing can be installed in. A chassis, or a type without
+		// interfaces, gets a fixed port per PSU instead: no BMC scan will
+		// name its PSUs later, and without ports its rack's feeds have
+		// nothing to be cabled to. A server keeps its bays, for the scan.
+		if tc.state == psuByNothing && tc.slots != nil && tc.guess == "" && (dt.SubdeviceRole == "parent" || len(dt.Interfaces) == 0) {
+			tc.proposeFixedPorts()
+		}
 		tc.checkModules(catalog, missing)
 		report.types = append(report.types, tc)
 	}
@@ -467,6 +487,7 @@ func (tc *psuTypeCheck) propose() {
 	}
 	if len(slots) > 0 {
 		sort.Ints(slots)
+		tc.slots = slots
 		tc.proposalWhat = plural(len(slots), "PSU bay")
 		tc.proposal = append(tc.proposal, "module_bays:")
 		for _, n := range slots {
@@ -493,20 +514,12 @@ func (tc *psuTypeCheck) propose() {
 	}
 }
 
-// assumedPSUCount holds the number of PSUs of models the library has no
-// entry for and that do not have the usual two. It only feeds a proposal
-// that is printed, or written into the device type's file with a comment
-// saying it is a guess; nothing here reaches NetBox without being in the YAML.
-var assumedPSUCount = map[string]int{
-	"poweredgexe9680": 6,
-}
-
 // proposeAssumed builds the block for a type the library says nothing about:
-// a bay per PSU for the number of PSUs the model is known to have, else two,
-// which is what nearly every rack server and switch has. It is a guess, and
-// is marked as one wherever it appears.
+// a bay per PSU for the number of PSUs the power defaults give the model
+// (psu_counts), else two, which is what nearly every rack server and switch
+// has. It is a guess, and is marked as one wherever it appears.
 func (tc *psuTypeCheck) proposeAssumed() {
-	n := assumedPSUCount[squash(tc.dt.Model)]
+	n := psuCountFor(tc.dt)
 	if n == 0 {
 		n = 2
 	}
@@ -514,8 +527,25 @@ func (tc *psuTypeCheck) proposeAssumed() {
 	tc.proposalWhat = plural(n, "PSU bay")
 	tc.proposal = []string{"module_bays:"}
 	for i := 1; i <= n; i++ {
+		tc.slots = append(tc.slots, i)
 		tc.proposal = append(tc.proposal, fmt.Sprintf(`  - { name: "PSU-%d", position: "%d" }`, i, i))
 	}
+}
+
+// proposeFixedPorts turns a proposal of PSU bays into a fixed power port per
+// PSU, named as the bay would be. It is for a model no PSU module can be
+// named for (storage systems, mostly: the library has their bays but not
+// their PSUs). A bay would stay empty, and the device without the power
+// ports its rack's feeds are cabled to. The ports carry no rating: declare
+// one, or a draw, when the data sheet gives it.
+func (tc *psuTypeCheck) proposeFixedPorts() {
+	tc.fixed = true
+	tc.proposalWhat = plural(len(tc.slots), "fixed power port")
+	tc.proposal = []string{"power_ports:"}
+	for _, n := range tc.slots {
+		tc.proposal = append(tc.proposal, fmt.Sprintf(`  - { name: "PSU-%d" }`, n))
+	}
+	tc.slots = nil
 }
 
 // checkModules looks at the PSU modules the type's devices install: which
@@ -587,48 +617,16 @@ func (tc *psuTypeCheck) checkModules(catalog *psuCatalog, missing map[string]*ps
 	}
 }
 
-// knownPSUs are PSUs the community library has no module type for, by the
-// model they ship in. Where one is guessed for a device, --write declares it
-// in the data directory (guessedModuleTypes), marked as a guess like every
-// other: nothing here reaches NetBox without being in the YAML.
-var knownPSUs = map[string]*models.ModuleType{
-	"poweredgexe9680": {
-		Model:        "PowerEdge XE9680 PSU 2800W",
-		Slug:         "poweredge-xe9680-psu-2800w",
-		Manufacturer: "Dell",
-		Description:  "2800 W power supply of the PowerEdge XE9680",
-		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", Type: "iec-60320-c20", MaximumDraw: 2800}},
-	},
-}
-
-// knownPSU returns the known PSU of that model name, nil when there is none.
-func knownPSU(model string) *models.ModuleType {
-	for _, mt := range knownPSUs {
-		if strings.EqualFold(mt.Model, model) {
-			return mt
-		}
-	}
-	return nil
-}
-
 // guessedModuleTypes is the file --write declares known PSUs in, below the
 // data directory.
 const guessedModuleTypes = "definitions/module_types/psu-guessed.yaml"
 
-// usualPSU is the PSU proposed for a server no PSU is known of, by the start
-// of its model name: the supply most of that line ships with. Like every
-// guess here it is only printed, or written into the YAML marked as a guess;
-// `scan` reports the part the machine really has.
-var usualPSU = map[string]string{
-	"poweredge": "7DWXY", // Dell 1400 W Platinum, C14
-}
-
 // guessPSUModule proposes a PSU module type for a device type none of whose
-// devices installs one. The PSU the model is known to ship with comes first
-// (knownPSUs); then a PSU whose description names the model ("S3048-ON 200W
+// devices installs one. The PSU the power defaults say the model ships with
+// comes first (psus); then a PSU whose description names the model ("S3048-ON 200W
 // AC PSU"), from the repository before the library and with normal airflow
-// before reverse; failing both the usual PSU of the server line, when the
-// repository or the library has it. "" means there is nothing to go on.
+// before reverse; failing both the usual PSU of the server line
+// (usual_psus), when the repository or the library has it. "" means there is nothing to go on.
 func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loader.ReferenceLibrary) (model, why string) {
 	candidates := append([]*models.ModuleType(nil), repo...)
 	if lib != nil {
@@ -643,7 +641,7 @@ func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loade
 	if len(words) == 0 {
 		return "", ""
 	}
-	if mt := knownPSUs[squash(dt.Model)]; mt != nil && sameMaker(mt.Manufacturer, dt.Manufacturer) {
+	if mt := knownPSUFor(dt); mt != nil {
 		return mt.Model, fmt.Sprintf("the PSU that model ships with%s", psuRating(mt))
 	}
 	if token := strings.ToLower(words[len(words)-1]); len(token) >= 4 {
@@ -663,11 +661,7 @@ func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loade
 		}
 	}
 
-	model = squash(dt.Model)
-	for prefix, usual := range usualPSU {
-		if !strings.HasPrefix(model, prefix) {
-			continue
-		}
+	if usual := usualPSUFor(dt); usual != "" {
 		for _, mt := range candidates {
 			if strings.EqualFold(mt.Model, usual) {
 				return mt.Model, fmt.Sprintf("the usual PSU of that server line%s", psuRating(mt))
@@ -696,6 +690,39 @@ func mostCommon(counts map[string]int) string {
 // that ends in this one ("PowerSwitch S5248F-ON" for "S5248F-ON") is taken
 // when it is the only one, and exact is false so the caller says it guessed.
 func findLibraryType(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match *loader.LibraryDeviceType, exact bool) {
+	if m, ok := findLibraryTypeExact(lib, dt); m != nil {
+		return m, ok
+	}
+	// The same hardware under an older or plainer name, by the model_aliases
+	// of the power defaults: "Isilon A300 Chassis" for the library's
+	// "PowerScale A300". Never exact.
+	model := modelCore(dt.Model)
+	var cores []*loader.LibraryDeviceType
+	for i := range lib.DeviceTypes {
+		cand := &lib.DeviceTypes[i]
+		if sameMaker(cand.Manufacturer, dt.Manufacturer) && len(model) >= 4 && modelCore(cand.Model) == model {
+			cores = append(cores, cand)
+		}
+	}
+	// A chassis and its node can share the core ("PowerScale H700 Chassis",
+	// "PowerScale H700"): the one in the same place wins.
+	var placed []*loader.LibraryDeviceType
+	for _, c := range cores {
+		if c.SubdeviceRole == dt.SubdeviceRole {
+			placed = append(placed, c)
+		}
+	}
+	switch {
+	case len(placed) == 1:
+		return placed[0], false
+	case len(cores) == 1:
+		return cores[0], false
+	}
+	return nil, false
+}
+
+// findLibraryTypeExact is findLibraryType on the model as it is written.
+func findLibraryTypeExact(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match *loader.LibraryDeviceType, exact bool) {
 	model := squash(dt.Model)
 	var tails []*loader.LibraryDeviceType
 	for i := range lib.DeviceTypes {
@@ -803,7 +830,17 @@ func declareKnownPSU(path string, mt *models.ModuleType) error {
 	}
 	fmt.Fprintf(&b, "  manufacturer: %q\n  description: %q\n  power_ports:\n", mt.Manufacturer, mt.Description)
 	for _, p := range mt.PowerPorts {
-		fmt.Fprintf(&b, "    - { name: %q, type: %q, maximum_draw: %d }\n", p.Name, p.Type, p.MaximumDraw)
+		line := fmt.Sprintf("    - { name: %q", p.Name)
+		if p.Type != "" {
+			line += fmt.Sprintf(", type: %q", p.Type)
+		}
+		if p.MaximumDraw > 0 {
+			line += fmt.Sprintf(", maximum_draw: %d", p.MaximumDraw)
+		}
+		if p.AllocatedDraw > 0 {
+			line += fmt.Sprintf(", allocated_draw: %d", p.AllocatedDraw)
+		}
+		b.WriteString(line + " }\n")
 	}
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
@@ -865,7 +902,11 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 				} else {
 					fmt.Fprintf(w, "    The library has no %s %s.", tc.dt.Manufacturer, tc.dt.Model)
 				}
-				fmt.Fprintf(w, " A guess: %s. Add to the device type, and correct the number if it is wrong:\n", tc.proposalWhat)
+				what := tc.proposalWhat
+				if tc.fixed {
+					what += " (no PSU module can be named for it, so ports rather than bays)"
+				}
+				fmt.Fprintf(w, " A guess: %s. Add to the device type, and correct the number if it is wrong:\n", what)
 				for _, line := range tc.proposal {
 					fmt.Fprintf(w, "        %s\n", line)
 				}
@@ -875,10 +916,14 @@ func (r *psuReport) render(w io.Writer, moduleLibrary string) {
 			case tc.proposal != nil:
 				guess := ""
 				if !tc.exact {
-					guess = " — matched on the end of the model name, check that it is the same hardware"
+					guess = " — matched on part of the model name or an older product name, check that it is the same hardware"
+				}
+				what := tc.proposalWhat
+				if tc.fixed {
+					what = plural(len(tc.proposal)-1, "PSU bay") + ", and no PSU module for them; one fixed power port per PSU instead"
 				}
 				fmt.Fprintf(w, "    The library's %s %s (%s) has %s%s. Add to the device type:\n",
-					tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path), tc.proposalWhat, guess)
+					tc.lib.Manufacturer, tc.lib.Model, r.relLib(tc.lib.Path), what, guess)
 				for _, line := range tc.proposal {
 					fmt.Fprintf(w, "        %s\n", line)
 				}

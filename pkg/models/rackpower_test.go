@@ -28,6 +28,10 @@ func TestRackPowerValidate(t *testing.T) {
 		{"no capacity", func(p *RackPower) { p.Watts = 0 }, "set watts"},
 		{"both capacities", func(p *RackPower) { p.Amperage = 32 }, "watts or amperage, not both"},
 		{"unknown phase", func(p *RackPower) { p.Phase = "two-phase" }, "phase"},
+		{"derated, dc", func(p *RackPower) { p.MaxUtilization, p.Supply = 80, "dc" }, ""},
+		{"unknown supply", func(p *RackPower) { p.Supply = "battery" }, "supply"},
+		{"three-phase dc", func(p *RackPower) { p.Supply, p.Phase = "dc", PhaseThree }, "single-phase"},
+		{"utilisation over 100", func(p *RackPower) { p.MaxUtilization = 120 }, "max_utilization"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -51,6 +55,10 @@ func TestFeedAmperage(t *testing.T) {
 		{RackPower{Voltage: 400, Phase: PhaseThree, Watts: 22000}, 32, 22170},
 		{RackPower{Voltage: 230, Amperage: 16}, 16, 3680},
 		{RackPower{Voltage: 230, Watts: 50}, 1, 230},
+		// Derated: a 32 A breaker at 80 % delivers 5888 W, and 15000 W
+		// at 80 % takes an 82 A circuit, which NetBox shows as 15088 W.
+		{RackPower{Voltage: 230, Amperage: 32, MaxUtilization: 80}, 32, 5888},
+		{RackPower{Voltage: 230, Watts: 15000, MaxUtilization: 80}, 82, 15088},
 	}
 	for _, tc := range cases {
 		if got := tc.power.FeedAmperage(); got != tc.amperage {

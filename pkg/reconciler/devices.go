@@ -27,6 +27,16 @@ type DeviceReconciler struct {
 	// device on any other feed cable comes off it.
 	reconciled map[int]bool
 	feedPorts  map[int]bool
+	// pduWishes are the devices that declare power.pdus; pduPlans the ports
+	// planPDUCables decided to cable, offFeeds the ports among them that
+	// leave a feed first (port ID to feed ID), usedOutlets the outlets taken,
+	// stayOnFeed the ports that keep their feed because their PDU is full.
+	pduWishes   []pduWish
+	pduPlans    []pduPlan
+	offFeeds    map[int]int
+	stayOnFeed  map[int]bool
+	usedOutlets map[int]bool
+	pduIDs      map[string]int
 	// toTag are the devices whose template components of each kind are
 	// tagged once every device is reconciled; deviceNames names them.
 	toTag       map[string][]int
@@ -378,8 +388,16 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 	if err := dr.reconcilePendingCables(); err != nil {
 		return fmt.Errorf("failed to reconcile cables: %w", err)
 	}
+	// PDUs around the feeds: a port moving from a feed to a PDU outlet has
+	// to be off the feed's cable before it can take a cable of its own.
+	if err := dr.planPDUCables(); err != nil {
+		return fmt.Errorf("failed to reconcile PDU cables: %w", err)
+	}
 	if err := dr.reconcileFeedCables(); err != nil {
 		return fmt.Errorf("failed to reconcile power cables: %w", err)
+	}
+	if err := dr.applyPDUCables(); err != nil {
+		return fmt.Errorf("failed to reconcile PDU cables: %w", err)
 	}
 
 	return nil
@@ -648,6 +666,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		if device.Power != nil && len(device.Power.Feeds) > 0 {
 			dr.feedWishes = append(dr.feedWishes, feedWish{device: device})
 		}
+		if device.Power != nil && len(device.Power.PDUs) > 0 {
+			dr.pduWishes = append(dr.pduWishes, pduWish{device: device})
+		}
 		return nil
 	}
 
@@ -703,6 +724,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 	if device.Power != nil && len(device.Power.Feeds) > 0 {
 		dr.feedWishes = append(dr.feedWishes, feedWish{device: device, deviceID: deviceID})
+	}
+	if device.Power != nil && len(device.Power.PDUs) > 0 {
+		dr.pduWishes = append(dr.pduWishes, pduWish{device: device, deviceID: deviceID})
 	}
 
 	// After the modules and power ports: they bring components of their own.

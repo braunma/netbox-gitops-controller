@@ -7,8 +7,8 @@ import (
 	"testing"
 )
 
-// `power` is merged with the defaults field by field, and a rack's watts and
-// amperage replace each other.
+// `power` is merged with the defaults field by field; a rack's watts and
+// amperage replace each other, and so do a device's feeds and pdus.
 func TestMergeDefaultsPower(t *testing.T) {
 	m := func(kv ...interface{}) map[string]interface{} {
 		out := map[string]interface{}{}
@@ -30,6 +30,10 @@ func TestMergeDefaultsPower(t *testing.T) {
 			m("panel", "p", "voltage", 400, "amperage", 32)},
 		{"watts replace amperage", m("voltage", 230, "amperage", 32), m("watts", 9000),
 			m("voltage", 230, "watts", 9000)},
+		{"pdus replace the feeds", m("feeds", feeds, "allocated_draw", 900), m("pdus", []interface{}{"pdu-a"}),
+			m("pdus", []interface{}{"pdu-a"}, "allocated_draw", 900)},
+		{"feeds replace the pdus", m("pdus", []interface{}{"pdu-a"}), m("feeds", feeds),
+			m("feeds", feeds)},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

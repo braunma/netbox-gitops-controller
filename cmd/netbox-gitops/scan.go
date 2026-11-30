@@ -116,6 +116,10 @@ func runScan(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir = resolvedDir
+	if err := loadPowerDefaults(dataDir); err != nil {
+		logger.Error("Failed to read the power defaults", err)
+		return err
+	}
 
 	cfg, err := collectors.LoadConfig(resolveCollectorsConfig())
 	if err != nil {

@@ -103,6 +103,7 @@ func wantLines(t *testing.T, out string, lines ...string) {
 // device with empty bays the modules its siblings install, and an undeclared
 // module type the file it is in.
 func TestPSUCheckWithLibrary(t *testing.T) {
+	useExampleDefaults(t)
 	ds := psuCheckDataset()
 	lib, err := loader.LoadReferenceLibrary(writeLibrary(t), makersInUse(ds))
 	if err != nil {
@@ -120,7 +121,7 @@ func TestPSUCheckWithLibrary(t *testing.T) {
 		`          - { name: "PSU-1", position: "1" }`,
 		`          - { name: "PSU-2", position: "2" }`,
 		// A switch has fixed ports, found on the end of its model name.
-		"has 2 fixed power ports — matched on the end of the model name",
+		"has 2 fixed power ports — matched on part of the model name",
 		`          - { name: "PS1", type: "iec-60320-c14", maximum_draw: 647 }`,
 		"✓ poweredge-r7615 (3 devices): 2 PSU bays",
 		// Devices with empty bays get what the others install.
@@ -244,5 +245,63 @@ func TestPSUCheckLeavesPassiveDevicesOut(t *testing.T) {
 	}
 	if plans, _ := report.modulePlans(ds); len(plans) != 0 {
 		t.Errorf("modulePlans() = %v; want none for a type without bays", plans)
+	}
+}
+
+// A storage chassis has no interfaces of its own and an older product name
+// than the library's. It is still looked at and found under its new name.
+// The A300 gets the library's PSU bays and the PSU known for it, which
+// carries the chassis's draw; a chassis no PSU can be named for gets a fixed
+// power port per bay instead, as bays nothing can be installed in would
+// leave it without the ports its rack's feeds are cabled to.
+func TestPSUStorageChassis(t *testing.T) {
+	useExampleDefaults(t)
+	bays := []models.ModuleBayTemplate{{Name: "PSU1", Position: "PSU1"}, {Name: "PSU2", Position: "PSU2"}}
+	lib := &loader.ReferenceLibrary{DeviceTypes: []loader.LibraryDeviceType{
+		{Path: "device-types/Dell/PowerScale-A300.yaml", DeviceType: &models.DeviceType{
+			Model: "PowerScale A300", Slug: "dell-powerscale-a300", Manufacturer: "Dell", ModuleBays: bays}},
+		{Path: "device-types/Dell/Unity-XT-380.yaml", DeviceType: &models.DeviceType{
+			Model: "Unity XT 380", Slug: "dell-unity-xt-380", Manufacturer: "Dell", SubdeviceRole: "parent", ModuleBays: bays}},
+	}}
+	check := func(model, slug string) *psuTypeCheck {
+		t.Helper()
+		chassis := &models.DeviceType{Model: model, Slug: slug, Manufacturer: "Dell",
+			SubdeviceRole: "parent", DeviceBays: []models.DeviceBayTemplate{{Name: "Node 1"}}}
+		node := &models.DeviceType{Model: model + " Node", Slug: slug + "-node", Manufacturer: "Dell",
+			SubdeviceRole: "child", Interfaces: []models.InterfaceTemplate{{Name: "idrac", Type: "1000base-t"}}}
+		ds := loader.Dataset{
+			DeviceTypes: []*models.DeviceType{chassis, node},
+			Devices: []*models.DeviceConfig{
+				{Name: "stor-01", DeviceTypeSlug: slug, RackSlug: "r01"},
+				{Name: "stor-01-n1", DeviceTypeSlug: slug + "-node", ParentDevice: "stor-01"},
+			},
+			Origins: map[any]loader.Origin{},
+		}
+		r := checkPSUs(ds, lib)
+		if len(r.types) != 1 || r.types[0].dt.Slug != slug || r.skipped != 1 {
+			t.Fatalf("%s: types = %d, skipped = %d", model, len(r.types), r.skipped)
+		}
+		if r.types[0].lib == nil {
+			t.Fatalf("%s: no library entry", model)
+		}
+		return r.types[0]
+	}
+
+	a300 := check("Isilon A300 Chassis", "isilon-a300-chassis")
+	if a300.exact || a300.fixed || a300.guess != "PowerScale A300 PSU" {
+		t.Errorf("A300: exact = %v, fixed = %v, guess = %q", a300.exact, a300.fixed, a300.guess)
+	}
+	want := []string{"module_bays:", `  - { name: "PSU-1", position: "1" }`, `  - { name: "PSU-2", position: "2" }`}
+	if strings.Join(a300.proposal, "\n") != strings.Join(want, "\n") {
+		t.Errorf("A300 proposal = %q", a300.proposal)
+	}
+	if p := knownPSU("PowerScale A300 PSU").PowerPorts[0]; p.AllocatedDraw == 0 || p.AllocatedDraw > p.MaximumDraw {
+		t.Errorf("A300 PSU port = %+v", p)
+	}
+
+	unity := check("Unity XT 380", "unity-xt-380")
+	want = []string{"power_ports:", `  - { name: "PSU-1" }`, `  - { name: "PSU-2" }`}
+	if !unity.fixed || strings.Join(unity.proposal, "\n") != strings.Join(want, "\n") {
+		t.Errorf("Unity: fixed = %v, proposal = %q", unity.fixed, unity.proposal)
 	}
 }

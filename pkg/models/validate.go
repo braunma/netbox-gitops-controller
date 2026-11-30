@@ -92,6 +92,15 @@ func (p *RackPower) validate() []error {
 	if err := validateChoice("phase", p.Phase, FeedPhases); err != nil {
 		errs = append(errs, err)
 	}
+	if err := validateChoice("supply", p.Supply, FeedSupplies); err != nil {
+		errs = append(errs, err)
+	}
+	if p.Supply == "dc" && p.Phase == PhaseThree {
+		errs = append(errs, errors.New("a dc supply is single-phase: NetBox refuses a three-phase DC feed"))
+	}
+	if p.MaxUtilization < 0 || p.MaxUtilization > 100 {
+		errs = append(errs, fmt.Errorf("max_utilization is a percentage from 1 to 100, e.g. 80 (found %d)", p.MaxUtilization))
+	}
 	return errs
 }
 
@@ -462,8 +471,8 @@ func (d *DeviceConfig) Validate() error {
 		errs = append(errs, errors.New("parent_device is required when device_bay is set"))
 	}
 	if d.Power != nil {
-		if d.Power.MaximumDraw == 0 && d.Power.AllocatedDraw == 0 && len(d.Power.Feeds) == 0 {
-			errs = append(errs, errors.New("power: set maximum_draw, allocated_draw (in watts) or feeds, or remove the block"))
+		if d.Power.MaximumDraw == 0 && d.Power.AllocatedDraw == 0 && !d.Power.Cabled() {
+			errs = append(errs, errors.New("power: set maximum_draw, allocated_draw (in watts), feeds or pdus, or remove the block"))
 		} else if err := validateDraw(d.Power.MaximumDraw, d.Power.AllocatedDraw); err != nil {
 			errs = append(errs, fmt.Errorf("power: %w", err))
 		}
@@ -472,6 +481,21 @@ func (d *DeviceConfig) Validate() error {
 		}
 		if len(d.Power.Feeds) > 0 && d.RackSlug == "" {
 			errs = append(errs, errors.New("power: feeds names the feeds of the device's rack, and the device has no rack"))
+		}
+		if len(d.Power.Feeds) > 0 && len(d.Power.PDUs) > 0 {
+			errs = append(errs, errors.New("power: set feeds or pdus, not both: a device behind PDUs is on the feeds their inlets are on"))
+		}
+		seen := map[string]bool{}
+		for i, p := range d.Power.PDUs {
+			switch {
+			case strings.TrimSpace(p) == "":
+				errs = append(errs, fmt.Errorf("power: pdus[%d] is empty", i))
+			case p == d.Name:
+				errs = append(errs, errors.New("power: pdus names the device itself"))
+			case seen[p]:
+				errs = append(errs, fmt.Errorf("power: pdus names %q twice", p))
+			}
+			seen[p] = true
 		}
 	}
 	errs = appendNonNil(errs,

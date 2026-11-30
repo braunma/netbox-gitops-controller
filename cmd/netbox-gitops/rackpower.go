@@ -3,9 +3,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -25,7 +27,18 @@ type rackPowerOptions struct {
 	voltage int
 	feeds   []string
 	panel   string
-	write   bool
+	// amperage replaces watts for a rack whose circuits are known; phase,
+	// supply and maxUtilization are written only when set.
+	amperage       int
+	phase          string
+	supply         string
+	maxUtilization int
+	write          bool
+	// drawPercent is the share of the PSU rating a device no scan reaches
+	// and no type gives a typical draw is proposed; 0 proposes none.
+	drawPercent int
+	// drawDefaults is --draw-default, KEY=WATTS.
+	drawDefaults []string
 }
 
 var rackPowerFlags rackPowerOptions
@@ -49,6 +62,17 @@ It reads the YAML and nothing else. Two declarations build on each other:
      PSU-3 to A again. Every device with PSUs in a rack that declares power
      gets the rack's feeds proposed. Passive hardware and devices without
      PSUs (run ` + "`netbox-gitops psu`" + ` first) are left out.
+  3. Draw. NetBox adds up the allocated_draw of the power ports on a feed;
+     a device without one counts as 0 W. Each device on a feed whose YAML
+     declares no allocated_draw is proposed the most exact value there is:
+     nothing for a device a scan source in collectors.yaml reaches
+     (` + "`scan --write-power`" + ` proposes the measurement), nothing where its device or
+     module type gives a typical draw already (the sync fills it in), else
+     the typical draw the library's entry gives (--library), else the
+     --draw-default for its device type or role (storage=550: watts per
+     power port, from the data sheet), else --draw-percent of the PSU
+     rating, written as a guess. PDUs are left out:
+     their load is what is plugged into them.
 
 With an A and a B feed, each feed is declared with the whole rack: either
 carries all of it when the other fails. That is also how a device's draw is
@@ -67,11 +91,19 @@ Exit codes: 0 when the run completed, whatever it found.`,
 		SilenceUsage: true,
 	}
 	f := &rackPowerFlags
-	cmd.Flags().IntVar(&f.watts, "watts", 0, "What each feed of a rack without a power block delivers, in watts (required to propose or write rack power)")
+	cmd.Flags().IntVar(&f.watts, "watts", 0, "What each feed of a rack without a power block delivers, in watts (this or --amperage is required to write rack power)")
+	cmd.Flags().IntVar(&f.amperage, "amperage", 0, "The rating of each feed of a rack without a power block, in amperes, instead of --watts")
+	cmd.Flags().StringVar(&f.phase, "phase", "", "Phase written for a rack without a power block: single-phase or three-phase (default: left out, which NetBox makes single-phase)")
+	cmd.Flags().StringVar(&f.supply, "supply", "", "Supply written for a rack without a power block: ac or dc (default: left out, which NetBox makes ac)")
+	cmd.Flags().IntVar(&f.maxUtilization, "max-utilization", 0, "Share of each feed that may be drawn, in percent, written for a rack without a power block, e.g. 80 (default: left out, which is 100)")
 	cmd.Flags().IntVar(&f.voltage, "voltage", 230, "Voltage written for a rack without a power block")
 	cmd.Flags().StringSliceVar(&f.feeds, "feeds", []string{"A", "B"}, "Feed names written for a rack without a power block")
 	cmd.Flags().StringVar(&f.panel, "panel", "", "Power panel name written for a rack without a power block (default: the rack's site)")
-	cmd.Flags().BoolVar(&f.write, "write", false, "Write the missing power blocks into the rack files and the missing power.feeds into the inventory files")
+	cmd.Flags().BoolVar(&f.write, "write", false, "Write the missing power blocks into the rack files, and the missing power.feeds and draw into the inventory files")
+	cmd.Flags().IntVar(&f.drawPercent, "draw-percent", 50, "Share of the PSU rating, in percent, proposed as the draw of a device no scan reaches and no type gives a typical draw (0: propose none)")
+	cmd.Flags().StringSliceVar(&f.drawDefaults, "draw-default", nil, "Draw per power port for the devices of a device type or role the library gives no figure for, as <slug>=<watts> (repeatable, or comma-separated)")
+	cmd.Flags().StringVar(&typeLibrary, "library", "",
+		"Clone of the community device type library to take typical draws and PSU ratings from (default $"+libraryCloneEnv+")")
 	return cmd
 }
 
@@ -87,22 +119,44 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir = resolvedDir
+	if err := loadPowerDefaults(dataDir); err != nil {
+		logger.Error("Failed to read the power defaults", err)
+		return err
+	}
 	opts := rackPowerFlags
-	if opts.watts < 0 || opts.voltage <= 0 || len(opts.feeds) == 0 {
-		return fmt.Errorf("--watts and --voltage must be positive and --feeds must name at least one feed")
+	if err := opts.validateRackFlags(); err != nil {
+		return err
+	}
+	if opts.drawPercent < 0 || opts.drawPercent > 100 {
+		return fmt.Errorf("--draw-percent must be between 0 and 100")
+	}
+	drawDefaults, err := parseDrawDefaults(opts.drawDefaults)
+	if err != nil {
+		return err
 	}
 
 	dataset, err := loadScanDataset(utils.NewDiscardLogger())
 	if err != nil {
 		return err
 	}
-	report := checkRackPower(dataset, opts)
+	var lib *loader.ReferenceLibrary
+	if root := resolveTypeLibrary(); root != "" {
+		if lib, err = loader.LoadReferenceLibrary(root, makersInUse(dataset)); err != nil {
+			logger.Error("Failed to read the library", err)
+			return err
+		}
+	}
+	// What the scan measures is read once: writing feeds and draw does not
+	// change which devices a scan source selects.
+	scanned, scanNote := scanCoverage(dataset)
+	ctx := drawContext{scanned: scanned, scanNote: scanNote, lib: lib, defaults: drawDefaults}
+	report := checkRackPower(dataset, opts, ctx)
 	out := utils.DefaultOutput()
 
 	if opts.write {
 		var written []string
-		if len(report.rackGaps) > 0 && opts.watts == 0 {
-			written = append(written, "  ✗ racks: not written; say what each feed delivers with --watts")
+		if len(report.rackGaps) > 0 && !opts.sized() {
+			written = append(written, "  ✗ racks: not written; say what each feed delivers with --watts or --amperage")
 		} else {
 			edits, err := writePowerLines(report.rackPlans())
 			if err != nil {
@@ -117,7 +171,7 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 				if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
 					return err
 				}
-				report = checkRackPower(dataset, opts)
+				report = checkRackPower(dataset, opts, ctx)
 			}
 		}
 		edits, err := writePowerLines(report.devicePlans())
@@ -131,7 +185,20 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 			if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
 				return err
 			}
-			report = checkRackPower(dataset, opts)
+			report = checkRackPower(dataset, opts, ctx)
+		}
+		// The draw, for the devices on feeds now, those just written included.
+		lines, changed, err = report.draw.writeDraw()
+		written = append(written, lines...)
+		if err != nil {
+			logger.Error("Failed to write an inventory file", err)
+			return err
+		}
+		if changed {
+			if dataset, err = loadScanDataset(utils.NewDiscardLogger()); err != nil {
+				return err
+			}
+			report = checkRackPower(dataset, opts, ctx)
 		}
 		printWritten(out, written)
 	}
@@ -162,11 +229,13 @@ type rackPowerReport struct {
 	noPSU, waiting []string
 	// filePop is the number of racks or devices each file declares.
 	filePop map[string]int
+	// draw is the third step: the draw of the devices on feeds.
+	draw *drawCheck
 }
 
 // checkRackPower finds the racks without a power block and the devices with
 // PSUs that do not say which feeds they are on.
-func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
+func checkRackPower(ds loader.Dataset, opts rackPowerOptions, ctx drawContext) *rackPowerReport {
 	r := &rackPowerReport{opts: opts, racks: len(ds.Racks), filePop: map[string]int{}}
 
 	for _, rack := range ds.Racks {
@@ -188,14 +257,46 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
 	for _, dt := range ds.DeviceTypes {
 		deviceTypes[dt.Slug] = dt
 	}
+	// The PDUs of each rack, by name: a device with power outlets. They are
+	// looked at though passive hardware is not, which is where they are
+	// often filed.
+	pdu := func(d *models.DeviceConfig) bool {
+		var modules []*models.ModuleType
+		for _, m := range d.Modules {
+			if mt := moduleTypes.byRef[m.ModuleTypeSlug]; mt != nil {
+				modules = append(modules, mt)
+			}
+		}
+		return isPDU(deviceTypes[d.DeviceTypeSlug], modules)
+	}
+	pdusOf := map[*models.Rack][]string{}
+	for _, d := range ds.Devices {
+		if d.RackSlug == "" || d.ParentDevice != "" || !pdu(d) {
+			continue
+		}
+		if rack := findRack(ds.Racks, d); rack != nil {
+			pdusOf[rack] = append(pdusOf[rack], d.Name)
+		}
+	}
+	for _, names := range pdusOf {
+		sort.Slice(names, func(i, j int) bool { return naturalLess(names[i], names[j]) })
+	}
+
+	// onFeeds are the devices on a feed or behind a PDU, or proposed to be:
+	// the draw step looks at those.
+	var onFeeds []*models.DeviceConfig
 	for _, d := range ds.Devices {
 		file := ds.Origins[any(d)].File
 		r.filePop["device\x00"+file]++
-		if isPassive(ds, d) || d.RackSlug == "" {
+		isPDU := pdu(d)
+		if (isPassive(ds, d) && !isPDU) || d.RackSlug == "" {
 			continue
 		}
-		if d.Power != nil && len(d.Power.Feeds) > 0 {
+		if d.Power.Cabled() {
 			r.fed++
+			if !isPDU {
+				onFeeds = append(onFeeds, d)
+			}
 			continue
 		}
 		hasPSU := hasPowerPorts(d, deviceTypes[d.DeviceTypeSlug], moduleTypes)
@@ -209,24 +310,125 @@ func checkRackPower(ds loader.Dataset, opts rackPowerOptions) *rackPowerReport {
 			}
 		case !hasPSU:
 			r.noPSU = append(r.noPSU, d.Name)
+		case isPDU:
+			// The PDUs of a rack on its feeds in turn: the first PDU's first
+			// inlet on the first feed, the second PDU's on the second.
+			at := slices.Index(pdusOf[rack], d.Name)
+			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
+				line: "power: { feeds: " + flowList(rotate(rack.Power.Feeds, at)) + " }"})
+		case len(pdusOf[rack]) > 0:
+			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
+				line: "power: { pdus: " + flowList(pdusOf[rack]) + " }"})
+			onFeeds = append(onFeeds, d)
 		default:
 			r.deviceGaps = append(r.deviceGaps, powerGap{name: d.Name, file: file,
 				line: "power: { feeds: " + flowList(rack.Power.Feeds) + " }"})
+			onFeeds = append(onFeeds, d)
 		}
 	}
 	sort.Strings(r.noPSU)
 	sort.Strings(r.waiting)
+	r.draw = checkDraw(ds, onFeeds, ctx, opts.drawPercent)
 	return r
 }
 
-// rackPowerLine is the power block a rack without one is proposed.
-func rackPowerLine(panel string, opts rackPowerOptions) string {
-	watts := "TODO"
-	if opts.watts > 0 {
-		watts = strconv.Itoa(opts.watts)
+// rotate returns the list started at its at-th entry: the feeds of the
+// at-th PDU of a rack.
+func rotate(list []string, at int) []string {
+	if len(list) == 0 || at <= 0 {
+		return list
 	}
-	return fmt.Sprintf("power: { panel: %q, feeds: %s, voltage: %d, watts: %s }",
-		panel, flowList(opts.feeds), opts.voltage, watts)
+	at %= len(list)
+	return append(append([]string{}, list[at:]...), list[:at]...)
+}
+
+// naturalLess orders names with the number at their end as a number:
+// pdu-2 before pdu-10.
+func naturalLess(a, b string) bool {
+	ai, bi := len(a), len(b)
+	for ai > 0 && a[ai-1] >= '0' && a[ai-1] <= '9' {
+		ai--
+	}
+	for bi > 0 && b[bi-1] >= '0' && b[bi-1] <= '9' {
+		bi--
+	}
+	if a[:ai] != b[:bi] || ai == len(a) || bi == len(b) || len(a)-ai > 9 || len(b)-bi > 9 {
+		return a < b
+	}
+	an, _ := strconv.Atoi(a[ai:])
+	bn, _ := strconv.Atoi(b[bi:])
+	if an != bn {
+		return an < bn
+	}
+	return a < b
+}
+
+// rackPowerLine is the power block a rack without one is proposed.
+// Fields left at their default are not written: the block says only what
+// was chosen.
+func rackPowerLine(panel string, opts rackPowerOptions) string {
+	fields := []string{
+		fmt.Sprintf("panel: %q", panel),
+		"feeds: " + flowList(opts.feeds),
+		fmt.Sprintf("voltage: %d", opts.voltage),
+	}
+	if opts.phase != "" {
+		fields = append(fields, fmt.Sprintf("phase: %q", opts.phase))
+	}
+	if opts.supply != "" {
+		fields = append(fields, fmt.Sprintf("supply: %q", opts.supply))
+	}
+	switch {
+	case opts.amperage > 0:
+		fields = append(fields, "amperage: "+strconv.Itoa(opts.amperage))
+	case opts.watts > 0:
+		fields = append(fields, "watts: "+strconv.Itoa(opts.watts))
+	default:
+		fields = append(fields, "watts: TODO")
+	}
+	if opts.maxUtilization > 0 {
+		fields = append(fields, "max_utilization: "+strconv.Itoa(opts.maxUtilization))
+	}
+	return "power: { " + strings.Join(fields, ", ") + " }"
+}
+
+// sized reports whether the flags say what a feed delivers.
+func (o rackPowerOptions) sized() bool {
+	return o.watts > 0 || o.amperage > 0
+}
+
+// validateRackFlags checks the flags as the YAML they become is checked, so
+// --write never writes a block the next run refuses.
+func (o rackPowerOptions) validateRackFlags() error {
+	var errs []string
+	if o.voltage <= 0 {
+		errs = append(errs, "--voltage must be a positive number of volts")
+	}
+	if len(o.feeds) == 0 {
+		errs = append(errs, "--feeds must name at least one feed")
+	}
+	if o.watts < 0 || o.amperage < 0 {
+		errs = append(errs, "--watts and --amperage must be positive")
+	}
+	if o.watts > 0 && o.amperage > 0 {
+		errs = append(errs, "set --watts or --amperage, not both: each is what one feed delivers")
+	}
+	if o.phase != "" && !slices.Contains(models.FeedPhases, o.phase) {
+		errs = append(errs, fmt.Sprintf("--phase %q: one of %s", o.phase, strings.Join(models.FeedPhases, ", ")))
+	}
+	if o.supply != "" && !slices.Contains(models.FeedSupplies, o.supply) {
+		errs = append(errs, fmt.Sprintf("--supply %q: one of %s", o.supply, strings.Join(models.FeedSupplies, ", ")))
+	}
+	if o.supply == "dc" && o.phase == models.PhaseThree {
+		errs = append(errs, "--supply dc is single-phase: NetBox refuses a three-phase DC feed")
+	}
+	if o.maxUtilization < 0 || o.maxUtilization > 100 {
+		errs = append(errs, "--max-utilization is a percentage from 1 to 100")
+	}
+	if len(errs) > 0 {
+		return errors.New(strings.Join(errs, "; "))
+	}
+	return nil
 }
 
 func flowList(items []string) string {
@@ -278,13 +480,17 @@ type powerFilePlan struct {
 }
 
 func (r *rackPowerReport) rackPlans() []powerFilePlan {
-	comment := fmt.Sprintf("# Power: a default written by `rackpower --write`, %d W per feed. Correct it on the racks that differ.", r.opts.watts)
+	size := fmt.Sprintf("%d W", r.opts.watts)
+	if r.opts.amperage > 0 {
+		size = fmt.Sprintf("%d A", r.opts.amperage)
+	}
+	comment := fmt.Sprintf("# Power: a default written by `rackpower --write`, %s per feed. Correct it on the racks that differ.", size)
 	return r.filePlans(r.rackGaps, "rack", comment)
 }
 
 func (r *rackPowerReport) devicePlans() []powerFilePlan {
 	return r.filePlans(r.deviceGaps, "device",
-		"# Power ports to the rack's feeds in turn (the first to the first feed), written by `rackpower --write`.")
+		"# Power ports to the rack's feeds, or its PDUs, in turn (the first to the first), written by `rackpower --write`.")
 }
 
 func (r *rackPowerReport) filePlans(gaps []powerGap, kind, comment string) []powerFilePlan {
@@ -395,9 +601,27 @@ func addPowerLines(content []byte, plans []powerPlan, total int) ([]byte, []powe
 				index = i
 			}
 		}
+		if index < 0 {
+			// An entry written on one line takes the block inside its braces.
+			if e := f.oneLineEntry(p.name); e != nil {
+				switch {
+				case hasKey(e, "power"):
+					edit.skipped = "it has a power block already; add the fields to it by hand"
+				default:
+					out := addToOneLineEntry(f.lines, e, p.line, p.comment)
+					if next, ok := checkedInventory(out, len(f.entries)); out != nil && ok && oneLineHasPower(next, p.name) {
+						current, updated = next, next
+					} else {
+						edit.skipped = "the file's layout does not take the line; add it by hand"
+					}
+				}
+				edits = append(edits, edit)
+				continue
+			}
+		}
 		switch {
 		case index < 0:
-			edit.skipped = "its entry is not written one field per line (or its name is a range); add the line by hand"
+			edit.skipped = "its entry's name is not written out (a range?); add the line by hand"
 		case hasKey(f.entries[index], "power"):
 			edit.skipped = "it has a power block already; add the fields to it by hand"
 		default:
@@ -411,6 +635,18 @@ func addPowerLines(content []byte, plans []powerPlan, total int) ([]byte, []powe
 		edits = append(edits, edit)
 	}
 	return updated, edits
+}
+
+// oneLineHasPower reports whether the file's entry named name now has a
+// power key: the check that an insertion into a one-line entry landed where
+// it was meant to.
+func oneLineHasPower(content []byte, name string) bool {
+	f, err := parseInventory(content)
+	if err != nil {
+		return false
+	}
+	e := f.oneLineEntry(name)
+	return e != nil && hasKey(e, "power")
 }
 
 // addKeyLine adds one `key: value` line, under its comment, at the end of the
@@ -450,19 +686,19 @@ func (r *rackPowerReport) render(w io.Writer) {
 		fmt.Fprintf(w, "  ✓ power declared: %s\n", plural(r.withPower, "rack"))
 	}
 	renderPowerGaps(w, r.rackGaps, "rack", "no power block")
-	if len(r.rackGaps) > 0 && r.opts.watts == 0 {
-		fmt.Fprintln(w, "    Replace TODO with what each feed delivers, or pass --watts.")
+	if len(r.rackGaps) > 0 && !r.opts.sized() {
+		fmt.Fprintln(w, "    Replace TODO with what each feed delivers, or pass --watts or --amperage.")
 	}
 	if r.racks == 0 {
 		fmt.Fprintln(w, "  No racks declared.")
 	}
 	fmt.Fprintln(w)
 
-	fmt.Fprintln(w, "2. Devices: which feeds the power ports are cabled to")
+	fmt.Fprintln(w, "2. Devices: which feeds or PDUs the power ports are cabled to")
 	if r.fed > 0 {
-		fmt.Fprintf(w, "  ✓ power.feeds declared: %s\n", plural(r.fed, "device"))
+		fmt.Fprintf(w, "  ✓ power.feeds or power.pdus declared: %s\n", plural(r.fed, "device"))
 	}
-	renderPowerGaps(w, r.deviceGaps, "device", "no power.feeds")
+	renderPowerGaps(w, r.deviceGaps, "device", "no power.feeds or power.pdus")
 	if len(r.waiting) > 0 {
 		fmt.Fprintf(w, "  … waiting for their rack's power block: %s: %s\n",
 			plural(len(r.waiting), "device"), shortList(r.waiting, 6))
@@ -473,8 +709,10 @@ func (r *rackPowerReport) render(w io.Writer) {
 	}
 	fmt.Fprintln(w)
 
-	if len(r.rackGaps)+len(r.deviceGaps)+len(r.waiting) == 0 {
-		fmt.Fprintln(w, "Nothing to add: every rack declares its power and every device with PSUs its feeds.")
+	r.draw.render(w)
+
+	if len(r.rackGaps)+len(r.deviceGaps)+len(r.waiting) == 0 && !r.draw.open() {
+		fmt.Fprintln(w, "Nothing to add: every rack declares its power, every device with PSUs its feeds, and every device on a feed has a draw or is scanned.")
 	}
 }
 

@@ -12,11 +12,6 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// feedFullUtilization is the max_utilization a feed is created with. NetBox
-// multiplies a feed's volts and amperes by it, and defaults it to 80; the
-// YAML declares what a feed delivers, so nothing is taken off.
-const feedFullUtilization = 100
-
 const (
 	typePowerFeed = "dcim.powerfeed"
 	typePowerPort = "dcim.powerport"
@@ -54,15 +49,19 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 	for _, feed := range p.Feeds {
 		name := models.FeedName(rack.Name, feed)
 		payload := map[string]interface{}{
-			"power_panel":     panelID,
-			"rack":            rackID,
-			"name":            name,
-			"voltage":         p.Voltage,
-			"amperage":        amperage,
-			"max_utilization": feedFullUtilization,
+			"power_panel": panelID,
+			"rack":        rackID,
+			"name":        name,
+			"voltage":     p.Voltage,
+			"amperage":    amperage,
+			// NetBox defaults it to 80; the YAML says it, 100 when left out.
+			"max_utilization": p.Utilization(),
 		}
 		if p.Phase != "" {
 			payload["phase"] = p.Phase
+		}
+		if p.Supply != "" {
+			payload["supply"] = p.Supply
 		}
 		if _, err := fr.client.Apply("dcim", "power-feeds",
 			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {
@@ -107,10 +106,12 @@ type feedCable struct {
 // it is. A port cabled to something that is not a feed, a PDU outlet for one,
 // is reported and left alone: that cabling is more exact than a feed list.
 func (dr *DeviceReconciler) reconcileFeedCables() error {
-	if len(dr.feedWishes) == 0 {
+	if len(dr.feedWishes) == 0 && len(dr.offFeeds) == 0 {
 		return nil
 	}
-	dr.logger.Info("Cabling the power ports of %d devices to their rack's feeds...", len(dr.feedWishes))
+	if len(dr.feedWishes) > 0 {
+		dr.logger.Info("Cabling the power ports of %d devices to their rack's feeds...", len(dr.feedWishes))
+	}
 
 	feedsByRack := map[int]map[string]client.Object{} // rack ID → feed name → feed
 	cables := map[int]*feedCable{}                    // feed ID → its cable
@@ -226,11 +227,29 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				peer, _ := peers[0].(map[string]interface{})
 				if peerType != typePowerFeed {
 					peerName, _ := peer["name"].(string)
-					dr.logger.Warning("%s %s is cabled to %s, not to a power feed; left as it is (power.feeds would put it on %s)",
-						device.Name, portName(port), strings.TrimSpace(peerName), feedName)
-					continue
-				}
-				if current := utils.GetIDFromObject(peer); current != target.feedID {
+					// An outlet cable the sync made is what power.pdus put
+					// there, and the device declares feeds now: it comes off.
+					// Any other cabling is left alone.
+					cableID := utils.GetIDFromObject(port["cable"])
+					moved := false
+					if peerType == typePowerOutlet && cableID != 0 {
+						// A cable that cannot be read is not known to be the
+						// sync's, and is left alone like any other.
+						cable, err := dr.client.Get("dcim", "cables", cableID)
+						if managed := dr.client.ManagedTagID(); err == nil && (managed == 0 || cableHasTag(cable, managed)) {
+							if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
+								return fmt.Errorf("failed to take %s %s off outlet %s: %w", device.Name, portName(port), strings.TrimSpace(peerName), err)
+							}
+							dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+							moved = true
+						}
+					}
+					if !moved {
+						dr.logger.Warning("%s %s is cabled to %s, not to a power feed; left as it is (power.feeds would put it on %s)",
+							device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+						continue
+					}
+				} else if current := utils.GetIDFromObject(peer); current != target.feedID {
 					// On another feed: take it off there first. The peer as a
 					// link peer carries no cable, so read the feed.
 					other, err := dr.client.Get("dcim", "power-feeds", current)
@@ -249,12 +268,30 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		}
 	}
 
+	// The ports planPDUCables moves from a feed to a PDU come off the feed.
+	offIDs := make([]int, 0, len(dr.offFeeds))
+	for portID := range dr.offFeeds {
+		offIDs = append(offIDs, portID)
+	}
+	sort.Ints(offIDs)
+	for _, portID := range offIDs {
+		feed, err := dr.client.Get("dcim", "power-feeds", dr.offFeeds[portID])
+		if err != nil {
+			return fmt.Errorf("failed to read the power feed of power port %d: %w", portID, err)
+		}
+		fc, err := loadCable(feed)
+		if err != nil {
+			return err
+		}
+		delete(fc.want, portID)
+	}
+
 	// A port of a device this run reconciled is only where its YAML put it
 	// above: one still on a feed it was not put on comes off.
 	for _, id := range order {
 		fc := cables[id]
 		for portID := range fc.had {
-			if dr.reconciled[fc.owner[portID]] && !undecided[portID] && !dr.feedPorts[portID] {
+			if dr.reconciled[fc.owner[portID]] && !undecided[portID] && !dr.feedPorts[portID] && !dr.stayOnFeed[portID] {
 				delete(fc.want, portID)
 			}
 		}

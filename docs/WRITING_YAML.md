@@ -537,9 +537,9 @@ git clone --depth 1 https://github.com/netbox-community/devicetype-library ../de
    is a guess and what it rests on.
 3. **Module types.** Once devices install a PSU module type the repository
    does not declare, `psu --library … --write` copies its file from the
-   library. The XE9680's 2800 W PSU is not in the library; it is declared in
-   `definitions/module_types/psu-guessed.yaml` instead, as a guess to check
-   (2800 W, C20 inlet, no part number yet).
+   library. A PSU the library lacks but the [power defaults](#power-defaults)
+   declare (the XE9680's 2800 W one in the shipped file) is written to
+   `definitions/module_types/psu-guessed.yaml` instead, as a guess to check.
 
 `--write` does all three steps in one run and prints what it added; look at
 it with `git diff` before committing. A guessed PSU is a starting point, not
@@ -599,7 +599,7 @@ items:
   - { name: "rack-a02", slug: "rack-a02", power: { watts: 22000 } }   # the rack that differs
   - name: "rack-a03"                                                   # a known circuit
     slug: "rack-a03"
-    power: { voltage: 400, phase: "three-phase", amperage: 32 }
+    power: { voltage: 400, phase: "three-phase", amperage: 32, max_utilization: 80 }
 ```
 
 ```yaml
@@ -622,12 +622,17 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
   * **NetBox stores volts and whole amperes.** `watts` is converted with the
     declared `voltage` (and `phase`): 15000 W at 230 V is 65 A, which NetBox
     shows as 14950 W. When you know the circuit, declare `amperage` instead of
-    `watts` and the feed is exact. The feed's `max_utilization` is set to 100,
-    so it delivers what you declared (NetBox's own default would take 20 %
-    off).
-  * **Everything is declared.** `panel`, `feeds`, `voltage` and one of `watts`
-    or `amperage` are required; only `phase` may be left out, and is then
-    NetBox's default, single-phase. A rack's own `power:` is merged with
+    `watts` and the feed is exact.
+  * **`max_utilization` is the derating.** The share of the circuit that may
+    be drawn, in percent: `{ amperage: 32, max_utilization: 80 }` is a 32 A
+    breaker loaded to 80 %, which NetBox shows as 5888 W at 230 V. Left out,
+    it is 100, so the feed delivers what you declared (NetBox's own default
+    would take 20 % off). With `watts`, the amperage is sized so NetBox still
+    shows the watts after the derating.
+  * **`supply` is `ac` or `dc`.** Left out, AC. A DC feed is single-phase.
+  * **What is required.** `panel`, `feeds`, `voltage` and one of `watts`
+    or `amperage`. `phase`, `supply` and `max_utilization` may be left out
+    and are then NetBox's single-phase and AC, and 100 %. A rack's own `power:` is merged with
     the one in `defaults` field by field, so it names only what differs;
     `watts` and `amperage` replace each other.
   * **A device names feeds its rack has.** `power.feeds` on a device whose
@@ -643,16 +648,47 @@ panel whose feeds would get the same name (rack `R01` with feed `A-1` and rack
     is reported and left alone. The power panels, feeds and cables carry the
     `gitops` tag and are removed by a `--prune` sync once the YAML no longer
     declares them.
+  * **Behind PDUs.** A device behind PDUs names them instead of feeds, and
+    each PDU names the feeds its inlets are on:
+
+    ```yaml
+    # inventory/hardware/passive/pdus.yaml
+    devices:
+      - { name: "pdu-a01-a", device_type: "apc-ap8941", rack: "rack-a01", power: { feeds: ["A"] } }
+      - { name: "pdu-a01-b", device_type: "apc-ap8941", rack: "rack-a01", power: { feeds: ["B"] } }
+    # inventory/hardware/active/servers.yaml
+    defaults:
+      power: { pdus: ["pdu-a01-a", "pdu-a01-b"] }   # PSU-1 to PDU A, PSU-2 to PDU B
+    ```
+
+    The sync cables each port to the first free outlet of its PDU, outlets
+    in the order of their names, with one cable per port. A port already on
+    an outlet of the PDU it is given stays where it is, so the outlets do
+    not shift from one sync to the next. A port moves from a feed to a PDU
+    when the list changes. A port on another PDU's outlet moves only when the
+    sync made that cable; one cabled by hand is reported and left. A PDU is
+    any device with power outlets. Its inlet keeps no `maximum_draw` or
+    `allocated_draw`, which NetBox would otherwise copy from the device type:
+    with neither, NetBox adds up what is plugged into the outlets, and the
+    rack counts it. A PDU whose `power:` declares a draw keeps that. `power.pdus`
+    naming a device that is not declared (`unknown-pdu`) or has no outlets
+    (`pdu-without-outlets`) is an error; a PDU in another rack is a warning.
   * **Utilisation needs an allocated draw.** NetBox adds up `allocated_draw`,
     which `scan` measures or the device's `power:` block declares. Until one
     of them has run, a rack shows its feeds at 0 %. `scan --write-power` (or
     the `idrac_scan` CI job) writes the measured draw into the device's
-    `power:` block.
+    `power:` block. For a device no scan reaches, `rackpower --write`
+    proposes one (see below).
 
 #### Adding rack power step by step
 
 `netbox-gitops rackpower` names the racks without a `power:` block and the
-devices with PSUs that declare no feeds, with the line each lacks:
+devices with PSUs that declare neither feeds nor PDUs, with the line each
+lacks. In a rack with PDUs it proposes the chain: each PDU on the rack's
+feeds in turn (the first PDU's inlet on feed A, the second's on B, by the
+order of their names), and every other device with PSUs behind the PDUs. A
+rack without PDUs has its devices on the feeds. PDUs are included though
+they are often filed as passive hardware:
 
 ```bash
 ./netbox-gitops rackpower --watts 15000
@@ -672,15 +708,103 @@ know; `--voltage` (230), `--feeds` (A,B) and `--panel` (the rack's site) have
 defaults, and all four end up written in the YAML, where you can read and
 change them. `--write` inserts the lines under a comment saying where they
 come from: into the file's `defaults:` when every rack (or device) of the
-file lacks the same line, else into each entry. An entry it cannot edit, one
-written on a single line or one that has a `power:` block already, is named
-with the line to add by hand. Devices without PSUs in the YAML are left out:
-run [`psu`](#adding-psus-step-by-step) first. Passive hardware is never
-included.
+file lacks the same line, else into each entry. An entry written on one line
+(`- { name: "pdu-a" }`) takes the block inside its braces, the comment on a
+line above it; the draw goes in the same way. An entry that has a `power:`
+block already is named with the line to add by hand. Devices without PSUs
+in the YAML are left out: run [`psu`](#adding-psus-step-by-step) first.
+Passive hardware is left out too, except PDUs.
 
 The values are a starting point. When a rack turns out to have other feeds,
 change its `power:`; when a server is on other feeds, change its
 `power.feeds`; nothing else has to be rewritten.
+
+The third step is the draw. NetBox counts a port on a feed that has no
+`allocated_draw` as 0 W, so a rack whose devices declare none shows 0 %
+however full it is. For each device on a feed whose YAML declares no
+`allocated_draw`, the most exact value there is is taken:
+
+1. **The scan.** A device a scan source in `collectors.yaml` reaches gets
+   nothing here: `scan --write-power` (the `idrac_scan` job) proposes what
+   its BMC measures. A guess is never written for it, because once in the
+   YAML the guess would win over the measurement.
+2. **Its type's typical draw.** A device or PSU module type that gives its
+   power ports an `allocated_draw` (the library has one for many switches:
+   310 W per PSU of an S5248F-ON) needs nothing written; the sync fills it
+   into ports that have none.
+3. **The library's typical draw.** With `--library`, the same from the
+   library's entry for the type when the repository's type lacks it.
+4. **A default you give.** `--draw-default storage=550` (repeatable, or
+   comma-separated) is the draw per power port of every device of that
+   role or device type slug; a device type's wins over a role's. This is
+   for hardware the library has no figure for, storage systems mostly:
+   take the value from the data sheet.
+5. **A share of the PSU rating.** `--draw-percent` (50) of the
+   `maximum_draw` of a power port, written under a comment that calls it a
+   guess. Server PSUs carry only their rating in the library, so this is
+   what most servers no scan reaches get. The share is per port, as the
+   scan's value is: 50 % of a 1400 W PSU is 700 W on each port.
+
+PDUs are left out: their load is what is plugged into them. A device with
+neither a draw nor a rating is named.
+
+Storage systems come in through `psu`: a parent chassis is looked at though
+it has no interfaces of its own. Matched to the library (under its current
+name, with the [power defaults](#power-defaults)' `model_aliases`), it gets
+the PSU bays the library gives it. The library has no PSU module for
+storage, so a chassis gets the PSU the power defaults name for it (the
+shipped file has one for the PowerScale / Isilon A300, carrying Dell's
+figures for the chassis), else a fixed power port per bay, without a rating,
+whose draw is then the `--draw-default` for its role or type. A `collectors.yaml` that cannot be
+read leaves the step unchecked rather than guessing.
+
+```
+3. Draw: what NetBox adds up for each device on a feed
+  ✓ typical draw from their device or module type: 3 devices: leaf-01, leaf-02, leaf-03
+  … measured by `scan` (run idrac_scan): 24 devices: srv-01, srv-02, ...
+  ✗ no draw, a guess at 50 % of the PSU rating: 1 device
+        lab-srv-01: allocated_draw: 700 (PSU 7DWXY)
+```
+
+The guess goes into the device's own `power:` block, next to its feeds.
+Replace it with a measurement when you have one.
+
+#### Power defaults
+
+What `psu`, `rackpower` and `scan` know about hardware beyond the YAML and
+the library is data, in `definitions/power_defaults.yaml`; no model is built
+into the tool. Without the file, only the YAML and the library are used.
+Copy `example/definitions/power_defaults.yaml` to start from:
+
+```yaml
+psus:              # PSUs the library lacks, and the hardware they ship in
+  - model: "PowerScale A300 PSU"
+    manufacturer: "Dell"
+    power_ports:
+      - { name: "PSU-{module}", maximum_draw: 1230, allocated_draw: 1070 }
+    ships_in: ["PowerScale A300"]       # device type models or slugs
+usual_psus:        # the usual PSU of a line, by the start of the model name
+  - { model_prefix: "PowerEdge", module_type: "7DWXY" }
+psu_counts:        # PSU bays for a model the library lacks, if not two
+  "PowerEdge XE9680": 6
+model_aliases:     # older names; "" drops a word naming the form
+  isilon: "powerscale"
+  chassis: ""
+```
+
+* **`psus`** are module types, written as in `definitions/module_types/`,
+  plus `ships_in`. For a type in `ships_in` that installs no PSU yet,
+  `psu --write` proposes this one and declares it in
+  `definitions/module_types/psu-guessed.yaml`. An `allocated_draw` on its
+  port is the typical draw the sync fills in and `rackpower` counts.
+* **`usual_psus`** name a module type in the repository or the library.
+* A model in `ships_in` or `psu_counts` matches a device type's model with
+  punctuation ignored and under `model_aliases`, or its slug.
+
+To add hardware, add an entry in a merge request: a new storage system with
+its PSU and the draw from its data sheet, or a server line's usual PSU.
+Unknown keys and impossible values (an `allocated_draw` over the
+`maximum_draw`) are errors that name the file.
 
 ## Step 3: Configure Switch Ports & VLANs
 

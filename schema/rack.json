@@ -266,6 +266,10 @@
           },
           "type": "array"
         },
+        "max_utilization": {
+          "description": "Share of the circuit that may be drawn, in percent: 80 for the usual derating of a breaker. Left out, 100. With watts, the feed is sized so NetBox still shows the watts.",
+          "type": "integer"
+        },
         "panel": {
           "description": "Name of the power panel the feeds come from; created at the rack's site.",
           "type": "string"
@@ -275,6 +279,14 @@
           "enum": [
             "single-phase",
             "three-phase"
+          ],
+          "type": "string"
+        },
+        "supply": {
+          "description": "ac (NetBox's default when left out) or dc. A dc feed is single-phase.",
+          "enum": [
+            "ac",
+            "dc"
           ],
           "type": "string"
         },
@@ -311,6 +323,10 @@
           },
           "type": "array"
         },
+        "max_utilization": {
+          "description": "Share of the circuit that may be drawn, in percent: 80 for the usual derating of a breaker. Left out, 100. With watts, the feed is sized so NetBox still shows the watts.",
+          "type": "integer"
+        },
         "panel": {
           "description": "Name of the power panel the feeds come from; created at the rack's site.",
           "type": "string"
@@ -320,6 +336,14 @@
           "enum": [
             "single-phase",
             "three-phase"
+          ],
+          "type": "string"
+        },
+        "supply": {
+          "description": "ac (NetBox's default when left out) or dc. A dc feed is single-phase.",
+          "enum": [
+            "ac",
+            "dc"
           ],
           "type": "string"
         },

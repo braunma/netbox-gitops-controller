@@ -14,6 +14,17 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **The propose jobs push to `CI_SERVER_URL`.** They pushed to
+  `https://${CI_SERVER_HOST}/…`, which a self-hosted GitLab on another port
+  or on plain http does not answer.
+- **Nothing in the propose jobs is hardcoded.** The commit and push they
+  each repeated is one shell function (`.propose_git`), and what it wrote in
+  as literals is now a variable with the old value as default:
+  `GITOPS_BOT_NAME`, `GITOPS_BOT_EMAIL`, `GITOPS_PUSH_USER`,
+  `GITOPS_MR_TARGET`. `rack_defaults` takes `RACK_FEED_VOLTAGE`,
+  `RACK_FEEDS` and `RACK_POWER_PANEL` besides the watts, and both library
+  jobs `DEVICETYPE_LIBRARY_REF`.
+
 - **`export` and `tidy` no longer put objects into a parked file.** A file an
   ignore pattern matches (`_*.yaml`, `--ignore-file`, `IGNORED_FILES`) counted
   as the file that "holds a kind", so objects were added or sorted into a file
@@ -71,6 +82,67 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **`rackpower` proposes the draw, so a rack's utilisation is complete.**
+  NetBox counts a power port without `allocated_draw` as 0 W, and only
+  `scan` gave one, so devices no BMC scan reaches (switches, storage,
+  servers outside every scan source) never counted. A third step now gives
+  every device on a feed that declares no draw the most exact value there
+  is: nothing for a device a scan source reaches (the scan measures it),
+  nothing where its type gives a typical draw (the sync fills it), else the
+  library's typical draw (`--library`), else `--draw-percent` (default 50)
+  of its PSU rating, written under a comment calling it a guess. PDUs are
+  left out. `--write` puts the value into the device's own `power:` block.
+- **Storage systems count in the rack's power.** `psu` looks at a parent
+  chassis though it has no interfaces, matches it to the library under its
+  current name (Isilon to PowerScale, "Chassis" dropped) and gives it the
+  library's PSU bays and the PSU the power defaults name for it (shipped
+  for the PowerScale / Isilon A300, with Dell's figures for the chassis:
+  allocated 1070 W, maximum 1230 W), so the sync fills its draw. A chassis
+  with no PSU named gets a fixed power port per bay, so it has ports to
+  cable. `rackpower
+  --draw-default <role or device type>=<watts>` (CI: `RACK_DRAW_DEFAULTS`)
+  gives such hardware its draw from the data sheet.
+- **Power defaults are data: `definitions/power_defaults.yaml`.** The PSUs
+  the library lacks and the hardware they ship in (`psus`), the usual PSU
+  of a server line (`usual_psus`), the PSU count of a model the library
+  lacks (`psu_counts`) and older product names (`model_aliases`) were
+  tables in the code; `psu`, `rackpower` and `scan` now read them from the
+  file. Without it, only the YAML and the library are used.
+  **Upgrade:** copy `example/definitions/power_defaults.yaml` to
+  `definitions/` to keep proposing the XE9680's 2800 W PSU, six bays for
+  it, and `7DWXY` for PowerEdge servers.
+- **Every power feed field can be declared and proposed.** A rack's
+  `power:` takes `max_utilization` (the derating, in percent; default 100
+  as before) and `supply` (`ac`/`dc`); a three-phase DC feed is refused, as
+  NetBox does. `rackpower` writes all of them: `--amperage` (instead of
+  `--watts`), `--phase`, `--supply` and `--max-utilization`, and so does
+  `rack_defaults` with `RACK_FEED_AMPERAGE`, `RACK_FEED_PHASE`,
+  `RACK_FEED_SUPPLY` and `RACK_FEED_MAX_UTILIZATION`. With `watts` and a
+  derating, the feed is sized so NetBox still shows the watts.
+- **PDUs in the power chain: `power.pdus`.** A device names the PDUs its
+  power ports are cabled to, in turn, as it names feeds; the sync cables
+  each port to the first free outlet of its PDU and leaves a port that is
+  on the right PDU already where it is. A PDU (any device with power
+  outlets) names the feeds of its inlets. `rackpower` proposes the chain
+  for a rack with PDUs: the PDUs on the feeds in turn, the second PDU on
+  the second feed, and every other device behind the PDUs; PDUs filed as
+  passive hardware are included. Lint: `unknown-pdu`, `pdu-without-outlets`
+  (errors) and `pdu-in-another-rack` (warning).
+- **A PDU's inlet no longer blocks the rack's utilisation.** The sync
+  copied the device type's `maximum_draw` onto every power port, a PDU's
+  inlet included, and NetBox adds up what is plugged into a PDU only when
+  its inlet has no draw. The sync now clears the draw of a port that feeds
+  outlets, unless the PDU's YAML declares one.
+- **`rackpower --write` and `scan --write-power` write into entries written
+  on one line** (`- { name: "pdu-a" }`): the block goes inside the braces,
+  its comment on a line above. They named such an entry and wrote nothing.
+- **`rackpower` no longer takes the `pdu` role for a PDU**: a PDU is a
+  device with power outlets, whatever its role.
+- **`rack_defaults` does the whole chain in one merge request.** It clones
+  the library, runs `psu --write` and then `rackpower --library
+  --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and
+  draw. New variable `RACK_DRAW_PERCENT` (default `50`; `0` writes no
+  guess).
 - **`netbox-gitops tidy`** sorts the `imported*.yaml` files and `imported/`
   folders of an earlier export into the layout above, keeping comments and
   hand edits. It checks on a copy that the repository declares the same

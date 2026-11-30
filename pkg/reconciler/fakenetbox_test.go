@@ -260,6 +260,8 @@ var terminationStoreKeys = map[string]string{
 	"dcim.interface": "dcim/interfaces",
 	"dcim.frontport": "dcim/front-ports",
 	"dcim.rearport":  "dcim/rear-ports",
+	// Power cables: refreshPowerPeersLocked derives their link peers.
+	"dcim.poweroutlet": "dcim/power-outlets",
 }
 
 // setCableRefLocked sets (or clears, when ref is nil) the "cable" field
@@ -293,9 +295,12 @@ func (f *fakeNetBox) setCableRefLocked(cable client.Object, ref interface{}) {
 // else (seeded by a test) is left as it is.
 func (f *fakeNetBox) refreshPowerPeersLocked() {
 	for _, port := range f.store["dcim/power-ports"] {
-		if t, _ := port["link_peers_type"].(string); t == "dcim.powerfeed" {
+		if t, _ := port["link_peers_type"].(string); t == "dcim.powerfeed" || t == "dcim.poweroutlet" {
 			port["cable"], port["link_peers_type"], port["link_peers"] = nil, nil, []interface{}{}
 		}
+	}
+	for _, outlet := range f.store["dcim/power-outlets"] {
+		outlet["cable"] = nil
 	}
 	for _, feed := range f.store["dcim/power-feeds"] {
 		feed["cable"] = nil
@@ -314,6 +319,23 @@ func (f *fakeNetBox) refreshPowerPeersLocked() {
 	for _, cable := range f.store["dcim/cables"] {
 		ref := map[string]interface{}{"id": float64(utils.GetIDFromObject(cable))}
 		for _, sides := range [][2]string{{"a_terminations", "b_terminations"}, {"b_terminations", "a_terminations"}} {
+			// An outlet to a power port: NetBox nests the outlet's device in
+			// the port's link peer.
+			for _, outletID := range ids(cable, sides[0], "dcim.poweroutlet") {
+				outlet := f.findLocked("dcim/power-outlets", outletID)
+				if outlet == nil {
+					continue
+				}
+				outlet["cable"] = ref
+				for _, portID := range ids(cable, sides[1], "dcim.powerport") {
+					if port := f.findLocked("dcim/power-ports", portID); port != nil {
+						port["cable"] = ref
+						port["link_peers_type"] = "dcim.poweroutlet"
+						port["link_peers"] = []interface{}{map[string]interface{}{
+							"id": float64(outletID), "name": outlet["name"], "device": outlet["device"]}}
+					}
+				}
+			}
 			for _, feedID := range ids(cable, sides[0], "dcim.powerfeed") {
 				feed := f.findLocked("dcim/power-feeds", feedID)
 				if feed == nil {

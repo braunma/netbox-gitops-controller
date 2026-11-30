@@ -212,7 +212,7 @@ is part of.
 | Flag | Environment | Default | What it does |
 |---|---|---|---|
 | `--library <dir>` | `LIBRARY_CLONE` | none | A clone of [devicetype-library](https://github.com/netbox-community/devicetype-library): the directory holding `device-types/` and `module-types/`. Only the manufacturers of the device types in use are read. It is a reference: unlike `--devicetype-library` and `--moduletype-library`, nothing in it becomes part of the dataset or reaches NetBox. |
-| `--write` | — | off | Writes what is missing into the YAML, by inserting lines; nothing that is there is rewritten. **Device types:** the PSU bays or power ports the library has, into the type's file under `definitions/device_types/` (two PSU bays as a guess for a model the library has nothing on). **Devices:** the `modules:` lines for empty PSU bays, into the inventory file's `defaults:` when every device of the file lacks the same lines, else into each device; the module type is what the type's other devices install, or a guess. **Module types:** each PSU module type a device installs and the repository does not declare, copied from the library into `definitions/module_type_library/<Manufacturer>/` (or wherever `--moduletype-library` points); a known PSU the library lacks (the XE9680's 2800 W) is declared in `definitions/module_types/psu-guessed.yaml`. Every guess is marked as one in the output and in a comment above the lines. A file whose layout cannot take the lines is named and left alone. Review with `git diff`. |
+| `--write` | — | off | Writes what is missing into the YAML, by inserting lines; nothing that is there is rewritten. **Device types:** the PSU bays or power ports the library has, into the type's file under `definitions/device_types/` (two PSU bays as a guess for a model the library has nothing on). **Devices:** the `modules:` lines for empty PSU bays, into the inventory file's `defaults:` when every device of the file lacks the same lines, else into each device; the module type is what the type's other devices install, or a guess. **Module types:** each PSU module type a device installs and the repository does not declare, copied from the library into `definitions/module_type_library/<Manufacturer>/` (or wherever `--moduletype-library` points); a PSU the library lacks but `definitions/power_defaults.yaml` declares is written to `definitions/module_types/psu-guessed.yaml`. Every guess is marked as one in the output and in a comment above the lines. A file whose layout cannot take the lines is named and left alone. Review with `git diff`. |
 
 It exits `0` whatever it finds, and `1` when the YAML does not load or the
 library is not a clone.
@@ -232,10 +232,17 @@ sync makes of the lines.
 
 | Flag | Environment | Default | Description |
 |---|---|---|---|
-| `--watts` | — | — | What each feed of a rack without a `power:` block delivers. Required by `--write` when a rack lacks the block; without it the proposal says `watts: TODO`. |
+| `--watts` | — | — | What each feed of a rack without a `power:` block delivers. This or `--amperage` is required by `--write` when a rack lacks the block; without either the proposal says `watts: TODO`. |
+| `--amperage` | — | — | The rating of each feed of those racks in amperes, instead of `--watts`. |
 | `--voltage` | — | `230` | Voltage written for those racks. |
+| `--phase` | — | not written | `single-phase` or `three-phase`. Left out, NetBox makes the feed single-phase. |
+| `--supply` | — | not written | `ac` or `dc`. Left out, NetBox makes the feed AC. A DC feed is single-phase. |
+| `--max-utilization` | — | not written | Share of each feed that may be drawn, in percent: `80` for the usual derating of a breaker. Left out, 100. |
 | `--feeds` | — | `A,B` | Feed names written for those racks. |
 | `--panel` | — | the rack's site | Power panel name written for those racks. |
+| `--library` | `LIBRARY_CLONE` | — | A clone of the community device type library: the typical draw and the PSU ratings of its entries. |
+| `--draw-percent` | — | `50` | Share of the PSU rating proposed as the draw of a device on a feed that no scan reaches and nothing else gives a draw; `0` proposes none. |
+| `--draw-default` | — | — | `<role or device type>=<watts per port>`, repeatable or comma-separated: the draw of hardware the library gives no figure for, from its data sheet. |
 | `--write` | — | off | Inserts the missing `power:` lines: into a file's `defaults:` when every rack (or device) of the file lacks the same line, else into each entry. Nothing that is there is rewritten; an entry that cannot take the line is named. Review with `git diff`. |
 
 ### `collectors.yaml`
