@@ -389,11 +389,17 @@ func (vr *VirtualizationReconciler) reconcileVMInterfaces(vmID, siteID int, vm *
 func (vr *VirtualizationReconciler) reconcileVMMAC(ifaceID int, ifaceObj client.Object, vmName string, iface *models.VMInterfaceConfig) error {
 	mac := utils.CanonicalMAC(iface.MACAddress)
 
+	// The lookup names the interface by vminterface_id, not by
+	// assigned_object_type: some NetBox releases filter assigned_object_type
+	// by content type ID and answer the "virtualization.vminterface" label
+	// with a 400. assigned_object_id stays in the lookup as a guard, so a
+	// release that ignores vminterface_id still cannot match another
+	// interface's MAC address.
 	macObj, err := vr.client.Apply("dcim", "mac-addresses",
 		map[string]interface{}{
-			"mac_address":          mac,
-			"assigned_object_type": constants.AssignedObjectVMInterface,
-			"assigned_object_id":   ifaceID,
+			"mac_address":        mac,
+			"vminterface_id":     ifaceID,
+			"assigned_object_id": ifaceID,
 		},
 		map[string]interface{}{
 			"mac_address":          mac,

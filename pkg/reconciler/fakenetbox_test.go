@@ -106,6 +106,12 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
 		fmt.Fprint(w, `{"detail": "Not found."}`)
 
+	case r.Method == "GET" && key == "dcim/mac-addresses" && strings.Contains(r.URL.Query().Get("assigned_object_type"), "."):
+		// Some NetBox releases filter a MAC address's assigned_object_type
+		// by content type ID and reject the "app.model" label.
+		w.WriteHeader(http.StatusBadRequest)
+		fmt.Fprint(w, `{"assigned_object_type":["Select a valid choice. That choice is not one of the available choices."]}`)
+
 	case r.Method == "GET":
 		query := r.URL.Query()
 		tagSlug := query.Get("tag")
@@ -229,6 +235,16 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 				got = strconv.FormatFloat(f, 'f', -1, 64)
 			}
 			if got != want {
+				return false
+			}
+			continue
+		}
+
+		// NetBox's interface_id and vminterface_id filters on an object
+		// assigned to an interface (a MAC or IP address) match its
+		// assignment, not a field of that name.
+		if assignedType, ok := map[string]string{"interface_id": "dcim.interface", "vminterface_id": "virtualization.vminterface"}[k]; ok && obj["assigned_object_type"] != nil {
+			if obj["assigned_object_type"] != assignedType || !slices.Contains(vals, fmt.Sprintf("%v", obj["assigned_object_id"])) {
 				return false
 			}
 			continue
