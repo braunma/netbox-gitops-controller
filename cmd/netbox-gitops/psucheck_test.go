@@ -103,6 +103,7 @@ func wantLines(t *testing.T, out string, lines ...string) {
 // device with empty bays the modules its siblings install, and an undeclared
 // module type the file it is in.
 func TestPSUCheckWithLibrary(t *testing.T) {
+	useExampleDefaults(t)
 	ds := psuCheckDataset()
 	lib, err := loader.LoadReferenceLibrary(writeLibrary(t), makersInUse(ds))
 	if err != nil {
@@ -254,6 +255,7 @@ func TestPSUCheckLeavesPassiveDevicesOut(t *testing.T) {
 // power port per bay instead, as bays nothing can be installed in would
 // leave it without the ports its rack's feeds are cabled to.
 func TestPSUStorageChassis(t *testing.T) {
+	useExampleDefaults(t)
 	bays := []models.ModuleBayTemplate{{Name: "PSU1", Position: "PSU1"}, {Name: "PSU2", Position: "PSU2"}}
 	lib := &loader.ReferenceLibrary{DeviceTypes: []loader.LibraryDeviceType{
 		{Path: "device-types/Dell/PowerScale-A300.yaml", DeviceType: &models.DeviceType{

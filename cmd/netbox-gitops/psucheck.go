@@ -103,6 +103,10 @@ func runPSU(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir = resolvedDir
+	if err := loadPowerDefaults(dataDir); err != nil {
+		logger.Error("Failed to read the power defaults", err)
+		return err
+	}
 
 	dataset, err := loadScanDataset(utils.NewDiscardLogger())
 	if err != nil {
@@ -427,11 +431,11 @@ func checkPSUs(ds loader.Dataset, lib *loader.ReferenceLibrary) *psuReport {
 			}
 		}
 		tc.guess, tc.guessWhy = guessPSUModule(dt, report.repoPSUs, lib)
-		// Bays nothing can be installed in. A model the library has bays for
-		// (but no PSU for), or a chassis, gets ports instead; a model the
-		// library has nothing on keeps its guessed bays, which a scan can
-		// later name the PSUs for.
-		if tc.state == psuByNothing && tc.slots != nil && tc.guess == "" && (!tc.assumed || dt.SubdeviceRole == "parent") {
+		// Bays nothing can be installed in. A chassis, or a type without
+		// interfaces, gets a fixed port per PSU instead: no BMC scan will
+		// name its PSUs later, and without ports its rack's feeds have
+		// nothing to be cabled to. A server keeps its bays, for the scan.
+		if tc.state == psuByNothing && tc.slots != nil && tc.guess == "" && (dt.SubdeviceRole == "parent" || len(dt.Interfaces) == 0) {
 			tc.proposeFixedPorts()
 		}
 		tc.checkModules(catalog, missing)
@@ -510,20 +514,12 @@ func (tc *psuTypeCheck) propose() {
 	}
 }
 
-// assumedPSUCount holds the number of PSUs of models the library has no
-// entry for and that do not have the usual two. It only feeds a proposal
-// that is printed, or written into the device type's file with a comment
-// saying it is a guess; nothing here reaches NetBox without being in the YAML.
-var assumedPSUCount = map[string]int{
-	"poweredgexe9680": 6,
-}
-
 // proposeAssumed builds the block for a type the library says nothing about:
-// a bay per PSU for the number of PSUs the model is known to have, else two,
-// which is what nearly every rack server and switch has. It is a guess, and
-// is marked as one wherever it appears.
+// a bay per PSU for the number of PSUs the power defaults give the model
+// (psu_counts), else two, which is what nearly every rack server and switch
+// has. It is a guess, and is marked as one wherever it appears.
 func (tc *psuTypeCheck) proposeAssumed() {
-	n := assumedPSUCount[squash(tc.dt.Model)]
+	n := psuCountFor(tc.dt)
 	if n == 0 {
 		n = 2
 	}
@@ -621,60 +617,16 @@ func (tc *psuTypeCheck) checkModules(catalog *psuCatalog, missing map[string]*ps
 	}
 }
 
-// knownPSUs are PSUs the community library has no module type for, by the
-// model they ship in. Where one is guessed for a device, --write declares it
-// in the data directory (guessedModuleTypes), marked as a guess like every
-// other: nothing here reaches NetBox without being in the YAML.
-var knownPSUs = map[string]*models.ModuleType{
-	"poweredgexe9680": {
-		Model:        "PowerEdge XE9680 PSU 2800W",
-		Slug:         "poweredge-xe9680-psu-2800w",
-		Manufacturer: "Dell",
-		Description:  "2800 W power supply of the PowerEdge XE9680",
-		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", Type: "iec-60320-c20", MaximumDraw: 2800}},
-	},
-	// The library has the A300's two PSU bays but no PSU. Dell gives the
-	// chassis's draw, not the PSU's rating: 1230 W at most at 25 °C (4197
-	// BTU/hr, 2023 sheet) and 1070 W (3651 BTU/hr, current product page).
-	// Either PSU carries the whole chassis when the other fails, so each port
-	// declares all of it, as a server's PSU does.
-	"powerscalea300": {
-		Model:        "PowerScale A300 PSU",
-		Slug:         "powerscale-a300-psu",
-		Manufacturer: "Dell",
-		Description:  "Power supply of the PowerScale (Isilon) A300 chassis; draw per Dell's spec sheet for the whole chassis",
-		PowerPorts:   []models.PowerPortTemplate{{Name: "PSU-{module}", MaximumDraw: 1230, AllocatedDraw: 1070}},
-	},
-}
-
-// knownPSU returns the known PSU of that model name, nil when there is none.
-func knownPSU(model string) *models.ModuleType {
-	for _, mt := range knownPSUs {
-		if strings.EqualFold(mt.Model, model) {
-			return mt
-		}
-	}
-	return nil
-}
-
 // guessedModuleTypes is the file --write declares known PSUs in, below the
 // data directory.
 const guessedModuleTypes = "definitions/module_types/psu-guessed.yaml"
 
-// usualPSU is the PSU proposed for a server no PSU is known of, by the start
-// of its model name: the supply most of that line ships with. Like every
-// guess here it is only printed, or written into the YAML marked as a guess;
-// `scan` reports the part the machine really has.
-var usualPSU = map[string]string{
-	"poweredge": "7DWXY", // Dell 1400 W Platinum, C14
-}
-
 // guessPSUModule proposes a PSU module type for a device type none of whose
-// devices installs one. The PSU the model is known to ship with comes first
-// (knownPSUs); then a PSU whose description names the model ("S3048-ON 200W
+// devices installs one. The PSU the power defaults say the model ships with
+// comes first (psus); then a PSU whose description names the model ("S3048-ON 200W
 // AC PSU"), from the repository before the library and with normal airflow
-// before reverse; failing both the usual PSU of the server line, when the
-// repository or the library has it. "" means there is nothing to go on.
+// before reverse; failing both the usual PSU of the server line
+// (usual_psus), when the repository or the library has it. "" means there is nothing to go on.
 func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loader.ReferenceLibrary) (model, why string) {
 	candidates := append([]*models.ModuleType(nil), repo...)
 	if lib != nil {
@@ -689,13 +641,7 @@ func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loade
 	if len(words) == 0 {
 		return "", ""
 	}
-	mt := knownPSUs[squash(dt.Model)]
-	if mt == nil {
-		// Under its current product name: "Isilon A300 Chassis" is the
-		// PowerScale A300.
-		mt = knownPSUs[modelCore(dt.Model)]
-	}
-	if mt != nil && sameMaker(mt.Manufacturer, dt.Manufacturer) {
+	if mt := knownPSUFor(dt); mt != nil {
 		return mt.Model, fmt.Sprintf("the PSU that model ships with%s", psuRating(mt))
 	}
 	if token := strings.ToLower(words[len(words)-1]); len(token) >= 4 {
@@ -715,11 +661,7 @@ func guessPSUModule(dt *models.DeviceType, repo []*models.ModuleType, lib *loade
 		}
 	}
 
-	model = squash(dt.Model)
-	for prefix, usual := range usualPSU {
-		if !strings.HasPrefix(model, prefix) {
-			continue
-		}
+	if usual := usualPSUFor(dt); usual != "" {
 		for _, mt := range candidates {
 			if strings.EqualFold(mt.Model, usual) {
 				return mt.Model, fmt.Sprintf("the usual PSU of that server line%s", psuRating(mt))
@@ -751,8 +693,9 @@ func findLibraryType(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match
 	if m, ok := findLibraryTypeExact(lib, dt); m != nil {
 		return m, ok
 	}
-	// The same hardware under an older or plainer name: "Isilon A300
-	// Chassis" for the library's "PowerScale A300". Never exact.
+	// The same hardware under an older or plainer name, by the model_aliases
+	// of the power defaults: "Isilon A300 Chassis" for the library's
+	// "PowerScale A300". Never exact.
 	model := modelCore(dt.Model)
 	var cores []*loader.LibraryDeviceType
 	for i := range lib.DeviceTypes {
@@ -776,32 +719,6 @@ func findLibraryType(lib *loader.ReferenceLibrary, dt *models.DeviceType) (match
 		return cores[0], false
 	}
 	return nil, false
-}
-
-// modelAliases are older product names the library files under their new
-// name.
-var modelAliases = map[string]string{
-	"isilon": "powerscale",
-	"emc":    "",
-}
-
-// modelWords are words a model name carries for the form, not the hardware.
-var modelWords = map[string]bool{"chassis": true, "enclosure": true}
-
-// modelCore is a model name with the aliases applied and the form words
-// dropped, squashed.
-func modelCore(model string) string {
-	var b strings.Builder
-	for _, w := range strings.Fields(strings.ToLower(model)) {
-		if modelWords[squash(w)] {
-			continue
-		}
-		if alias, ok := modelAliases[squash(w)]; ok {
-			w = alias
-		}
-		b.WriteString(squash(w))
-	}
-	return b.String()
 }
 
 // findLibraryTypeExact is findLibraryType on the model as it is written.

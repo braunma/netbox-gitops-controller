@@ -113,6 +113,7 @@ func TestAddToDeviceTypeRefusesFlowList(t *testing.T) {
 // --write adds the library's block to the type's own file, and the next
 // check finds the type declared.
 func TestPSUWriteDeviceTypes(t *testing.T) {
+	useExampleDefaults(t)
 	data := t.TempDir()
 	typeFile := filepath.Join(data, "definitions", "device_types", "servers", "r7725.yaml")
 	if err := os.MkdirAll(filepath.Dir(typeFile), 0o755); err != nil {
@@ -177,6 +178,7 @@ func TestPSUWriteDeviceTypes(t *testing.T) {
 // bays, or the number the model is known to have. It is appended to the
 // module bays the type already has.
 func TestPSUWriteAssumedBays(t *testing.T) {
+	useExampleDefaults(t)
 	data := t.TempDir()
 	typeFile := filepath.Join(data, "definitions", "device_types", "types.yaml")
 	if err := os.MkdirAll(filepath.Dir(typeFile), 0o755); err != nil {

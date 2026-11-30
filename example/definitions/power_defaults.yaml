@@ -1,0 +1,56 @@
+# Power defaults: what `netbox-gitops psu`, `rackpower` and `scan` know about
+# hardware beyond this repository's YAML and the community device type
+# library. Nothing about a particular model is built into the tool: every
+# PSU, count and alias it uses comes from this file. Without it only the
+# YAML and the library are used.
+#
+# Nothing here reaches NetBox by itself. `psu --write` proposes from it, into
+# the YAML, under a comment that calls each value a guess; a merge request
+# and a sync do the rest.
+
+# PSUs the library has no module type for, and the hardware they ship in
+# (`ships_in`: device type model names or slugs; a model is matched with its
+# punctuation ignored and under `model_aliases`). For a type in `ships_in`
+# that installs no PSU yet, `psu --write` proposes this one, and declares it
+# in definitions/module_types/psu-guessed.yaml when a device installs it.
+# The fields are those of a module type.
+psus:
+  - model: "PowerEdge XE9680 PSU 2800W"
+    slug: "poweredge-xe9680-psu-2800w"
+    manufacturer: "Dell"
+    description: "2800 W power supply of the PowerEdge XE9680"
+    power_ports:
+      - { name: "PSU-{module}", type: "iec-60320-c20", maximum_draw: 2800 }
+    ships_in: ["PowerEdge XE9680"]
+
+  # The library has the A300's PSU bays but no PSU. Dell gives the draw of
+  # the chassis, not a PSU rating: 1070 W (3651 BTU/hr, the product page) and
+  # at most 1230 W at 25 °C (4197 BTU/hr, the 2023 Archive nodes sheet).
+  # Either PSU carries the whole chassis when the other fails, so each port
+  # declares all of it, as a server's PSU does.
+  - model: "PowerScale A300 PSU"
+    slug: "powerscale-a300-psu"
+    manufacturer: "Dell"
+    description: "Power supply of the PowerScale (Isilon) A300 chassis; draw per Dell's figures for the whole chassis"
+    power_ports:
+      - { name: "PSU-{module}", maximum_draw: 1230, allocated_draw: 1070 }
+    ships_in: ["PowerScale A300"]
+
+# The PSU most models of a line ship with, by the start of the model name,
+# for a model that has no PSU of its own above. The module type must be in
+# this repository or the library.
+usual_psus:
+  - { model_prefix: "PowerEdge", module_type: "7DWXY" }   # Dell 1400 W Platinum, C14
+
+# PSU bays proposed for a model the library has nothing on, where it is not
+# the usual two. By model name or device type slug.
+psu_counts:
+  "PowerEdge XE9680": 6
+
+# Words of a model name rewritten before it is compared with the library's:
+# an older product name to the current one, or "" to drop a word that names
+# the form rather than the hardware.
+model_aliases:
+  isilon: "powerscale"
+  chassis: ""
+  enclosure: ""

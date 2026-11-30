@@ -140,6 +140,7 @@ devices:
 // A PSU whose description names the model beats the usual one, and a type
 // nothing is known about gets no guess.
 func TestGuessPSUModule(t *testing.T) {
+	useExampleDefaults(t)
 	port := []models.PowerPortTemplate{{Name: "{module}", MaximumDraw: 200}}
 	lib := &loader.ReferenceLibrary{ModuleTypes: []loader.LibraryModuleType{
 		{ModuleType: &models.ModuleType{Model: "0X3X6", Manufacturer: "Dell", Description: "S3048-ON 200W AC PSU, reverse airflow (PSU to I/O)", PowerPorts: port}},
@@ -168,6 +169,7 @@ func TestGuessPSUModule(t *testing.T) {
 // The XE9680's PSU is not in the library: --write declares it in the data
 // directory, once, and the file loads as native module types.
 func TestDeclareKnownPSU(t *testing.T) {
+	useExampleDefaults(t)
 	data := t.TempDir()
 	report := &psuReport{copies: []*psuCopy{{ref: "PowerEdge XE9680 PSU 2800W", devices: 6, known: knownPSU("poweredge xe9680 psu 2800w")}}}
 	if report.copies[0].known == nil {

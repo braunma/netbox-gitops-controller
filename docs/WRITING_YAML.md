@@ -537,9 +537,9 @@ git clone --depth 1 https://github.com/netbox-community/devicetype-library ../de
    is a guess and what it rests on.
 3. **Module types.** Once devices install a PSU module type the repository
    does not declare, `psu --library … --write` copies its file from the
-   library. The XE9680's 2800 W PSU is not in the library; it is declared in
-   `definitions/module_types/psu-guessed.yaml` instead, as a guess to check
-   (2800 W, C20 inlet, no part number yet).
+   library. A PSU the library lacks but the [power defaults](#power-defaults)
+   declare (the XE9680's 2800 W one in the shipped file) is written to
+   `definitions/module_types/psu-guessed.yaml` instead, as a guess to check.
 
 `--write` does all three steps in one run and prints what it added; look at
 it with `git diff` before committing. A guessed PSU is a starting point, not
@@ -709,24 +709,17 @@ however full it is. For each device on a feed whose YAML declares no
    what most servers no scan reaches get. The share is per port, as the
    scan's value is: 50 % of a 1400 W PSU is 700 W on each port.
 
-PDUs are left out: their load is what is plugged into them.
+PDUs are left out: their load is what is plugged into them. A device with
+neither a draw nor a rating is named.
 
 Storage systems come in through `psu`: a parent chassis is looked at though
-it has no interfaces of its own, and is matched to the library under its
-current name ("Isilon A300 Chassis" to "PowerScale A300"). It gets the PSU
-bays the library gives it. The library has no PSU module for storage, so:
-
-* **PowerScale / Isilon A300:** `psu --write` declares a default PSU, `PowerScale
-  A300 PSU`, in `definitions/module_types/psu-guessed.yaml` and installs it.
-  Its port carries Dell's figures for the whole chassis, as either PSU
-  carries all of it when the other fails: `allocated_draw: 1070`,
-  `maximum_draw: 1230` (W at 25 °C, from the product page and the 2023
-  spec sheet). The sync fills them in; no `--draw-default` is needed.
-  Correct them in that file if yours differ.
-* **Other storage the library names no PSU for:** a fixed power port per bay
-  instead, without a rating, and the draw from `--draw-default` for its role
-  or type. A device with
-neither a draw nor a rating is named. A `collectors.yaml` that cannot be
+it has no interfaces of its own. Matched to the library (under its current
+name, with the [power defaults](#power-defaults)' `model_aliases`), it gets
+the PSU bays the library gives it. The library has no PSU module for
+storage, so a chassis gets the PSU the power defaults name for it (the
+shipped file has one for the PowerScale / Isilon A300, carrying Dell's
+figures for the chassis), else a fixed power port per bay, without a rating,
+whose draw is then the `--draw-default` for its role or type. A `collectors.yaml` that cannot be
 read leaves the step unchecked rather than guessing.
 
 ```
@@ -739,6 +732,43 @@ read leaves the step unchecked rather than guessing.
 
 The guess goes into the device's own `power:` block, next to its feeds.
 Replace it with a measurement when you have one.
+
+#### Power defaults
+
+What `psu`, `rackpower` and `scan` know about hardware beyond the YAML and
+the library is data, in `definitions/power_defaults.yaml`; no model is built
+into the tool. Without the file, only the YAML and the library are used.
+Copy `example/definitions/power_defaults.yaml` to start from:
+
+```yaml
+psus:              # PSUs the library lacks, and the hardware they ship in
+  - model: "PowerScale A300 PSU"
+    manufacturer: "Dell"
+    power_ports:
+      - { name: "PSU-{module}", maximum_draw: 1230, allocated_draw: 1070 }
+    ships_in: ["PowerScale A300"]       # device type models or slugs
+usual_psus:        # the usual PSU of a line, by the start of the model name
+  - { model_prefix: "PowerEdge", module_type: "7DWXY" }
+psu_counts:        # PSU bays for a model the library lacks, if not two
+  "PowerEdge XE9680": 6
+model_aliases:     # older names; "" drops a word naming the form
+  isilon: "powerscale"
+  chassis: ""
+```
+
+* **`psus`** are module types, written as in `definitions/module_types/`,
+  plus `ships_in`. For a type in `ships_in` that installs no PSU yet,
+  `psu --write` proposes this one and declares it in
+  `definitions/module_types/psu-guessed.yaml`. An `allocated_draw` on its
+  port is the typical draw the sync fills in and `rackpower` counts.
+* **`usual_psus`** name a module type in the repository or the library.
+* A model in `ships_in` or `psu_counts` matches a device type's model with
+  punctuation ignored and under `model_aliases`, or its slug.
+
+To add hardware, add an entry in a merge request: a new storage system with
+its PSU and the draw from its data sheet, or a server line's usual PSU.
+Unknown keys and impossible values (an `allocated_draw` over the
+`maximum_draw`) are errors that name the file.
 
 ## Step 3: Configure Switch Ports & VLANs
 

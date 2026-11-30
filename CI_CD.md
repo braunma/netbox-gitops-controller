@@ -232,11 +232,12 @@ of it:
      `RACK_DRAW_PERCENT` of its PSU rating, marked as a guess. Devices a
      scan source reaches are left to step 3.
 
-   Storage systems are included. A PowerScale / Isilon A300 chassis gets the
-   library's PSU bays and a default PSU carrying Dell's figures for the
-   chassis (1070 W typical, 1230 W at most), so it needs nothing set. Other
-   storage the library names no PSU for gets a power port per bay; set
-   `RACK_DRAW_DEFAULTS` (e.g. `storage=550`) from its data sheet.
+   Storage systems are included. A chassis gets the library's PSU bays and
+   the PSU `definitions/power_defaults.yaml` names for it; the shipped file
+   has one for the PowerScale / Isilon A300, carrying Dell's figures for the
+   chassis. Storage with no entry there gets a power port per bay; add an
+   entry, or set `RACK_DRAW_DEFAULTS` (e.g. `storage=550`) from its data
+   sheet. See [Power defaults](docs/WRITING_YAML.md#power-defaults).
 2. Correct the racks you know to differ in the merge request. The values are
    a starting point, written under a comment that says so. `go_plan` lists
    the power panels, power feeds and cables the apply will create. Merge,

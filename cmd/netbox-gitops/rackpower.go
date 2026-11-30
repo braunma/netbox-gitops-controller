@@ -107,6 +107,10 @@ func runRackPower(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	dataDir = resolvedDir
+	if err := loadPowerDefaults(dataDir); err != nil {
+		logger.Error("Failed to read the power defaults", err)
+		return err
+	}
 	opts := rackPowerFlags
 	if opts.watts < 0 || opts.voltage <= 0 || len(opts.feeds) == 0 {
 		return fmt.Errorf("--watts and --voltage must be positive and --feeds must name at least one feed")

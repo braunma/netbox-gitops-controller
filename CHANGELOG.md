@@ -84,13 +84,22 @@ are about to run before applying a sync with pruning enabled.
 - **Storage systems count in the rack's power.** `psu` looks at a parent
   chassis though it has no interfaces, matches it to the library under its
   current name (Isilon to PowerScale, "Chassis" dropped) and gives it the
-  library's PSU bays. For the PowerScale / Isilon A300 it declares a default
-  PSU module carrying Dell's figures for the chassis (allocated 1070 W,
-  maximum 1230 W), so the sync fills its draw. Other storage whose library
-  entry has PSU bays but no PSU module gets a fixed power port per bay, so
-  the chassis has ports to cable. `rackpower
+  library's PSU bays and the PSU the power defaults name for it (shipped
+  for the PowerScale / Isilon A300, with Dell's figures for the chassis:
+  allocated 1070 W, maximum 1230 W), so the sync fills its draw. A chassis
+  with no PSU named gets a fixed power port per bay, so it has ports to
+  cable. `rackpower
   --draw-default <role or device type>=<watts>` (CI: `RACK_DRAW_DEFAULTS`)
   gives such hardware its draw from the data sheet.
+- **Power defaults are data: `definitions/power_defaults.yaml`.** The PSUs
+  the library lacks and the hardware they ship in (`psus`), the usual PSU
+  of a server line (`usual_psus`), the PSU count of a model the library
+  lacks (`psu_counts`) and older product names (`model_aliases`) were
+  tables in the code; `psu`, `rackpower` and `scan` now read them from the
+  file. Without it, only the YAML and the library are used.
+  **Upgrade:** copy `example/definitions/power_defaults.yaml` to
+  `definitions/` to keep proposing the XE9680's 2800 W PSU, six bays for
+  it, and `7DWXY` for PowerEdge servers.
 - **`rack_defaults` does the whole chain in one merge request.** It clones
   the library, runs `psu --write` and then `rackpower --library
   --draw-percent $RACK_DRAW_PERCENT --write`: PSUs, rack power, feeds and
