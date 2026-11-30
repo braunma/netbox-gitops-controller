@@ -86,6 +86,27 @@ func TestDeriveVRFForEachAddress(t *testing.T) {
 	}
 }
 
+// A network declared in two VRFs does not say which one an address is in, so
+// no VRF is derived from it.
+func TestDeriveNoVRFFromPrefixInSeveralVRFs(t *testing.T) {
+	ds := deriveDataset()
+	ds.Prefixes = append(ds.Prefixes,
+		&models.Prefix{Prefix: "10.0.20.0/24", VRFName: "Management"},
+		&models.Prefix{Prefix: "10.0.20.0/24", VRFName: "Other"})
+	vm := &models.VMConfig{Name: "web-01", Cluster: "c", Interfaces: []models.VMInterfaceConfig{{
+		Name: "eth0",
+		IPs:  []models.IPConfig{{Address: "10.0.20.7/24"}, {Address: "10.0.10.7/24"}},
+	}}}
+	ds.VMs = []*models.VMConfig{vm}
+	if _, err := DeriveDefaults(&ds); err != nil {
+		t.Fatalf("DeriveDefaults: %v", err)
+	}
+	got := vm.Interfaces[0].IPs
+	if got[0].VRF != "" || got[1].VRF != "Management" {
+		t.Errorf("VRFs = %q, %q; want none from the shared prefix and Management from the other", got[0].VRF, got[1].VRF)
+	}
+}
+
 func TestLoadStandaloneIPAddresses(t *testing.T) {
 	dir := t.TempDir()
 	writeFile(t, dir, IPAddressFolder, "vips.yaml", `

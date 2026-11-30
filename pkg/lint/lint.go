@@ -105,9 +105,10 @@ type checker struct {
 	// name at another site is not a match.
 	vlansBySite map[string]map[string]bool
 	prefixes    []netip.Prefix
-	// prefixVRFs is the VRF each declared prefix is in, by prefix, so an
+	// prefixVRFs is the VRFs each declared prefix is in, by prefix, so an
 	// address can be checked against the VRF of the network it falls into.
-	prefixVRFs map[netip.Prefix]string
+	// NetBox allows the same network in several VRFs, so it is a list.
+	prefixVRFs map[netip.Prefix][]string
 
 	findings []Finding
 }
@@ -208,11 +209,14 @@ func (c *checker) index() {
 		c.vlansBySite[v.SiteSlug][v.Name] = true
 	}
 	c.indexModuleTypes()
-	c.prefixVRFs = make(map[netip.Prefix]string, len(c.ds.Prefixes))
+	c.prefixVRFs = make(map[netip.Prefix][]string, len(c.ds.Prefixes))
 	for _, p := range c.ds.Prefixes {
 		if parsed, err := netip.ParsePrefix(p.Prefix); err == nil {
-			c.prefixes = append(c.prefixes, parsed)
-			c.prefixVRFs[parsed] = p.VRFName
+			parsed = parsed.Masked()
+			if _, seen := c.prefixVRFs[parsed]; !seen {
+				c.prefixes = append(c.prefixes, parsed)
+			}
+			c.prefixVRFs[parsed] = append(c.prefixVRFs[parsed], p.VRFName)
 		}
 	}
 }
@@ -1061,16 +1065,26 @@ func (c *checker) checkIPAddresses() {
 		// The prefix an address falls into says which VRF it belongs to; an
 		// address declared in another VRF, or in none, lands somewhere else
 		// in NetBox than its network and is almost always a slip.
-		if prefix, ok := c.enclosingPrefix(addr.Addr()); ok && c.prefixVRFs[prefix] != "" {
-			switch {
-			case ip.VRF == "":
-				c.add(Warning, "ip-vrf-mismatch", object,
-					"IP %s declares no VRF, but its prefix %s is in VRF %s; NetBox files the address in the global table, apart from its network",
-					addr.Addr(), prefix, c.prefixVRFs[prefix])
-			case ip.VRF != c.prefixVRFs[prefix]:
-				c.add(Error, "ip-vrf-mismatch", object,
-					"IP %s is in VRF %s, but its prefix %s is in VRF %s",
-					addr.Addr(), ip.VRF, prefix, c.prefixVRFs[prefix])
+		// The same network may be declared in several VRFs; the address
+		// fits when it is in any of them.
+		if prefix, ok := c.enclosingPrefix(addr.Addr()); ok {
+			vrfs := c.prefixVRFs[prefix]
+			if !slices.Contains(vrfs, "") && !slices.Contains(vrfs, ip.VRF) {
+				in := "VRF " + vrfs[0]
+				if len(vrfs) > 1 {
+					sorted := slices.Clone(vrfs)
+					slices.Sort(sorted)
+					in = "VRFs " + strings.Join(sorted, ", ")
+				}
+				if ip.VRF == "" {
+					c.add(Warning, "ip-vrf-mismatch", object,
+						"IP %s declares no VRF, but its prefix %s is in %s; NetBox files the address in the global table, apart from its network",
+						addr.Addr(), prefix, in)
+				} else {
+					c.add(Error, "ip-vrf-mismatch", object,
+						"IP %s is in VRF %s, but its prefix %s is in %s",
+						addr.Addr(), ip.VRF, prefix, in)
+				}
 			}
 		}
 	}
