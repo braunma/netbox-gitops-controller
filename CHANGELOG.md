@@ -24,6 +24,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A VLAN already in its declared group is found even when its site
+  differs.** The sync looked a VLAN up by site and VID only, so after a site
+  was merged into another, every VLAN still at the old site was missed and
+  its create failed with "VLAN with this Group and VLAN ID already exists".
+  A VLAN declared with a group is now looked up by group and VID first, and
+  the existing VLAN is moved to the declared site. A VLAN not yet in the
+  group is still found by its site.
+
 - **A VM interface's MAC address no longer fails with "Select a valid
   choice".** The sync looked up an existing MAC address by
   `assigned_object_type=virtualization.vminterface`, which some NetBox
