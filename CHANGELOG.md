@@ -14,6 +14,13 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **`ip-vrf-mismatch` accepts a network declared in several VRFs.** NetBox
+  allows the same prefix in more than one VRF. The check kept one VRF per
+  prefix, so every address in the other VRF was reported as an error. An
+  address now fits when its VRF is any of those the prefix is declared in,
+  and the message names all of them. No VRF is derived for an address
+  without one from such a prefix, since the prefix does not say which; the
+  address has to name its VRF.
 - **Power cabling: a change-based sync ends where a full one would.**
   - A declared power cable that could not be made (the PDU has no free
     outlet, the PDU or the rack's feed is not in NetBox, the device has no

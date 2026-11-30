@@ -982,6 +982,30 @@ func TestIPVRFMismatch(t *testing.T) {
 	assertCheck(t, Check(ds, Options{}), "ip-vrf-mismatch", 0)
 }
 
+// NetBox allows the same network in several VRFs. An address in any of them
+// fits; one in a third VRF, or in none, does not, and the message names all.
+func TestIPVRFMismatchPrefixInSeveralVRFs(t *testing.T) {
+	mk := func(vrf string) Dataset {
+		ds := baseDataset()
+		ds.Prefixes = []*models.Prefix{{Prefix: "10.0.1.0/24", VRFName: "Production"}, {Prefix: "10.0.1.0/24", VRFName: "Lab"}}
+		ds.VRFs = append(ds.VRFs, &models.VRF{Name: "Lab"}, &models.VRF{Name: "Other"})
+		srv := server("srv-01", 10)
+		srv.Interfaces = []models.InterfaceConfig{{Name: "eth0", IP: &models.IPConfig{Address: "10.0.1.5/24", VRF: vrf}}}
+		ds.Devices = []*models.DeviceConfig{srv}
+		return ds
+	}
+	assertCheck(t, Check(mk("Production"), Options{}), "ip-vrf-mismatch", 0)
+	assertCheck(t, Check(mk("Lab"), Options{}), "ip-vrf-mismatch", 0)
+	got := assertCheck(t, Check(mk("Other"), Options{}), "ip-vrf-mismatch", 1)
+	if len(got) == 1 && (got[0].Severity != Error || !strings.Contains(got[0].Message, "VRFs Lab, Production")) {
+		t.Errorf("want an error naming both VRFs, got %s: %s", got[0].Severity, got[0].Message)
+	}
+	got = assertCheck(t, Check(mk(""), Options{}), "ip-vrf-mismatch", 1)
+	if len(got) == 1 && got[0].Severity != Warning {
+		t.Errorf("a missing VRF should be a warning, got %s", got[0].Severity)
+	}
+}
+
 // A finding points at the file and line of the object it is about when the
 // dataset knows where that object was declared.
 func TestFindingsCarryOrigins(t *testing.T) {

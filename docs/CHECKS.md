@@ -72,7 +72,7 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 | `ip-range-overlap` | two IP ranges in one VRF that share an address, which NetBox refuses |
 | `ip-range-outside-prefix` (warning) | an IP range that lies in no single declared prefix |
 | `unknown-service-ip` | a service whose `ip_addresses` names an address its device or VM does not declare on an interface |
-| `ip-vrf-mismatch` | an address whose VRF differs from the VRF of the most specific declared prefix it falls into (an address with no VRF gets its prefix's VRF, see [What the controller fills in](WRITING_YAML.md#what-the-controller-fills-in)) |
+| `ip-vrf-mismatch` | an address whose VRF differs from the VRF of the most specific declared prefix it falls into; a prefix declared in several VRFs accepts any of them, and no VRF is derived from it (an address with no VRF gets its prefix's VRF, see [What the controller fills in](WRITING_YAML.md#what-the-controller-fills-in)) |
 
 **Warnings** — legitimate in some repositories, so they only fail under
 `--strict`: `redundant-interface-type`, `redundant-port-type`, `redundant-port`

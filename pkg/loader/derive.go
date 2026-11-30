@@ -94,6 +94,23 @@ func (d *deriver) enclosing(addr netip.Addr) (declaredPrefix, bool) {
 	return declaredPrefix{}, false
 }
 
+// inSeveralVRFs reports whether a network is declared in more than one VRF.
+// Such a prefix does not say which VRF an address belongs to, so none is
+// derived from it and the address has to name its own.
+func (d *deriver) inSeveralVRFs(net netip.Prefix) bool {
+	vrf, seen := "", false
+	for _, p := range d.prefixes {
+		if p.net.Masked() != net.Masked() {
+			continue
+		}
+		if seen && p.vrf != vrf {
+			return true
+		}
+		vrf, seen = p.vrf, true
+	}
+	return false
+}
+
 // devices fills a device's site from its rack or its parent. Children are
 // visited after their parents by iterating until nothing changes, so a
 // chassis without a site that gets one from its rack passes it on.
@@ -193,7 +210,7 @@ func (d *deriver) addressVRFs(ref string, addrs []*models.IPConfig) {
 		if err != nil {
 			continue
 		}
-		if p, ok := d.enclosing(parsed.Addr()); ok && p.vrf != "" {
+		if p, ok := d.enclosing(parsed.Addr()); ok && p.vrf != "" && !d.inSeveralVRFs(p.net) {
 			ip.VRF = p.vrf
 			if len(addrs) > 1 {
 				d.note("Derived: %s address %s: vrf %q (from prefix %s)", ref, ip.Address, p.vrf, p.net)
