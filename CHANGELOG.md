@@ -24,6 +24,15 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A managed device the YAML moved to another site is moved, not created
+  twice.** A device is looked up by name within its declared site, so after
+  its site changed the lookup missed it: the create failed with "device with
+  this asset tag already exists", or, without an asset tag, left a second
+  device for prune to delete the original with its interfaces, addresses and
+  cables. When the declared site has no device of that name, the one device
+  of that name carrying the `gitops` tag is now updated and moved instead.
+  An unmanaged device of the same name is not taken over.
+
 - **An object with a half assignment can be adopted.** NetBox can hold an IP
   address with an `assigned_object_type` but no `assigned_object_id`, for
   example when its interface is gone. NetBox rejects every change to such an
