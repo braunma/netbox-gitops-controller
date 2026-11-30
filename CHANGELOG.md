@@ -32,6 +32,14 @@ are about to run before applying a sync with pruning enabled.
   along with its own changes and logs a warning; the reference points at
   nothing, so no information is lost.
 
+- **An interface whose VLANs do not fit its mode can be adopted.** NetBox
+  can hold an interface with tagged VLANs but no 802.1Q mode (or `access`
+  or `tagged-all`), or with an untagged VLAN but no mode, and rejects every
+  change to it with "Interface mode does not support tagged vlans". When the
+  YAML declares no mode, an update now sets the mode to `tagged` (or
+  `access` for an untagged VLAN alone), so the VLANs stay, and logs a
+  warning. A declared mode is left as declared.
+
 - **A VLAN already in its declared group is found even when its site
   differs.** The sync looked a VLAN up by site and VID only, so after a site
   was merged into another, every VLAN still at the old site was missed and
