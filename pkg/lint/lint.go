@@ -721,11 +721,12 @@ func (c *checker) checkInterfaces() {
 				c.add(Error, "untyped-interface", ref,
 					"is not an interface template on device type %s and declares no type, so NetBox has nothing to create it from%s",
 					d.DeviceTypeSlug, choices("the template's interfaces", keys(templates)))
-			case !inTemplate && dt != nil && isPhysicalType(iface.Type) && len(d.Modules) == 0:
+			case !inTemplate && dt != nil && isPhysicalType(iface.Type) && len(d.Modules) == 0 && !isBreakoutOf(iface.Name, templates):
 				// A physical port that the hardware model does not have is
 				// usually a name that drifted from the template. Interfaces a
 				// module contributes are not in the device type, so a device
-				// with modules is left alone.
+				// with modules is left alone, and so is a breakout of a
+				// template port.
 				c.add(Warning, "interface-not-in-template", ref,
 					"is not an interface template on device type %s, so it is created in addition to the hardware's ports",
 					d.DeviceTypeSlug)
@@ -1620,6 +1621,24 @@ func interfaceTemplates(dt *models.DeviceType) map[string]models.InterfaceTempla
 		templates[tmpl.Name] = tmpl
 	}
 	return templates
+}
+
+// isBreakoutOf reports whether name is a breakout of a template port: the
+// port's name, a colon and a lane number, as switches name the sub-ports of a
+// port split into several links (ethernet1/1/25:1). Which ports are broken
+// out differs from switch to switch, so they cannot be in the device type.
+func isBreakoutOf(name string, templates map[string]models.InterfaceTemplate) bool {
+	i := strings.LastIndex(name, ":")
+	if i <= 0 || i == len(name)-1 {
+		return false
+	}
+	for _, r := range name[i+1:] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	_, ok := templates[name[:i]]
+	return ok
 }
 
 func hasInterface(d *models.DeviceConfig, name string) bool {

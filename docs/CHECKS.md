@@ -78,7 +78,7 @@ go run ./cmd/yamlcheck --strict              # fail on warnings too
 `--strict`: `redundant-interface-type`, `redundant-port-type`, `redundant-port`
 (a port entry that restates nothing but its template) and `redundant-enabled`
 (a value the device type template or the default already supplies), `interface-type-override`, `port-type-override`,
-`interface-not-in-template`, `cable-defaults-off-panel` (a `cable_defaults`
+`interface-not-in-template` (a physical interface the device type has no template for; a breakout of a template port, such as `ethernet1/1/25:1`, is not reported), `cable-defaults-off-panel` (a `cable_defaults`
 block on a device that is not a patch panel, where it does nothing),
 `cable-declared-twice` (the same cable from both ends),
 `undeclared-peer-device`, `ip-outside-prefix`, `unracked-device`,
