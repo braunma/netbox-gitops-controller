@@ -708,11 +708,12 @@ know; `--voltage` (230), `--feeds` (A,B) and `--panel` (the rack's site) have
 defaults, and all four end up written in the YAML, where you can read and
 change them. `--write` inserts the lines under a comment saying where they
 come from: into the file's `defaults:` when every rack (or device) of the
-file lacks the same line, else into each entry. An entry it cannot edit, one
-written on a single line or one that has a `power:` block already, is named
-with the line to add by hand. Devices without PSUs in the YAML are left out:
-run [`psu`](#adding-psus-step-by-step) first. Passive hardware is never
-included.
+file lacks the same line, else into each entry. An entry written on one line
+(`- { name: "pdu-a" }`) takes the block inside its braces, the comment on a
+line above it; the draw goes in the same way. An entry that has a `power:`
+block already is named with the line to add by hand. Devices without PSUs
+in the YAML are left out: run [`psu`](#adding-psus-step-by-step) first.
+Passive hardware is left out too, except PDUs.
 
 The values are a starting point. When a rack turns out to have other feeds,
 change its `power:`; when a server is on other feeds, change its

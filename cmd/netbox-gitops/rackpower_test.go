@@ -48,15 +48,43 @@ func TestPowerIntoRackDefaults(t *testing.T) {
 	}
 }
 
-// Only some racks lack it, and they are written on one line: nothing is
-// written, and each is named with its line.
-func TestPowerIntoFlowRacksIsRefused(t *testing.T) {
+// Only some racks lack it, and they are written on one line: the block goes
+// inside the entry's braces, the comment on a line above it.
+func TestPowerIntoOneLineRack(t *testing.T) {
 	updated, edits := addPowerLines([]byte(rackFile), powerPlans(rackLine, "r02"), 2)
-	if updated != nil {
-		t.Fatalf("a one-line entry was edited:\n%s", updated)
-	}
-	if len(edits) != 1 || !strings.Contains(edits[0].skipped, "one field per line") {
+	if len(edits) != 1 || edits[0].skipped != "" {
 		t.Fatalf("edits = %+v", edits)
+	}
+	want := "  - { name: \"r01\", slug: \"r01\" }\n  # written\n  - { name: \"r02\", slug: \"r02\", " + rackLine + " }\n"
+	if !strings.Contains(string(updated), want) {
+		t.Errorf("r02 did not get the block in its braces:\n%s", updated)
+	}
+	// One that has a power block already is named, not given a second.
+	withPower := strings.Replace(rackFile, `slug: "r02" }`, `slug: "r02", power: { watts: 9000 } }`, 1)
+	if updated, edits := addPowerLines([]byte(withPower), powerPlans(rackLine, "r02"), 2); updated != nil || !strings.Contains(edits[0].skipped, "power block already") {
+		t.Errorf("updated = %s, edits = %+v", updated, edits)
+	}
+}
+
+// The draw goes into a one-line entry too: into its power block, or as one.
+func TestDrawIntoOneLineEntries(t *testing.T) {
+	content := []byte(`devices:
+  - { name: "pdu-a" }
+  - { name: "srv-01", power: { pdus: ["pdu-a"] } }
+`)
+	updated, edits := addDrawToInventory(content, []drawPlan{{name: "srv-01", allocated: 400}, {name: "pdu-a", allocated: 50}}, "# draw")
+	for _, e := range edits {
+		if e.skipped != "" {
+			t.Fatalf("edits = %+v", edits)
+		}
+	}
+	for _, want := range []string{
+		"  # draw\n  - { name: \"pdu-a\", power: { allocated_draw: 50 } }",
+		"  # draw\n  - { name: \"srv-01\", power: { pdus: [\"pdu-a\"], allocated_draw: 400 } }",
+	} {
+		if !strings.Contains(string(updated), want) {
+			t.Errorf("file lacks %q:\n%s", want, updated)
+		}
 	}
 }
 

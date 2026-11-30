@@ -135,6 +135,37 @@ type inventoryFile struct {
 	// the device list end before.
 	defaultsEnd, listEnd int
 	entries              []*yaml.Node
+	// oneLine are the entries written on one line, `- { name: ... }`: a
+	// key can go inside the braces, never a line of its own.
+	oneLine []*yaml.Node
+}
+
+// oneLineEntry returns the entry written on one line whose name is name, nil
+// when there is none.
+func (f *inventoryFile) oneLineEntry(name string) *yaml.Node {
+	for _, e := range f.oneLine {
+		if mappingValue(e, "name") == name {
+			return e
+		}
+	}
+	return nil
+}
+
+// addToOneLineEntry adds `text` (a `key: value` in flow style) inside the
+// braces of an entry written on one line, with the comment on a line of its
+// own above the entry. It returns nil when the entry's braces do not close
+// on its line.
+func addToOneLineEntry(lines []string, entry *yaml.Node, text, comment string) []string {
+	line := lines[entry.Line-1]
+	closing := flowMappingEnd(line, entry.Column-1)
+	if closing < 0 {
+		return nil
+	}
+	out := append([]string{}, lines...)
+	out[entry.Line-1] = strings.TrimRight(line[:closing], " ") + ", " + text + " " + line[closing:]
+	indent := len(line) - len(strings.TrimLeft(line, " "))
+	out = append(out[:entry.Line-1], append([]string{strings.Repeat(" ", indent) + comment}, out[entry.Line-1:]...)...)
+	return out
 }
 
 // parseInventory reads a device file: a list of devices, or a mapping with
@@ -172,8 +203,13 @@ func parseInventory(content []byte) (*inventoryFile, error) {
 		return nil, fmt.Errorf("no list of devices found")
 	}
 	for _, e := range list.Content {
-		if e.Kind == yaml.MappingNode && len(e.Content) > 0 && e.Style&yaml.FlowStyle == 0 {
+		if e.Kind != yaml.MappingNode || len(e.Content) == 0 {
+			continue
+		}
+		if e.Style&yaml.FlowStyle == 0 {
 			f.entries = append(f.entries, e)
+		} else if flowMappingEnd(f.lines[e.Line-1], e.Column-1) >= 0 {
+			f.oneLine = append(f.oneLine, e)
 		}
 	}
 	return f, nil

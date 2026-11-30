@@ -133,6 +133,9 @@ are about to run before applying a sync with pruning enabled.
   inlet included, and NetBox adds up what is plugged into a PDU only when
   its inlet has no draw. The sync now clears the draw of a port that feeds
   outlets, unless the PDU's YAML declares one.
+- **`rackpower --write` and `scan --write-power` write into entries written
+  on one line** (`- { name: "pdu-a" }`): the block goes inside the braces,
+  its comment on a line above. They named such an entry and wrote nothing.
 - **`rackpower` no longer takes the `pdu` role for a PDU**: a PDU is a
   device with power outlets, whatever its role.
 - **`rack_defaults` does the whole chain in one merge request.** It clones

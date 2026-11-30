@@ -177,7 +177,7 @@ has() { grep -qF -- "$2" "$3" && ok "$1" || fail "$1" "no '$2' in $(basename "$3
 has "the racks: 32 A, derated to 80 %" 'amperage: 32, max_utilization: 80' "${DIR}/definitions/racks/racks.yaml"
 has "PDU A on feed A first" 'power: { feeds: ["A", "B"] }' "${DIR}/inventory/hardware/passive/pdus.yaml"
 has "PDU B on feed B first" 'power: { feeds: ["B", "A"] }' "${DIR}/inventory/hardware/passive/pdus.yaml"
-has "the servers of the rack behind its PDUs" 'power: { pdus: ["pdu-r01-a", "pdu-r01-b"] }' "${DIR}/inventory/hardware/active/servers.yaml"
+has "the servers of the rack behind its PDUs" 'power: { pdus: ["pdu-r01-a", "pdu-r01-b"]' "${DIR}/inventory/hardware/active/servers.yaml"
 has "a draw for each server, half the PSU rating" 'allocated_draw: 400' "${DIR}/inventory/hardware/active/servers.yaml"
 "${BIN}" rackpower --data-dir "${DIR}" --amperage 32 >"${WORK}/rackpower-again.log" 2>&1
 has "a second rackpower has nothing to add" "Nothing to add" "${WORK}/rackpower-again.log"
@@ -229,7 +229,9 @@ converged "after the move"
 
 # ---------------------------------------------------------------------------
 echo "==> the power declarations removed"
-sed -i '/power: {/d; s/, power: {[^}]*}//; /# Power/d' "${DIR}/definitions/racks/racks.yaml" \
+# A power block inside a one-line entry goes from the line; one on a line of
+# its own goes with the line.
+sed -i 's/, power: {[^}]*}//; /^ *power: {/d; /# Power/d' "${DIR}/definitions/racks/racks.yaml" \
   "${DIR}/inventory/hardware/passive/pdus.yaml" "${DIR}/inventory/hardware/active/servers.yaml"
 sync removed --full --prune || { fail "sync after removing power" "exit $?"; tail -20 "${WORK}/removed.log"; }
 is "the outlet cables pruned" "$(outlets)" ""
@@ -239,9 +241,10 @@ is "the devices stay" "$(count 'dcim/devices/?site=pdu-lab')" "5"
 # ---------------------------------------------------------------------------
 echo "==> cleanup"
 wipe
-for ep in dcim/power-feeds dcim/power-panels dcim/devices dcim/racks dcim/cables; do
-  n="$(count "${ep}/?site=pdu-lab")"
-  [ "${n}" = "0" ] || fail "wipe cleared ${ep}" "${n} left"
+# By name: the site is gone, and a filter on it is refused.
+for ep in "dcim/power-feeds/?name__isw=pdu-r0" "dcim/power-panels/?name=pdu-lab" "dcim/devices/?name__isw=pdu-" "dcim/racks/?name__isw=pdu-r0"; do
+  n="$(count "${ep}")"
+  [ "${n}" = "0" ] || fail "wipe cleared ${ep%%/?*}" "${n} left"
 done
 ok "wiped"
 

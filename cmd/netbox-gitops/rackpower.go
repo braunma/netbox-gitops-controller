@@ -601,9 +601,27 @@ func addPowerLines(content []byte, plans []powerPlan, total int) ([]byte, []powe
 				index = i
 			}
 		}
+		if index < 0 {
+			// An entry written on one line takes the block inside its braces.
+			if e := f.oneLineEntry(p.name); e != nil {
+				switch {
+				case hasKey(e, "power"):
+					edit.skipped = "it has a power block already; add the fields to it by hand"
+				default:
+					out := addToOneLineEntry(f.lines, e, p.line, p.comment)
+					if next, ok := checkedInventory(out, len(f.entries)); out != nil && ok && oneLineHasPower(next, p.name) {
+						current, updated = next, next
+					} else {
+						edit.skipped = "the file's layout does not take the line; add it by hand"
+					}
+				}
+				edits = append(edits, edit)
+				continue
+			}
+		}
 		switch {
 		case index < 0:
-			edit.skipped = "its entry is not written one field per line (or its name is a range); add the line by hand"
+			edit.skipped = "its entry's name is not written out (a range?); add the line by hand"
 		case hasKey(f.entries[index], "power"):
 			edit.skipped = "it has a power block already; add the fields to it by hand"
 		default:
@@ -617,6 +635,18 @@ func addPowerLines(content []byte, plans []powerPlan, total int) ([]byte, []powe
 		edits = append(edits, edit)
 	}
 	return updated, edits
+}
+
+// oneLineHasPower reports whether the file's entry named name now has a
+// power key: the check that an insertion into a one-line entry landed where
+// it was meant to.
+func oneLineHasPower(content []byte, name string) bool {
+	f, err := parseInventory(content)
+	if err != nil {
+		return false
+	}
+	e := f.oneLineEntry(name)
+	return e != nil && hasKey(e, "power")
 }
 
 // addKeyLine adds one `key: value` line, under its comment, at the end of the

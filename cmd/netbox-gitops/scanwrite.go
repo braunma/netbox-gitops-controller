@@ -138,7 +138,18 @@ func addDrawToInventory(content []byte, plans []drawPlan, comment string) ([]byt
 			}
 		}
 		if index < 0 {
-			edit.skipped = "its entry is not written one field per line (or its name is a range); add the line by hand"
+			if e := f.oneLineEntry(p.name); e != nil {
+				out, why := addDrawToOneLineEntry(f, e, p, comment)
+				if out == nil {
+					edit.skipped = why
+				} else if next, ok := checkedDraw(out, len(f.entries), p); ok {
+					current, updated = next, next
+				} else {
+					edit.skipped = "the file's layout does not take the line; add it by hand"
+				}
+			} else {
+				edit.skipped = "its entry's name is not written out (a range?); add the line by hand"
+			}
 			edits = append(edits, edit)
 			continue
 		}
@@ -225,6 +236,41 @@ func addDrawToEntry(f *inventoryFile, index int, p drawPlan, comment string) ([]
 	lines = append(lines, add...)
 	lines = append(lines, f.lines[at:]...)
 	return withComment(lines), ""
+}
+
+// addDrawToOneLineEntry adds the draw to an entry written on one line: into
+// its power block when it has one on that line, else as a power block of
+// its own, the comment on a line above the entry.
+func addDrawToOneLineEntry(f *inventoryFile, entry *yaml.Node, p drawPlan, comment string) ([]string, string) {
+	fields := drawFields(p.maximum, p.allocated)
+	var value *yaml.Node
+	for i := 0; i+1 < len(entry.Content); i += 2 {
+		if entry.Content[i].Value == "power" {
+			value = entry.Content[i+1]
+		}
+	}
+	if value == nil {
+		if out := addToOneLineEntry(f.lines, entry, "power: { "+fields+" }", comment); out != nil {
+			return out, ""
+		}
+		return nil, "its entry does not close on its line; add the fields by hand"
+	}
+	if value.Kind != yaml.MappingNode || value.Line != entry.Line {
+		return nil, "its power: is not a mapping on the entry's line; add the fields by hand"
+	}
+	line := f.lines[value.Line-1]
+	closing := flowMappingEnd(line, value.Column-1)
+	if closing < 0 {
+		return nil, "its power: block spans more than one line; add the fields by hand"
+	}
+	sep := ", "
+	if strings.TrimSpace(line[value.Column:closing]) == "" {
+		sep = " "
+	}
+	out := append([]string{}, f.lines...)
+	out[value.Line-1] = strings.TrimRight(line[:closing], " ") + sep + fields + " " + line[closing:]
+	indent := len(line) - len(strings.TrimLeft(line, " "))
+	return append(out[:entry.Line-1], append([]string{strings.Repeat(" ", indent) + comment}, out[entry.Line-1:]...)...), ""
 }
 
 // flowMappingEnd returns the index of the brace that closes the flow mapping
