@@ -457,6 +457,8 @@ e2e:
     - tests/e2e/tags.sh
     - 'echo "🔁 Rack power: panels, feeds, the cables from the PSUs, and their prune..."'
     - tests/e2e/power.sh
+    - 'echo "🔁 The power chain through PDUs, from rackpower --write to the rack utilisation..."'
+    - tests/e2e/pdu.sh
   rules:
     - if: $RUN_E2E != "true"
       when: never

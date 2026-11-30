@@ -87,9 +87,15 @@ e2e: ## End-to-end tests (needs NETBOX_URL and NETBOX_TOKEN)
 	./tests/e2e/repo-data.sh
 	./tests/e2e/ipam.sh
 	./tests/e2e/tags.sh
+	./tests/e2e/power.sh
+	./tests/e2e/pdu.sh
 
 e2e-ipam: ## IPAM lifecycle: create, rename, change-based vs full, drift, prune paths, export (needs NETBOX_URL and NETBOX_TOKEN)
 	./tests/e2e/ipam.sh
+
+e2e-power: ## Rack power and the chain through PDUs (needs NETBOX_URL and NETBOX_TOKEN; NETBOX_MANAGE also asserts the utilisation)
+	./tests/e2e/power.sh
+	./tests/e2e/pdu.sh
 
 e2e-tags: ## The managed tag on every object of a device, and prune leaving them alone (needs NETBOX_URL and NETBOX_TOKEN)
 	./tests/e2e/tags.sh
