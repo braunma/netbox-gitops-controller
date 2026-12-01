@@ -260,6 +260,10 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Skipping phase 2 (network & types): %s", skipped)
 	}
 
+	// The devices whose cluster does not exist yet when they are reconciled
+	// get it in phase 4, after the clusters.
+	var laterClusters []reconciler.DeviceCluster
+
 	// =========================================================================
 	// PHASE 3: DEVICES
 	// =========================================================================
@@ -268,9 +272,11 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 3: Devices")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runDevices(c, ds, logger); err != nil {
+		later, err := runDevices(c, ds, logger)
+		if err != nil {
 			return err
 		}
+		laterClusters = later
 	} else {
 		logger.Info("Skipping phase 3 (devices): %s", skipped)
 	}
@@ -283,11 +289,14 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 4: Virtualization")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runVirtualization(c, ds, logger); err != nil {
+		if err := runVirtualization(c, ds, laterClusters, logger); err != nil {
 			return err
 		}
 	} else {
 		logger.Info("Skipping phase 4 (virtualization): %s", skipped)
+		for _, dc := range laterClusters {
+			logger.Warning("Cluster %s of device %s was not assigned: it did not exist yet, and phase 4 creates the clusters", dc.Cluster, dc.Device)
+		}
 	}
 
 	// =========================================================================
@@ -616,7 +625,7 @@ func resolveDeviceTypeLibrary() string {
 
 // runDevices loads the device inventory, applies the --site/--device
 // filters, loads the required site caches and reconciles the devices.
-func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
 	allDevices := ds.Devices
 	logger.Debug("Loaded %d devices from inventory", len(allDevices))
 
@@ -626,7 +635,7 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 			siteFilter, deviceFilter, len(filtered), len(allDevices))
 		if len(filtered) == 0 {
 			logger.Warning("No devices match the given --site/--device filter")
-			return nil
+			return nil, nil
 		}
 		allDevices = filtered
 	}
@@ -641,7 +650,7 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 	for siteSlug := range uniqueSites {
 		if err := c.Cache().LoadSite(siteSlug); err != nil {
 			logger.Error("Failed to load site cache for "+siteSlug, err)
-			return err
+			return nil, err
 		}
 	}
 
@@ -654,15 +663,16 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 	deviceReconciler.SetDeviceTypes(ds.DeviceTypes)
 	if err := deviceReconciler.ReconcileDevices(allDevices); err != nil {
 		logger.Error("Failed to reconcile devices", err)
-		return err
+		return nil, err
 	}
 
-	return nil
+	return deviceReconciler.LaterClusters(), nil
 }
 
-// runVirtualization reconciles cluster types, cluster groups and clusters.
-// (Virtual machines are reconciled in a later step.)
-func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+// runVirtualization reconciles cluster types, cluster groups and clusters,
+// then assigns the devices whose cluster did not exist yet in the device
+// phase (laterClusters), then the virtual machines.
+func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, logger *utils.Logger) error {
 	virtReconciler := reconciler.NewVirtualizationReconciler(c)
 
 	if err := virtReconciler.ReconcileClusterTypes(ds.ClusterTypes); err != nil {
@@ -677,6 +687,11 @@ func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, logger *utils.
 
 	if err := virtReconciler.ReconcileClusters(ds.Clusters); err != nil {
 		logger.Error("Failed to reconcile clusters", err)
+		return err
+	}
+
+	if err := virtReconciler.AssignDeviceClusters(laterClusters); err != nil {
+		logger.Error("Failed to assign devices to their clusters", err)
 		return err
 	}
 

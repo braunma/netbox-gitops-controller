@@ -202,6 +202,11 @@ func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform)
 			renameFrom:  client.SlugifiedRename(platform.RenameFrom),
 			payload:     payload,
 			tags:        platform.Tags,
+			// Register so a device or VM can resolve a platform created in
+			// this same run.
+			register: func(id int) {
+				fr.client.Cache().Register("platforms", id, platform.Slug, platform.Name)
+			},
 		}); err != nil {
 			return err
 		}

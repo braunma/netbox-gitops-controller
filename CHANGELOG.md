@@ -14,6 +14,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **Devices take a `platform` and a `cluster`.** The platform (an operating
+  system or firmware, by slug) and the cluster the device is a host of (by
+  name) are written to the device, exported from NetBox, compared by the
+  drift detector and checked by `yamlcheck`: `unknown-platform` and
+  `unknown-cluster` as for VMs, plus `platform-manufacturer` and
+  `cluster-site` for the two conditions NetBox puts on them. A device that
+  names neither leaves the values NetBox has alone. A cluster new in the
+  same run is assigned in the virtualization phase, once it exists.
 - **`netbox-gitops drift` finds what was changed in NetBox by hand and
   writes it into the YAML.** It reads NetBox's change log for the entries
   that are not the controller's and reports the fields a person wrote last,

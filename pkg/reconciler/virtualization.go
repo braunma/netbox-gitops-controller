@@ -164,6 +164,32 @@ func (vr *VirtualizationReconciler) ReconcileClusters(clusters []*models.Cluster
 	return nil
 }
 
+// AssignDeviceClusters assigns the devices the device phase could not give
+// their cluster because it did not exist yet (DeviceReconciler.LaterClusters).
+// Run it after ReconcileClusters. A cluster still missing is left off with a
+// warning, and a device or cluster only planned in --dry-run is reported, not
+// written.
+func (vr *VirtualizationReconciler) AssignDeviceClusters(later []DeviceCluster) error {
+	for _, dc := range later {
+		id, ok := lookupClusterID(vr.client, dc.Cluster)
+		if !ok {
+			vr.logger.Warning("Cluster %s not found for device %s, leaving unset (define it in definitions/virtualization/clusters)", dc.Cluster, dc.Device)
+			vr.client.MarkReconcileIncomplete("dcim", "devices")
+			continue
+		}
+		if id == 0 || dc.DeviceID == 0 {
+			vr.logger.Info("Cluster %s for device %s is only planned in this run; the apply assigns it", dc.Cluster, dc.Device)
+			continue
+		}
+		if _, err := vr.client.Apply("dcim", "devices",
+			map[string]interface{}{"id": dc.DeviceID},
+			map[string]interface{}{"cluster": id}); err != nil {
+			return fmt.Errorf("failed to assign device %s to cluster %s: %w", dc.Device, dc.Cluster, err)
+		}
+	}
+	return nil
+}
+
 // ReconcileVMs reconciles virtual machine definitions, including their
 // interfaces and IP addresses. A VM is attached to its cluster and/or site
 // (at least one is required, per VMConfig.Validate). The optional role,

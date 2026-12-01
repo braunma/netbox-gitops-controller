@@ -372,6 +372,14 @@ type DeviceConfig struct {
 	Serial         string `yaml:"serial,omitempty" json:"serial,omitempty"`
 	AssetTag       string `yaml:"asset_tag,omitempty" json:"asset_tag,omitempty"`
 	Tenant         string `yaml:"tenant,omitempty" json:"tenant,omitempty"`
+	// Platform is the slug of the device's platform, its operating system or
+	// firmware (os10, onefs), declared in definitions/platforms. A platform
+	// with a manufacturer fits only device types of that manufacturer.
+	Platform string `yaml:"platform,omitempty" json:"platform,omitempty"`
+	// Cluster is the name of the cluster the device is a host of, declared in
+	// definitions/virtualization/clusters. A cluster at a site holds only
+	// devices of that site.
+	Cluster string `yaml:"cluster,omitempty" json:"cluster,omitempty"`
 	// CustomFields holds values for NetBox custom fields defined on the device
 	// content type, keyed by field name. Only the fields declared here are
 	// written; a field NetBox holds but the YAML does not mention is left

@@ -370,6 +370,8 @@ func (v *validator) collectReferences() map[string]reference {
 		need("rack", device.RackSlug, "dcim", "racks", "slug")
 		need("device", device.ParentDevice, "dcim", "devices", "name")
 		need("tenant", device.Tenant, "tenancy", "tenants", "slug")
+		need("platform", device.Platform, "dcim", "platforms", "slug")
+		need("cluster", device.Cluster, "virtualization", "clusters", "name")
 		for _, iface := range device.Interfaces {
 			for _, ip := range iface.Addresses() {
 				need("VRF", ip.VRF, "ipam", "vrfs", "name")

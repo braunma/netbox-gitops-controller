@@ -128,6 +128,8 @@ var descriptions = map[string]string{
 	"DeviceConfig.rename_from":     "The object's previous name. Set it to correct a typo so the existing object is renamed instead of a second one being created; remove it once the sync has run.",
 	"DeviceConfig.face":            "Rack face. Implied as front when a position is given and no face.",
 	"DeviceConfig.custom_fields":   "Values for NetBox custom fields, by field name. Only the fields named here are written.",
+	"DeviceConfig.platform":        "Slug of the device's platform (operating system or firmware, e.g. os10), declared in definitions/platforms. A platform with a manufacturer fits only device types of that manufacturer.",
+	"DeviceConfig.cluster":         "Name of the cluster the device is a host of, declared in definitions/virtualization/clusters. A cluster at a site holds only devices of that site.",
 	"DeviceConfig.power":           "Draw of every power port (PSU) of the device, in watts: maximum_draw and allocated_draw. Owned by the YAML once declared; netbox-gitops scan then leaves it alone. feeds: the feeds of the rack the ports are cabled to.",
 	"PowerDraw.feeds":              "Feeds of the device's rack its power ports are cabled to, in turn: with [\"A\", \"B\"], PSU-1 goes to feed A, PSU-2 to B, PSU-3 to A again.",
 	"PowerDraw.pdus":               "PDUs (device names) the device's power ports are cabled to, in turn, each port to a free outlet: with [\"pdu-a\", \"pdu-b\"], PSU-1 goes to pdu-a, PSU-2 to pdu-b. Set this or feeds.",

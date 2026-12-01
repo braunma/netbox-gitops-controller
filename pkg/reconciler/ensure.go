@@ -158,6 +158,57 @@ func setTenant(c *client.NetBoxClient, payload map[string]interface{}, tenant, f
 	payload["tenant"] = id
 }
 
+// setPlatform resolves an object's declared platform into its payload. Like
+// a tenant it is optional: an object that declares none gets no `platform`
+// field, so one set in the NetBox UI survives a sync, and a platform that
+// cannot be resolved is left off with a warning instead of failing the
+// object.
+func setPlatform(c *client.NetBoxClient, payload map[string]interface{}, platform, forKind, forName string) {
+	if platform == "" {
+		return
+	}
+	id, ok := c.Cache().GetGlobalID("platforms", platform)
+	if !ok {
+		for _, field := range []string{"slug", "name"} {
+			objs, err := c.Filter("dcim", "platforms", map[string]interface{}{field: platform})
+			if err == nil && len(objs) > 0 {
+				if id = utils.GetIDFromObject(objs[0]); id != 0 {
+					c.Cache().Register("platforms", id, platform)
+					ok = true
+					break
+				}
+			}
+		}
+	}
+	if !ok {
+		c.Logger().Warning("Platform %s not found for %s %s, leaving unset (define it in definitions/platforms)", platform, forKind, forName)
+		return
+	}
+	if id == 0 {
+		c.Logger().Info("Platform %s for %s %s is only planned in this run; the apply sends it", platform, forKind, forName)
+		return
+	}
+	payload["platform"] = id
+}
+
+// lookupClusterID resolves a cluster by name: from the run's reference cache
+// (which holds the clusters registered earlier in this run, with ID 0 for
+// one only planned in --dry-run), else live.
+func lookupClusterID(c *client.NetBoxClient, name string) (int, bool) {
+	if id, ok := c.Cache().GetGlobalID("clusters", name); ok {
+		return id, true
+	}
+	objs, err := c.Filter("virtualization", "clusters", map[string]interface{}{"name": name})
+	if err != nil || len(objs) == 0 {
+		return 0, false
+	}
+	id := utils.GetIDFromObject(objs[0])
+	if id != 0 {
+		c.Cache().Register("clusters", id, name)
+	}
+	return id, id != 0
+}
+
 // resolveTenant looks a tenant up in the run's reference cache, then live by
 // slug and by name. ok is true for a tenant only planned in this --dry-run,
 // with ID 0.

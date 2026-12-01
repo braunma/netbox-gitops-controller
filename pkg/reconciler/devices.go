@@ -61,6 +61,25 @@ type DeviceReconciler struct {
 	// even when the YAML stops mentioning them, and they supply a port's type
 	// when a declared port of a template leaves it out.
 	deviceTypes map[string]*models.DeviceType
+	// laterClusters are the devices whose cluster does not exist yet when
+	// they are reconciled: clusters come in the virtualization phase, after
+	// the devices, so a cluster new in this run is assigned there.
+	laterClusters []DeviceCluster
+}
+
+// DeviceCluster is a device whose cluster the virtualization phase assigns,
+// once the clusters of the run exist. DeviceID is 0 for a device that a
+// --dry-run only plans.
+type DeviceCluster struct {
+	DeviceID int
+	Device   string
+	Cluster  string
+}
+
+// LaterClusters returns the devices whose cluster did not exist yet when
+// they were reconciled; see VirtualizationReconciler.AssignDeviceClusters.
+func (dr *DeviceReconciler) LaterClusters() []DeviceCluster {
+	return dr.laterClusters
 }
 
 // SetDeviceTypes hands the reconciler the device types of the run.
@@ -664,6 +683,8 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	setTenant(dr.client, payload, device.Tenant, "device", device.Name)
+	setPlatform(dr.client, payload, device.Platform, "device", device.Name)
+	laterCluster := dr.setCluster(payload, device)
 
 	// Only the custom fields the YAML declares are sent. NetBox returns every
 	// defined field on an object, and the client compares the declared subset
@@ -694,6 +715,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	deviceID := utils.GetIDFromObject(deviceObj)
+	if laterCluster {
+		dr.laterClusters = append(dr.laterClusters, DeviceCluster{DeviceID: deviceID, Device: device.Name, Cluster: device.Cluster})
+	}
 	if deviceID != 0 {
 		dr.reconciled[deviceID] = true
 		dr.reconciledNames[deviceID] = device.Name
@@ -995,6 +1019,26 @@ func (dr *DeviceReconciler) deviceLookupAcrossSites(name string, siteID int, sit
 	id := utils.GetIDFromObject(managed[0])
 	dr.logger.Info("  ⟳ Moving device %s to its declared site (ID: %d)", name, id)
 	return map[string]interface{}{"id": id}
+}
+
+// setCluster resolves the device's declared cluster into its payload. A
+// device that declares no cluster gets no `cluster` field, so a cluster
+// somebody assigned in the NetBox UI survives a sync, as a tenant does.
+//
+// Clusters are reconciled after the devices. A cluster that does not exist
+// yet is most likely new in this run: later is true, and the virtualization
+// phase assigns it once it exists (AssignDeviceClusters).
+func (dr *DeviceReconciler) setCluster(payload map[string]interface{}, device *models.DeviceConfig) (later bool) {
+	if device.Cluster == "" {
+		return false
+	}
+	id, ok := lookupClusterID(dr.client, device.Cluster)
+	if !ok || id == 0 {
+		dr.logger.Info("Cluster %s of device %s does not exist yet; it is assigned after the clusters", device.Cluster, device.Name)
+		return true
+	}
+	payload["cluster"] = id
+	return false
 }
 
 // lookupDeviceInterface resolves an interface by name on a device.
