@@ -24,14 +24,16 @@ import (
 
 // NetBoxClient handles all NetBox API operations
 type NetBoxClient struct {
-	baseURL      string
-	token        string
-	httpClient   *http.Client
-	cache        *CacheManager
-	tagManager   *TagManager
-	logger       *utils.Logger
-	recorder     *ChangeRecorder
-	dryRun       bool
+	baseURL    string
+	token      string
+	httpClient *http.Client
+	cache      *CacheManager
+	tagManager *TagManager
+	logger     *utils.Logger
+	recorder   *ChangeRecorder
+	dryRun     bool
+	// readOnly refuses every request but a read (see SetReadOnly).
+	readOnly     bool
 	managedTagID int
 	// managedTagMissing is set by a dry run that found no managed tag in
 	// NetBox: nothing can carry it, so there is nothing to prune.
@@ -209,6 +211,14 @@ func (c *NetBoxClient) RequestCount() int64 {
 // Variable so tests can shorten it.
 var retryBaseDelay = 1 * time.Second
 
+// APIError is a response NetBox answered with an error status.
+type APIError struct {
+	Status int
+	Body   string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("API error %d: %s", e.Status, e.Body) }
+
 // isRetryableStatus reports whether a response status may be retried.
 // HTTP 429 is retryable for all methods. 5xx responses are retryable except
 // for POST: the server may already have processed the creation, and a retry
@@ -313,6 +323,12 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 		return Object{"id": 0}, nil
 	}
 
+	// After the dry-run answer: a planning client that is also read-only
+	// plans its writes, and whatever would really be sent is refused.
+	if c.readOnly && method != "GET" && method != "OPTIONS" {
+		return nil, fmt.Errorf("refusing %s %s: this run only reads NetBox", method, path)
+	}
+
 	statusCode, respBody, err := c.doWithRetry(method, requestURL, jsonBody)
 
 	// A write to an object's detail path may have changed or removed it --
@@ -328,7 +344,7 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 	}
 
 	if statusCode >= 400 {
-		return nil, fmt.Errorf("API error %d: %s", statusCode, string(respBody))
+		return nil, &APIError{Status: statusCode, Body: string(respBody)}
 	}
 
 	if len(respBody) == 0 {
@@ -358,6 +374,12 @@ func (c *NetBoxClient) List(path string, filters map[string]interface{}) ([]Obje
 			}
 			continue
 		}
+		if values, ok := v.([]string); ok {
+			for _, value := range values {
+				queryParams.Add(k, value)
+			}
+			continue
+		}
 		queryParams.Add(k, fmt.Sprintf("%v", v))
 	}
 	if queryParams.Get("limit") == "" {
@@ -381,7 +403,7 @@ func (c *NetBoxClient) List(path string, filters map[string]interface{}) ([]Obje
 		}
 
 		if statusCode >= 400 {
-			return nil, fmt.Errorf("API error %d: %s", statusCode, string(respBody))
+			return nil, &APIError{Status: statusCode, Body: string(respBody)}
 		}
 
 		var result struct {
@@ -446,7 +468,7 @@ func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]inte
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
-			Object: fmt.Sprintf("id=%d", id), Fields: data,
+			Object: fmt.Sprintf("id=%d", id), Fields: data, ID: id,
 		})
 	}
 	return err
@@ -466,7 +488,7 @@ func (c *NetBoxClient) Delete(app, endpoint string, id int) error {
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionDelete, App: app, Endpoint: endpoint,
-			Object: fmt.Sprintf("id=%d", id),
+			Object: fmt.Sprintf("id=%d", id), ID: id,
 		})
 	}
 	return err
@@ -516,7 +538,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		}
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionCreate, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup), Fields: payload,
+			Object: c.formatLookup(lookup), Fields: payload, Lookup: lookup,
 		})
 		c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
 		return obj, nil
@@ -553,17 +575,27 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
 			Object: c.formatLookup(lookup), Fields: changes,
+			ID: objID, Lookup: lookup, Before: valuesOf(obj, changes),
 		})
 		c.logger.Success("  ✓ Update complete")
 	} else {
 		c.logger.Debug("  = No changes for %s (ID: %d)", endpoint, objID)
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUnchanged, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup),
+			Object: c.formatLookup(lookup), ID: objID, Lookup: lookup,
 		})
 	}
 
 	return obj, nil
+}
+
+// valuesOf returns what an object holds in each of the given fields.
+func valuesOf(obj Object, fields map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(fields))
+	for key := range fields {
+		out[key] = obj[key]
+	}
+	return out
 }
 
 // clearHalfAssignments adds to changes the clearing of every generic

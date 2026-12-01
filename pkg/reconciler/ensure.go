@@ -24,6 +24,10 @@ type ensureSpec struct {
 	renameField string
 	renameFrom  interface{}
 	payload     map[string]interface{}
+	// subject is the declared object (the model the loader read) this is
+	// done for; the plan records it, so that a reader of the plan can find
+	// the declaration again.
+	subject interface{}
 	// tags are the object's declared tag slugs. ensure resolves them into the
 	// payload; the managed tag is added by the client either way.
 	tags []string
@@ -39,6 +43,10 @@ type ensureSpec struct {
 // returns the applied object's ID, which is 0 for an object only planned in
 // --dry-run.
 func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int, error) {
+	if spec.subject != nil {
+		previous := c.Recorder().SetSubject(spec.subject)
+		defer c.Recorder().SetSubject(previous)
+	}
 	setTags(c, spec.payload, spec.tags, spec.kind, spec.name)
 	lookup, err := c.RenamedLookup(app, endpoint, spec.name, spec.lookup, spec.renameField, spec.renameFrom)
 	if err != nil {

@@ -161,6 +161,17 @@ becomes a drift monitor with zero extra infrastructure:
 ./netbox-gitops --dry-run --full --detailed-exitcode
 ```
 
+That plan says NetBox and the YAML differ, not which side moved: a field
+somebody edited in the UI and a YAML change that is not applied yet look the
+same in it. `netbox-gitops drift` tells them apart from NetBox's change log,
+reports only what people changed by hand, and with `--write` puts it into the
+YAML for a merge request. See [Drift](DRIFT.md).
+
+```bash
+./netbox-gitops drift --detailed-exitcode   # exit 2 = a full sync would undo a change made by hand
+./netbox-gitops drift --write               # record it in the files that declare the objects
+```
+
 ## Machine-Readable Plan Output
 
 `--output json` prints the planned (or applied) changes as JSON on stdout

@@ -170,7 +170,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 		}
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionDelete, App: t.App, Endpoint: t.Endpoint,
-			Object: label,
+			Object: label, ID: id,
 		})
 		deleted++
 	}

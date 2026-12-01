@@ -86,6 +86,13 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		json.NewDecoder(r.Body).Decode(&body)
 	}
+	if r.Method == "OPTIONS" {
+		// A read: an endpoint describing itself. The fake says nothing,
+		// like an instance asked with a token that may not add objects.
+		w.Header().Set("Content-Type", "application/json")
+		w.Write([]byte("{}"))
+		return
+	}
 	if r.Method != "GET" {
 		f.mutations = append(f.mutations, recordedRequest{r.Method, r.URL.Path, body})
 	} else if !hasID {

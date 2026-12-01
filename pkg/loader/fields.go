@@ -669,3 +669,80 @@ func (r numRange) at(i int) string {
 	}
 	return fmt.Sprintf("%s%d%s", r.prefix, r.from+i, r.suffix)
 }
+
+// ExpandRange returns the names a `{a-b}` range in a name stands for, in
+// order. ok is false for a name without a (valid) range.
+func ExpandRange(name string) (names []string, ok bool) {
+	r, isRange, err := parseRange(name)
+	if err != nil || !isRange {
+		return nil, false
+	}
+	names = make([]string, 0, r.count())
+	for i := 0; i < r.count(); i++ {
+		names = append(names, r.at(i))
+	}
+	return names, true
+}
+
+// SplitRange takes one name out of a ranged name and returns what is left on
+// either side of it, each again as a range (or a plain name when one is
+// left, or "" when none is): "Eth1/{1-48}" without "Eth1/10" is
+// "Eth1/{1-9}" and "Eth1/{11-48}". Anything that rewrites one entry of a
+// ranged list uses it, so the other entries keep their single declaration.
+func SplitRange(name, without string) (before, after string, ok bool) {
+	r, isRange, err := parseRange(name)
+	if err != nil || !isRange {
+		return "", "", false
+	}
+	for i := 0; i < r.count(); i++ {
+		if r.at(i) != without {
+			continue
+		}
+		return r.span(0, i-1), r.span(i+1, r.count()-1), true
+	}
+	return "", "", false
+}
+
+// RangeIndex returns where one name sits in a ranged name, and how many
+// names the range stands for. ok is false when name holds no range or does
+// not stand for that name.
+func RangeIndex(name, of string) (at, count int, ok bool) {
+	r, isRange, err := parseRange(name)
+	if err != nil || !isRange {
+		return 0, 0, false
+	}
+	for i := 0; i < r.count(); i++ {
+		if r.at(i) == of {
+			return i, r.count(), true
+		}
+	}
+	return 0, 0, false
+}
+
+// SpanRange renders the entries from index i to j of a ranged string: a
+// field that counts along with a ranged name, cut the way the name is cut.
+// A string without a range is returned as it is.
+func SpanRange(s string, i, j int) string {
+	r, isRange, err := parseRange(s)
+	if err != nil || !isRange {
+		return s
+	}
+	return r.span(i, j)
+}
+
+// span renders the entries from index i to j of the range as a name.
+func (r numRange) span(i, j int) string {
+	switch {
+	case j < i:
+		return ""
+	case i == j:
+		return r.at(i)
+	}
+	num := func(n int) string {
+		if r.width > 0 {
+			return fmt.Sprintf("%0*d", r.width, n)
+		}
+		return strconv.Itoa(n)
+	}
+	return fmt.Sprintf("%s{%s-%s}%s", r.prefix, num(r.from+i), num(r.from+j), r.suffix)
+}

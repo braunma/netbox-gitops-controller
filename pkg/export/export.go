@@ -64,6 +64,11 @@ type Options struct {
 	Sites []string
 	// Progress, when set, is told what is being fetched.
 	Progress func(format string, args ...interface{})
+	// Keep also returns what the export was built from: the objects as read
+	// from NetBox (Result.Raw) and each exported object in the form it is
+	// written (Result.Objects). The drift detector compares those with what
+	// the repository declares.
+	Keep bool
 }
 
 // File is one YAML file of the export, relative to the data directory. Data
@@ -90,6 +95,11 @@ type Result struct {
 	// Warnings describe what NetBox holds that the YAML cannot carry, and
 	// what was therefore left out. Each one is worth reading before merging.
 	Warnings []string
+	// Raw holds every object the export read, by endpoint ("dcim/devices"),
+	// and Objects every exported object by kind, as the mapping its YAML
+	// entry decodes to. Both are set only with Options.Keep.
+	Raw     map[string][]client.Object
+	Objects map[string][]map[string]interface{}
 }
 
 // endpoints is everything an export reads, in the order it is fetched.
@@ -174,6 +184,9 @@ func Export(l Lister, opts Options) (*Result, error) {
 	e.writeVMs(vms)
 	e.exportDefinitions()
 	e.finish()
+	if opts.Keep {
+		e.res.Raw = e.data
+	}
 	return e.res, nil
 }
 

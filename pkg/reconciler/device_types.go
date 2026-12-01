@@ -180,7 +180,10 @@ func (dtr *DeviceTypeReconciler) ReconcileModuleTypes(moduleTypes []*models.Modu
 		}
 	}
 
+	// Everything recorded for a type (its templates) is recorded for it.
+	defer dtr.client.Recorder().SetSubject(nil)
 	for _, mt := range moduleTypes {
+		dtr.client.Recorder().SetSubject(mt)
 		mfgID, err := ensureManufacturer(dtr.client, mt.Manufacturer)
 		if err != nil {
 			return err
@@ -239,6 +242,7 @@ func (dtr *DeviceTypeReconciler) ReconcileModuleTypes(moduleTypes []*models.Modu
 			identifiers = append(identifiers, mt.Slug, mt.Model)
 		}
 		mtID, err := ensure(dtr.client, "dcim", "module-types", ensureSpec{
+			subject:     mt,
 			kind:        "module type",
 			name:        mt.Model,
 			lookup:      lookup,
@@ -284,7 +288,10 @@ func (dtr *DeviceTypeReconciler) ReconcileModuleTypes(moduleTypes []*models.Modu
 func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.DeviceType) error {
 	dtr.logger.Info("Reconciling %d device types...", len(deviceTypes))
 
+	// Everything recorded for a type (its templates) is recorded for it.
+	defer dtr.client.Recorder().SetSubject(nil)
 	for _, dt := range deviceTypes {
+		dtr.client.Recorder().SetSubject(dt)
 		mfgID, err := ensureManufacturer(dtr.client, dt.Manufacturer)
 		if err != nil {
 			return err
@@ -326,6 +333,7 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 		}
 
 		dtID, err := ensure(dtr.client, "dcim", "device-types", ensureSpec{
+			subject:     dt,
 			kind:        "device type",
 			name:        dt.Model,
 			lookup:      map[string]interface{}{"slug": dt.Slug},

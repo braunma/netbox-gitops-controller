@@ -123,6 +123,7 @@ go run ./cmd/yamlcheck definitions inventory
 | remove something | [Pruning Orphans](docs/USAGE.md#pruning-orphans) — pruning is opt-in |
 | see every flag, variable or CI setting | [`docs/CONFIGURATION.md`](docs/CONFIGURATION.md) — a table for every command, variable and CI setting |
 | bring a NetBox that was filled by hand under GitOps | [Adopting what NetBox already holds](docs/ADOPTING.md) — `netbox-gitops export` |
+| keep what colleagues change in the NetBox UI | [Drift](docs/DRIFT.md) — `netbox-gitops drift` finds it and writes it into the YAML as a merge request |
 | document machines that already exist, without typing them in | [`docs/INGEST.md`](docs/INGEST.md) — sources → YAML → MR → NetBox |
 | know what is planned but not built | [`docs/ROADMAP.md`](docs/ROADMAP.md) |
 
@@ -150,6 +151,7 @@ go run ./cmd/yamlcheck definitions inventory
 | [Running the controller](docs/USAGE.md) | Dry run, apply, change-based and full sync, drift detection, JSON plan, selective sync, pruning |
 | [Concepts and troubleshooting](docs/CONCEPTS.md) | Renaming, parking files, phase order, the `gitops` tag, tenants, tags, common errors |
 | [Adopting an existing NetBox](docs/ADOPTING.md) | `export`: bring objects that were created by hand under GitOps |
+| [Drift](docs/DRIFT.md) | `drift`: find what was changed in NetBox by hand, tell it from a YAML change that is not applied yet, write it into the YAML |
 | [Fact ingestion](docs/INGEST.md) | `collect` and `scan`: document machines that already exist |
 | [Configuration reference](docs/CONFIGURATION.md) | Every flag, environment variable and CI setting |
 | [CI/CD](CI_CD.md) | The GitLab pipeline: validate, plan, apply, schedules |
@@ -168,6 +170,7 @@ and the facts nobody wants to type.
 ./netbox-gitops psu                   # which PSU declarations are missing, with the lines to add
 ./netbox-gitops rackpower             # which racks and devices declare no power feeds, with the lines to add
 ./netbox-gitops export --dry-run      # objects NetBox already holds -> YAML files
+./netbox-gitops drift                 # what people changed in NetBox by hand (--write puts it into the YAML)
 ```
 
 `collect` never writes to NetBox: what they find becomes a YAML

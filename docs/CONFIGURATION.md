@@ -135,6 +135,37 @@ when the repository's YAML does not load or NetBox cannot be read.
 In GitLab the manual `netbox_export` job runs it and opens the merge request;
 `EXPORT_SITES` sets `--site`. See [`CI_CD.md`](../CI_CD.md#adopting-existing-objects).
 
+### `netbox-gitops drift`
+
+Reads NetBox's change log for what people changed by hand and reports every
+change the YAML does not hold. Only GET requests are made. See
+[Drift](DRIFT.md).
+
+```bash
+./netbox-gitops drift
+./netbox-gitops drift --write --summary drift-report.md
+```
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--write` | off | Write the changes into the files that declare the objects. Every edited file is loaded back and checked; a change that does not read back is taken out again and reported. |
+| `--since <30d\|date>` | `$NETBOX_DRIFT_SINCE`, else everything NetBox kept | How far back the change log is read. |
+| `--controller-user <name>` | `$NETBOX_GITOPS_USER`, else whoever wrote the tag `gitops-state` | The NetBox account(s) the sync runs as (comma-separated or repeated). Their changes are never drift. |
+| `--ignore-user <name>` | `$NETBOX_DRIFT_IGNORE_USERS` | Accounts of other automation whose changes are not a person's. |
+| `--output <text\|json>` | `text` | `json` prints the findings to stdout and moves logs to stderr. |
+| `--summary <file>` | — | Also write the report as Markdown: the description of the merge request. |
+| `--detailed-exitcode` | off | Exit `2` when there is drift, `0` when there is none. |
+| `--verbose` | off | Also print what is being read. |
+
+It inherits `--config`, `--data-dir`, `--ignore-file`, `--devicetype-library`
+and `--moduletype-library` from the root command. Exit `1` when the YAML does
+not load, the controller's account is not known, or NetBox cannot be read
+completely — nothing is reported or written then. `NETBOX_TOKEN` needs read
+access only.
+
+In GitLab the `netbox_drift` job runs it and keeps one merge request with
+the result. See [`CI_CD.md`](../CI_CD.md).
+
 ### `netbox-gitops collect`
 
 Reads the collect sources in `collectors.yaml` (Proxmox, dns), matches what
