@@ -346,7 +346,8 @@ def setup():
     os.makedirs(os.path.join(empty, "inventory"), exist_ok=True)
     subprocess.run([BIN, "--data-dir", empty, "--full", "--prune"], capture_output=True, text=True)
     for path in ("dcim/devices/", "virtualization/virtual-machines/", "ipam/ip-addresses/", "ipam/prefixes/",
-                 "ipam/vlans/", "dcim/racks/", "dcim/sites/", "extras/tags/?slug=gitops-state"):
+                 "ipam/vlans/", "dcim/racks/", "dcim/sites/", "extras/custom-fields/",
+                 "extras/tags/?slug=gitops-state"):
         for o in listing(path):
             api("DELETE", f"{path.split('?')[0]}{o['id']}/")
     tokens["person"] = os.environ.get("NETBOX_PERSON_TOKEN") or make_account(PERSON)
@@ -765,10 +766,11 @@ def every_kind():
     edits = [
         ("aggregate", "ipam/aggregates/"), ("ASN", "ipam/asns/"), ("RIR", "ipam/rirs/"),
         ("route target", "ipam/route-targets/"), ("IP range", "ipam/ip-ranges/"),
-        ("custom field", "extras/custom-fields/"),
+        # By name: an instance may hold custom fields nobody here declares.
+        ("custom field", "extras/custom-fields/?name=hw_bios_version"),
     ]
     for kind, path in edits:
-        person("PATCH", f"{path}{listing(path)[0]['id']}/", {"description": f"{kind}, by hand"})
+        person("PATCH", f"{path.split('?')[0]}{listing(path)[0]['id']}/", {"description": f"{kind}, by hand"})
     settle()
     code, report, _ = drift()
     for kind, _ in edits:
