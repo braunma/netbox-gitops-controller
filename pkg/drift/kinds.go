@@ -191,8 +191,12 @@ var kinds = []*kind{
 	},
 	{
 		typ: "ipam.prefix", label: "prefix", endpoint: "ipam/prefixes",
-		key:    func(d *detector, data map[string]interface{}) string { return text(data, "prefix") },
-		mapKey: func(m map[string]interface{}) string { return text(m, "prefix") },
+		// The reconciler finds a prefix by its CIDR and VRF: the same CIDR
+		// in two VRFs is two objects.
+		key: func(d *detector, data map[string]interface{}) string {
+			return d.ref("ipam/vrfs", data["vrf"], "name") + "/" + text(data, "prefix")
+		},
+		mapKey: func(m map[string]interface{}) string { return text(m, "vrf") + "/" + text(m, "prefix") },
 		list:   func(ds *loader.Dataset) []interface{} { return each(ds.Prefixes) },
 		fields: map[string][]string{"scope_id": {"site"}, "scope_type": {"site"}},
 		keys:   modelKeys(models.Prefix{}),

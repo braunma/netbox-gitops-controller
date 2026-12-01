@@ -328,7 +328,10 @@ func (d *detector) findControllers() error {
 				return err
 			}
 			for _, e := range entries {
-				if e.ObjectType == "extras.tag" && e.User != "" {
+				// The sync writes the tag's description and nothing else; a
+				// person who changed its colour or name is not the sync.
+				if e.ObjectType == "extras.tag" && e.User != "" &&
+					(e.Action == "create" || contains(changedFields(e), "description")) {
 					d.controllers[e.User] = true
 				}
 			}
@@ -361,7 +364,13 @@ func (d *detector) readPeople() ([]client.ObjectChange, error) {
 	filters["user__n"] = d.rep.Controllers
 	entries, err := d.src.ObjectChanges(filters)
 	if err != nil {
-		return nil, err
+		// NetBox rejects a user filter that names an account it no longer
+		// has (the log keeps the names of deleted accounts). The filter is
+		// only a convenience: read without it and apply the rule below.
+		delete(filters, "user__n")
+		if entries, err = d.src.ObjectChanges(filters); err != nil {
+			return nil, err
+		}
 	}
 	var people []client.ObjectChange
 	for _, e := range entries {
@@ -423,9 +432,14 @@ func (d *detector) readNetBox() error {
 	}
 
 	d.objectTypes = map[int]string{}
+	var typesErr error
 	for _, path := range []string{"/api/core/object-types/", "/api/extras/object-types/", "/api/extras/content-types/"} {
 		types, err := d.src.List(path, nil)
-		if err != nil || len(types) == 0 {
+		if err != nil {
+			typesErr = err
+			continue
+		}
+		if len(types) == 0 {
 			continue
 		}
 		for _, t := range types {
@@ -434,6 +448,11 @@ func (d *detector) readNetBox() error {
 			d.objectTypes[utils.GetIDFromObject(t["id"])] = app + "." + model
 		}
 		break
+	}
+	if len(d.objectTypes) == 0 && typesErr != nil {
+		// Without them an address's interface cannot be told from the change
+		// log, and every address change would be misreported.
+		return fmt.Errorf("reading the object types: %w", typesErr)
 	}
 	return nil
 }

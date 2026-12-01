@@ -67,6 +67,10 @@ func (r *Report) headline() string {
 		return fmt.Sprintf("No drift: nobody but the controller (%s) changed NetBox since %s.",
 			strings.Join(r.Controllers, ", "), since)
 	}
+	if !r.Drift() && len(r.Lost) > 0 {
+		return fmt.Sprintf("No drift left: %s by people since %s, but a sync replaced %s before it was recorded (listed below).",
+			plural(r.Entries, "change", "changes"), since, plural(len(r.Lost), "value", "values"))
+	}
 	if !r.Drift() {
 		return fmt.Sprintf("No drift: %s by people since %s, and the YAML holds all of it.",
 			plural(r.Entries, "change", "changes"), since)

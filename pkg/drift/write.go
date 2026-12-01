@@ -78,7 +78,7 @@ func Write(rep *Report, opts WriteOptions) error {
 		if err != nil {
 			return err
 		}
-		pending := byFile[file]
+		pending := append([]int(nil), byFile[file]...)
 		// A file is written, loaded back and checked. A finding that does
 		// not read back is taken out and the file is done again without
 		// it, so one stubborn value does not cost the others.
@@ -118,6 +118,14 @@ func Write(rep *Report, opts WriteOptions) error {
 				} else {
 					pending = append(pending, i)
 				}
+			}
+		}
+		// A finding that is neither written nor refused (the rounds ran
+		// out, or the edit left the file as it was) is not in the file, and
+		// must not be reported as recorded.
+		for _, i := range byFile[file] {
+			if f := &rep.Findings[i]; !f.Written && f.NotWritten == "" {
+				f.NotWritten = "it could not be written without failing the check of the file; change it by hand"
 			}
 		}
 	}
@@ -455,25 +463,25 @@ func verify(rep *Report, file, text string, applied []int, lines map[int]int, be
 			}
 		}
 	}
+	// An object may leave its old identity only when a finding was about
+	// it (a rename, a move to another site): that is the point of the edit.
+	about := map[string]bool{}
+	for _, i := range applied {
+		f := rep.Findings[i]
+		for _, k := range kinds {
+			if k.label == f.Kind {
+				about[k.typ+"\x00"+f.Object] = true
+			}
+		}
+	}
 	for typ, objs := range before {
 		for key := range objs {
-			if after[typ][key] == nil && !renamed(after, touched, typ) {
+			if after[typ][key] == nil && !about[typ+"\x00"+key] {
 				return nil, nil, fmt.Sprintf("the change would have dropped %s from the repository; the file was left as it was", key)
 			}
 		}
 	}
 	return after, nil, ""
-}
-
-// renamed reports whether an object of the type was touched: a rename
-// removes the old identity from the index, which is the point of it.
-func renamed(after map[string]map[string]*declared, touched map[string]bool, typ string) bool {
-	for id := range touched {
-		if len(id) > len(typ) && id[:len(typ)+1] == typ+"\x00" {
-			return true
-		}
-	}
-	return false
 }
 
 // readsBack checks that an object, as loaded after the edit, holds what the
