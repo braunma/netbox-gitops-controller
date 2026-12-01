@@ -428,6 +428,45 @@ func (c *checker) checkDefinitions() {
 	}
 }
 
+// checkDevicePlatform reports a device whose platform is limited to another
+// manufacturer than its device type's: NetBox rejects such a device.
+func (c *checker) checkDevicePlatform(d *models.DeviceConfig) {
+	dt := c.deviceTypes[d.DeviceTypeSlug]
+	if d.Platform == "" || dt == nil {
+		return
+	}
+	for _, p := range c.ds.Platforms {
+		if p.Slug != d.Platform && p.Name != d.Platform {
+			continue
+		}
+		if p.Manufacturer != "" && utils.Slugify(p.Manufacturer) != utils.Slugify(dt.Manufacturer) {
+			c.add(Error, "platform-manufacturer", deviceRef(d.Name),
+				"has platform %q, which is limited to %s device types, but its device type %s is made by %s; NetBox rejects the device",
+				d.Platform, p.Manufacturer, dt.Slug, dt.Manufacturer)
+		}
+		return
+	}
+}
+
+// checkDeviceCluster reports a device in a cluster at another site: NetBox
+// only puts a device into a cluster of its own site (or one at no site).
+func (c *checker) checkDeviceCluster(d *models.DeviceConfig) {
+	if d.Cluster == "" || d.SiteSlug == "" {
+		return
+	}
+	for _, cl := range c.ds.Clusters {
+		if cl.Name != d.Cluster {
+			continue
+		}
+		if cl.SiteSlug != "" && cl.SiteSlug != d.SiteSlug {
+			c.add(Error, "cluster-site", deviceRef(d.Name),
+				"is at site %s, but its cluster %s is at site %s; NetBox rejects the device",
+				d.SiteSlug, cl.Name, cl.SiteSlug)
+		}
+		return
+	}
+}
+
 func (c *checker) checkDuplicateDeviceNames() {
 	seen := make(map[string]bool, len(c.ds.Devices))
 	for _, d := range c.ds.Devices {
@@ -455,6 +494,14 @@ func (c *checker) checkDeviceReferences() {
 		if d.DeviceTypeSlug != "" && c.deviceTypes[d.DeviceTypeSlug] == nil {
 			c.reference(ref, "unknown-device-type", "device type", d.DeviceTypeSlug, len(c.ds.DeviceTypes), keys(c.deviceTypes)...)
 		}
+		if d.Platform != "" && !c.platforms[d.Platform] {
+			c.reference(ref, "unknown-platform", "platform", d.Platform, len(c.ds.Platforms), keys(c.platforms)...)
+		}
+		if d.Cluster != "" && !c.clusters[d.Cluster] {
+			c.reference(ref, "unknown-cluster", "cluster", d.Cluster, len(c.ds.Clusters), keys(c.clusters)...)
+		}
+		c.checkDevicePlatform(d)
+		c.checkDeviceCluster(d)
 		if d.CableDefaults != nil && d.RoleSlug != patchPanelRole {
 			c.add(Warning, "cable-defaults-off-panel", ref,
 				"declares cable_defaults but has role %q; they only apply to paths through a device with role %q, so this block does nothing",

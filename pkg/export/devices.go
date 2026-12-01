@@ -127,8 +127,10 @@ func (e *exporter) exportDevices() map[int]*exportedDev {
 			DeviceTypeSlug: nestedStr(d, "device_type", "slug"),
 			Status:         status(d),
 			Serial:         str(d, "serial"), AssetTag: str(d, "asset_tag"),
-			Tenant: nestedStr(d, "tenant", "slug"),
-			Tags:   e.tags(d),
+			Tenant:   nestedStr(d, "tenant", "slug"),
+			Platform: nestedStr(d, "platform", "slug"),
+			Cluster:  nestedStr(d, "cluster", "name"),
+			Tags:     e.tags(d),
 		}
 		if pd := nested(d, "parent_device"); pd != nil {
 			cfg.ParentDevice = str(pd, "name")

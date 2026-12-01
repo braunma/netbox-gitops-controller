@@ -203,6 +203,10 @@
           "$ref": "#/definitions/CableDefaults",
           "description": "On a patch panel: type and colour of the cables a path (link.via) gets at this panel. front: patch cords into the front ports, rear: backbones out of the rear ports."
         },
+        "cluster": {
+          "description": "Name of the cluster the device is a host of, declared in definitions/virtualization/clusters. A cluster at a site holds only devices of that site.",
+          "type": "string"
+        },
         "custom_fields": {
           "description": "Values for NetBox custom fields, by field name. Only the fields named here are written.",
           "type": "object"
@@ -269,6 +273,10 @@
           "type": "string"
         },
         "parent_device": {
+          "type": "string"
+        },
+        "platform": {
+          "description": "Slug of the device's platform (operating system or firmware, e.g. os10), declared in definitions/platforms. A platform with a manufacturer fits only device types of that manufacturer.",
           "type": "string"
         },
         "position": {
@@ -389,6 +397,10 @@
           "$ref": "#/definitions/CableDefaultsEntry",
           "description": "On a patch panel: type and colour of the cables a path (link.via) gets at this panel. front: patch cords into the front ports, rear: backbones out of the rear ports."
         },
+        "cluster": {
+          "description": "Name of the cluster the device is a host of, declared in definitions/virtualization/clusters. A cluster at a site holds only devices of that site.",
+          "type": "string"
+        },
         "custom_fields": {
           "description": "Values for NetBox custom fields, by field name. Only the fields named here are written.",
           "type": "object"
@@ -434,6 +446,10 @@
           "type": "string"
         },
         "parent_device": {
+          "type": "string"
+        },
+        "platform": {
+          "description": "Slug of the device's platform (operating system or firmware, e.g. os10), declared in definitions/platforms. A platform with a manufacturer fits only device types of that manufacturer.",
           "type": "string"
         },
         "position": {
@@ -551,6 +567,10 @@
           "$ref": "#/definitions/CableDefaultsEntry",
           "description": "On a patch panel: type and colour of the cables a path (link.via) gets at this panel. front: patch cords into the front ports, rear: backbones out of the rear ports."
         },
+        "cluster": {
+          "description": "Name of the cluster the device is a host of, declared in definitions/virtualization/clusters. A cluster at a site holds only devices of that site.",
+          "type": "string"
+        },
         "custom_fields": {
           "description": "Values for NetBox custom fields, by field name. Only the fields named here are written.",
           "type": "object"
@@ -617,6 +637,10 @@
           "type": "string"
         },
         "parent_device": {
+          "type": "string"
+        },
+        "platform": {
+          "description": "Slug of the device's platform (operating system or firmware, e.g. os10), declared in definitions/platforms. A platform with a manufacturer fits only device types of that manufacturer.",
           "type": "string"
         },
         "position": {

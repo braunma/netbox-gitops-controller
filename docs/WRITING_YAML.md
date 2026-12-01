@@ -212,6 +212,30 @@ devices:
 The classic form — a plain YAML list of devices — is still fully supported;
 `defaults` is just a shortcut, and every field can still be set per device.
 
+### Platform and cluster
+
+A device can name its platform (operating system or firmware) and the cluster
+it is a host of, both declared under `definitions/`:
+
+```yaml
+defaults:
+  site: "berlin"
+  role: "storage"
+  device_type: "isilon-a300-node"
+  platform: "onefs"              # definitions/platforms, by slug
+  cluster: "isilon-berlin"       # definitions/virtualization/clusters, by name
+```
+
+NetBox puts two conditions on them, and `yamlcheck` reports both before a
+sync does: a platform with a `manufacturer` fits only device types of that
+manufacturer (`platform-manufacturer`), and a cluster at a site holds only
+devices of that site (`cluster-site`). Like `tenant`, a device that names no
+platform or cluster leaves the one NetBox has alone.
+
+Clusters are reconciled after the devices. A device that names a cluster new
+in the same commit is created first and assigned to it once the cluster
+exists, in the same run.
+
 ### Several addresses on one interface
 
 `ip:` holds one address. An interface with more — IPv4 and IPv6, or a

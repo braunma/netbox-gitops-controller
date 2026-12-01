@@ -307,11 +307,18 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 		return nil, err
 	}
 	for _, run := range []func(*client.NetBoxClient, loader.Dataset, *utils.Logger) error{
-		runFoundation, runNetwork, runDeviceTypes, runDevices, runVirtualization,
+		runFoundation, runNetwork, runDeviceTypes,
 	} {
 		if err := run(c, *ds, logger); err != nil {
 			return nil, err
 		}
+	}
+	laterClusters, err := runDevices(c, *ds, logger)
+	if err != nil {
+		return nil, err
+	}
+	if err := runVirtualization(c, *ds, laterClusters, logger); err != nil {
+		return nil, err
 	}
 	if err := c.Prune(pruneTargets(phases)); err != nil {
 		return nil, err

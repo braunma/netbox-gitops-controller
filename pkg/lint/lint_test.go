@@ -653,6 +653,38 @@ func TestVMChecks(t *testing.T) {
 	assertCheck(t, findings, "duplicate-ip", 1)
 }
 
+func TestDevicePlatformAndClusterChecks(t *testing.T) {
+	ds := baseDataset()
+	ds.Sites = append(ds.Sites, &models.Site{Name: "Hamburg", Slug: "hamburg"})
+	ds.Platforms = []*models.Platform{
+		{Name: "OS10", Slug: "os10", Manufacturer: "Dell"},
+		{Name: "EOS", Slug: "eos", Manufacturer: "Arista"},
+		{Name: "Linux", Slug: "linux"},
+	}
+	ds.Clusters = []*models.Cluster{
+		{Name: "isi", TypeSlug: "isilon", SiteSlug: "berlin"},
+		{Name: "isi-hh", TypeSlug: "isilon", SiteSlug: "hamburg"},
+		{Name: "anywhere", TypeSlug: "isilon"},
+	}
+	ok1 := server("srv-01", 10)
+	ok1.Platform, ok1.Cluster = "os10", "isi"
+	ok2 := server("srv-02", 12)
+	ok2.Platform, ok2.Cluster = "linux", "anywhere" // no manufacturer, no site: fits any device
+	wrongMfg := server("srv-03", 14)
+	wrongMfg.Platform = "eos"
+	wrongSite := server("srv-04", 16)
+	wrongSite.Cluster = "isi-hh"
+	unknown := server("srv-05", 18)
+	unknown.Platform, unknown.Cluster = "os9", "isilon"
+	ds.Devices = []*models.DeviceConfig{ok1, ok2, wrongMfg, wrongSite, unknown}
+
+	findings := Check(ds, Options{})
+	assertCheck(t, findings, "platform-manufacturer", 1)
+	assertCheck(t, findings, "cluster-site", 1)
+	assertCheck(t, findings, "unknown-platform", 1)
+	assertCheck(t, findings, "unknown-cluster", 1)
+}
+
 func TestFindingsAreOrderedErrorsFirst(t *testing.T) {
 	ds := baseDataset()
 	enabled := true
