@@ -379,7 +379,9 @@ func (d *detector) readPeople() ([]client.ObjectChange, error) {
 			// The server-side filter is a convenience; this is the rule.
 		case d.ignored[e.User]:
 			d.rep.Automation++
-		case !inventoryType(e.ObjectType):
+		case !inventoryType(e.ObjectType) || isStateTag(e):
+			// The sync state tag is the controller's own and is never
+			// declared; a person's edit of it is not inventory drift.
 			d.rep.Outside++
 		default:
 			people = append(people, e)
@@ -387,6 +389,14 @@ func (d *detector) readPeople() ([]client.ObjectChange, error) {
 	}
 	d.rep.Entries = len(people)
 	return people, nil
+}
+
+// isStateTag reports whether an entry is about the sync state tag.
+func isStateTag(e client.ObjectChange) bool {
+	if e.ObjectType != "extras.tag" {
+		return false
+	}
+	return e.Post["slug"] == constants.StateTagSlug || e.Pre["slug"] == constants.StateTagSlug
 }
 
 // inventoryType reports whether a changed object is part of what the YAML
