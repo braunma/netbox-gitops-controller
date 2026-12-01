@@ -902,7 +902,7 @@ func (d *detector) evaluateObject(k *kind, id objectID, h history) {
 	c := &comparison{
 		d: d, kind: k.label, object: key, file: mine.file, line: mine.line,
 		fields: k.fields, keys: k.keys, mine: mine.values, theirs: orEmpty(theirs), base: base,
-		absent: theirs == nil, raw: raw, site: siteOf(k, mine.values),
+		absent: theirs == nil, raw: raw,
 	}
 	c.run(h)
 }

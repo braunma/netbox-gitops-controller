@@ -35,8 +35,6 @@ type comparison struct {
 	// put it into YAML terms.
 	absent bool
 	raw    client.Object
-	// site is where VLAN names are looked up.
-	site string
 
 	done map[string]bool
 }
@@ -455,7 +453,7 @@ func (d *detector) evaluatePart(p *part, id objectID, h history) {
 		file: mine.file, line: mine.line, list: p.list, entry: origName,
 		fields: p.fields, keys: p.keys,
 		mine: orEmpty(entry), theirs: orEmpty(theirs), base: base,
-		absent: theirsParent == nil, raw: raw, site: text(mine.values, "site"),
+		absent: theirsParent == nil, raw: raw,
 	}
 	c.run(h)
 }

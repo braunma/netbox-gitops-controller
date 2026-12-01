@@ -212,15 +212,6 @@ func TestShortFormInterfaces(t *testing.T) {
 	}
 }
 
-func TestRemoveEntry(t *testing.T) {
-	out, err := removeEntry("f.yaml", editFixture, target{item: 0, list: "interfaces", entry: "mgmt0"})
-	out = mustEdit(t, out, err)
-	wantDiff(t, editFixture, out, []string{`      - { name: "mgmt0", description: "oob" }   # eine Zeile`}, nil)
-	out, err = removeEntry("f.yaml", editFixture, target{item: 1, list: "interfaces", entry: "Eth1/2"})
-	out = mustEdit(t, out, err)
-	wantDiff(t, editFixture, out, []string{`      Eth1/2: { description: "uplink" }`}, nil)
-}
-
 func TestSingleObjectFile(t *testing.T) {
 	text := "name: Frankfurt\nslug: fra1\nstatus: active # live\n"
 	out, err := setKey("f.yaml", text, target{item: 0}, []string{"status"}, "planned")

@@ -288,11 +288,6 @@ func partOf(typ string) *part {
 	return nil
 }
 
-// siteOf returns the site an object's interfaces look their VLANs up at.
-func siteOf(k *kind, values map[string]interface{}) string {
-	return text(values, "site")
-}
-
 // idOf reads the ID out of a relation in either form.
 func idOf(value interface{}) int {
 	switch v := value.(type) {

@@ -290,46 +290,6 @@ func respan(node *yaml.Node, i, j int) {
 	}
 }
 
-// removeEntry takes one entry out of a list of the object.
-func removeEntry(path, text string, t target) (string, error) {
-	text, err := ensureEntry(path, text, t)
-	if err != nil {
-		return "", err
-	}
-	lines, object, err := locate(path, text, target{item: t.item})
-	if err != nil {
-		return "", err
-	}
-	_, list := findKey(object, []string{t.list})
-	if list == nil {
-		return text, nil
-	}
-	if list.Style&yaml.FlowStyle != 0 {
-		return "", fmt.Errorf("the %s of this entry are written on one line; remove %q by hand", t.list, t.entry)
-	}
-	switch list.Kind {
-	case yaml.SequenceNode:
-		if len(list.Content) == 1 && entryName(list.Content[0]) == t.entry {
-			return setKey(path, text, target{item: t.item}, []string{t.list}, nil)
-		}
-		for _, item := range list.Content {
-			if entryName(item) == t.entry {
-				return splice(lines, item.Line-1, nodeEnd(item), nil), nil
-			}
-		}
-	case yaml.MappingNode:
-		if len(list.Content) == 2 && list.Content[0].Value == t.entry {
-			return setKey(path, text, target{item: t.item}, []string{t.list}, nil)
-		}
-		for i := 0; i+1 < len(list.Content); i += 2 {
-			if list.Content[i].Value == t.entry {
-				return splice(lines, list.Content[i].Line-1, maxInt(nodeEnd(list.Content[i+1]), list.Content[i].Line), nil), nil
-			}
-		}
-	}
-	return text, nil
-}
-
 type mapEntry struct {
 	key   string
 	value interface{}
@@ -545,13 +505,6 @@ func bareEntry(path, text string, t target) (map[string]interface{}, bool) {
 		return fields, true
 	}
 	return nil, false
-}
-
-// ownEntry reports whether the object writes the named list entry itself,
-// under exactly that name.
-func ownEntry(path, text string, t target) bool {
-	_, _, err := locate(path, text, t)
-	return err == nil
 }
 
 func findKey(mapping *yaml.Node, keys []string) (*yaml.Node, *yaml.Node) {
