@@ -211,6 +211,14 @@ func (c *NetBoxClient) RequestCount() int64 {
 // Variable so tests can shorten it.
 var retryBaseDelay = 1 * time.Second
 
+// APIError is a response NetBox answered with an error status.
+type APIError struct {
+	Status int
+	Body   string
+}
+
+func (e *APIError) Error() string { return fmt.Sprintf("API error %d: %s", e.Status, e.Body) }
+
 // isRetryableStatus reports whether a response status may be retried.
 // HTTP 429 is retryable for all methods. 5xx responses are retryable except
 // for POST: the server may already have processed the creation, and a retry
@@ -336,7 +344,7 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 	}
 
 	if statusCode >= 400 {
-		return nil, fmt.Errorf("API error %d: %s", statusCode, string(respBody))
+		return nil, &APIError{Status: statusCode, Body: string(respBody)}
 	}
 
 	if len(respBody) == 0 {
@@ -395,7 +403,7 @@ func (c *NetBoxClient) List(path string, filters map[string]interface{}) ([]Obje
 		}
 
 		if statusCode >= 400 {
-			return nil, fmt.Errorf("API error %d: %s", statusCode, string(respBody))
+			return nil, &APIError{Status: statusCode, Body: string(respBody)}
 		}
 
 		var result struct {

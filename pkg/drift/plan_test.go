@@ -281,3 +281,105 @@ func TestPartsOfARenamedDeviceGoWithIt(t *testing.T) {
 		t.Errorf("got %+v", f)
 	}
 }
+
+func TestAHandMadeObjectTheYAMLDeclaresSinceIsNoDrift(t *testing.T) {
+	// alice patched a cable by hand; the YAML declares it since. The sync
+	// looks at the cable and keeps it, so there is nothing left to report.
+	dir, nb, load := fixture(t)
+	made := data{"type": "cat6", "label": "", "tags": []interface{}{}}
+	nb.change("alice", "create", "dcim.cable", 5, nil, made)
+
+	rep := detectWithPlan(t, nb, dir, load(), nil, nil)
+	if f := only(t, rep, Unsupported, ""); f.AtStake() {
+		t.Errorf("nobody declares it and no sync touches it: %+v", f)
+	}
+
+	kept := []client.ChangeRecord{{Action: client.ActionUnchanged, App: "dcim", Endpoint: "cables", ID: 5}}
+	rep = detectWithPlan(t, nb, dir, load(), nil, kept)
+	if len(rep.Findings) != 0 || rep.Recorded != 1 {
+		t.Errorf("declared and kept: findings %+v, recorded %d", rep.Findings, rep.Recorded)
+	}
+
+	// Taking it under management adds the gitops tag: no setting back.
+	adopted := []client.ChangeRecord{{
+		Action: client.ActionUpdate, App: "dcim", Endpoint: "cables", ID: 5,
+		Fields: map[string]interface{}{"tags": []int{1}},
+	}}
+	rep = detectWithPlan(t, nb, dir, load(), nil, adopted)
+	if len(rep.Findings) != 0 {
+		t.Errorf("adopted: %+v", rep.Findings)
+	}
+
+	// What a sync would write over is still reported.
+	undone := []client.ChangeRecord{{
+		Action: client.ActionUpdate, App: "dcim", Endpoint: "cables", ID: 5,
+		Fields: map[string]interface{}{"type": "cat6a"},
+	}}
+	rep = detectWithPlan(t, nb, dir, load(), nil, undone)
+	if f := only(t, rep, Unsupported, ""); !f.AtStake() || !strings.Contains(f.Note, "type") {
+		t.Errorf("got %+v", f)
+	}
+
+	// In the way of a declared cable: the sync deletes it.
+	deleted := []client.ChangeRecord{{Action: client.ActionDelete, App: "dcim", Endpoint: "cables", ID: 5}}
+	rep = detectWithPlan(t, nb, dir, load(), nil, deleted)
+	if f := only(t, rep, Unsupported, ""); !f.AtStake() {
+		t.Errorf("got %+v", f)
+	}
+}
+
+func TestProveTakesAnUpdateForTheDeleteItReplaces(t *testing.T) {
+	// alice renamed a device. The sync, which finds it by name, would have
+	// created it anew and pruned the old one with its ports. With the rename
+	// written, the device is found again, and a difference the YAML had on
+	// one of its ports all along is an update of that port now: less than
+	// the first plan did to it, and nothing the write brought about.
+	rep := &Report{Findings: []Finding{{
+		Class: Changed, Written: true, Field: "name",
+		refs: []planRef{{ep: "dcim/devices", id: 2, owned: []string{"name"}}},
+	}}}
+	before := []client.ChangeRecord{
+		{Action: client.ActionCreate, App: "dcim", Endpoint: "devices", Object: "name=srv-02"},
+		{Action: client.ActionDelete, App: "dcim", Endpoint: "devices", ID: 2},
+		{Action: client.ActionDelete, App: "dcim", Endpoint: "interfaces", ID: 21},
+	}
+	port := client.ChangeRecord{Action: client.ActionUpdate, App: "dcim", Endpoint: "interfaces", ID: 21,
+		Fields: map[string]interface{}{"description": "uplink"}}
+	if v := Prove(rep, before, []client.ChangeRecord{port}); len(v) != 0 {
+		t.Errorf("an update in place of a delete must pass: %v", v)
+	}
+	// The device itself must still not lose the name that was written.
+	device := client.ChangeRecord{Action: client.ActionUpdate, App: "dcim", Endpoint: "devices", ID: 2,
+		Fields: map[string]interface{}{"name": "srv-02", "serial": "S2"}}
+	if v := Prove(rep, before, []client.ChangeRecord{device}); len(v) != 1 || !strings.Contains(v[0].Reason, "set name back") {
+		t.Errorf("setting back what was written must not pass: %v", v)
+	}
+	// An update of something the first plan left alone is still the write's doing.
+	other := port
+	other.ID = 22
+	if v := Prove(rep, before, []client.ChangeRecord{other}); len(v) != 1 {
+		t.Errorf("a new update must not pass: %v", v)
+	}
+}
+
+func TestAFieldWithoutAKeyThatASyncWritesIsReported(t *testing.T) {
+	dir, nb, load := fixture(t)
+	head := load()
+	nb.change("alice", "update", "dcim.device", 2,
+		data{"primary_ip4": nil, "name": "srv-02", "site": 1.0}, data{"primary_ip4": 100.0, "name": "srv-02", "site": 1.0})
+
+	// A sync that does not write it leaves it alone, and the report says so.
+	rep := detectWithPlan(t, nb, dir, head, nil, nil)
+	if len(rep.Findings) != 0 || len(rep.NotCarried) != 1 {
+		t.Fatalf("findings %+v, not carried %v", rep.Findings, rep.NotCarried)
+	}
+	// One that does would undo what alice did.
+	plan := []client.ChangeRecord{{
+		Action: client.ActionUpdate, App: "dcim", Endpoint: "devices", ID: 2,
+		Fields: map[string]interface{}{"primary_ip4": nil}, Subject: deviceNamed(head, "srv-02"),
+	}}
+	rep = detectWithPlan(t, nb, dir, head, nil, plan)
+	if f := only(t, rep, Unsupported, "primary_ip4"); !f.AtStake() || len(rep.NotCarried) != 0 {
+		t.Errorf("got %+v, not carried %v", f, rep.NotCarried)
+	}
+}

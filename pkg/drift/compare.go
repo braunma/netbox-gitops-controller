@@ -35,6 +35,8 @@ type comparison struct {
 	// put it into YAML terms.
 	absent bool
 	raw    client.Object
+	// id is the NetBox object the comparison is about.
+	id objectID
 
 	done map[string]bool
 }
@@ -91,7 +93,7 @@ func (c *comparison) run(h history) {
 		default:
 			keys := c.yamlKeys(field)
 			if len(keys) == 0 {
-				c.d.rep.NotCarried = append(c.d.rep.NotCarried, c.label()+": "+field)
+				c.notCarried(field, o)
 				continue
 			}
 			for _, key := range keys {
@@ -108,6 +110,22 @@ func (c *comparison) run(h history) {
 			}
 		}
 	}
+}
+
+// notCarried handles a field a person set that the YAML has no key for. A
+// sync leaves most of them alone; one it writes all the same (it derives the
+// value from something else the YAML says) is reported, because the person's
+// value would be gone after it.
+func (c *comparison) notCarried(field string, o owned) {
+	planned, _ := c.d.plannedFor(c.id).changes()
+	one := history{fields: map[string]owned{field: o}}
+	if len(ownedBy(one, planned)) == 0 {
+		c.d.rep.NotCarried = append(c.d.rep.NotCarried, c.label()+": "+field)
+		return
+	}
+	f := c.finding(Unsupported, field, o)
+	f.Note = "a sync would set " + field + " back, and the YAML has no key to record it under; change what the YAML says, or let the sync revert it"
+	c.d.add(f)
 }
 
 func withCompanions(key string) []string {
@@ -454,7 +472,7 @@ func (d *detector) evaluatePart(p *part, id objectID, h history) {
 		file: mine.file, line: mine.line, list: p.list, entry: origName,
 		fields: p.fields, keys: p.keys,
 		mine: orEmpty(entry), theirs: orEmpty(theirs), base: base,
-		absent: theirsParent == nil, raw: raw,
+		absent: theirsParent == nil, raw: raw, id: id,
 	}
 	c.run(h)
 }

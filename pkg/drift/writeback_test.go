@@ -271,3 +271,36 @@ func TestOneBadFindingDoesNotCostTheOthersOfItsFile(t *testing.T) {
 		t.Errorf("file:\n%s", after)
 	}
 }
+
+func TestAFindingThatIsNotWrittenFollowsItsEntryDownTheFile(t *testing.T) {
+	dir, nb, load := fixture(t)
+	base := load()
+	path := filepath.Join(dir, "inventory/hardware/active/fra1.yaml")
+	if err := os.WriteFile(path, []byte(strings.Replace(fixtureDevices, `serial: "S2"`, `serial: "S2-YAML"`, 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A conflict on srv-02, and above it an edit of srv-01 that adds lines.
+	nb.set("dcim/devices", 2, "serial", "S2-UI")
+	nb.change("alice", "update", "dcim.device", 2, data{"serial": "S2", "name": "srv-02", "site": 1.0}, data{"serial": "S2-UI", "name": "srv-02", "site": 1.0})
+	nb.set("dcim/interfaces", 12, "description", "spare")
+	nb.change("alice", "update", "dcim.interface", 12, data{"description": "", "name": "eth1", "device": 1.0}, data{"description": "spare", "name": "eth1", "device": 1.0})
+	rep := detect(t, nb, dir, load(), base)
+	if err := Write(rep, WriteOptions{Reload: func() (*loader.Dataset, error) { return load(), nil }}); err != nil {
+		t.Fatal(err)
+	}
+	after, _ := os.ReadFile(path)
+	lines := strings.Split(string(after), "\n")
+	wrote := false
+	for _, f := range rep.Findings {
+		wrote = wrote || f.Written
+		if f.Class != Conflict {
+			continue
+		}
+		if f.Line < 1 || f.Line > len(lines) || !strings.Contains(lines[f.Line-1], `"srv-02"`) {
+			t.Errorf("the conflict points at line %d, which is not srv-02:\n%s", f.Line, after)
+		}
+	}
+	if !wrote || len(lines) <= len(strings.Split(fixtureDevices, "\n")) {
+		t.Fatalf("the edit above must have added lines: %+v\n%s", rep.Findings, after)
+	}
+}

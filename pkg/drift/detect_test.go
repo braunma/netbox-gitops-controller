@@ -99,6 +99,9 @@ devices:
     serial: "S2"
 `
 
+// syncNote is a description of the state tag as the sync writes it.
+const syncNote = "commit=0123456789abcdef0123456789abcdef01234567 settings=s1 at=2026-12-01T08:00:00Z (written by netbox-gitops; do not edit)"
+
 // fixture writes a small repository and returns a NetBox that matches it,
 // as it is after the controller ("bot") synced it.
 func fixture(t *testing.T) (string, *fakeNetBox, func() *loader.Dataset) {
@@ -180,7 +183,7 @@ func fixture(t *testing.T) (string, *fakeNetBox, func() *loader.Dataset) {
 		}},
 		"core/object-types": {{"id": 7.0, "app_label": "dcim", "model": "interface"}},
 	}}
-	nb.change("bot", "update", "extras.tag", 9, data{"description": ""}, data{"description": "commit=abc"})
+	nb.change("bot", "update", "extras.tag", 9, data{"description": ""}, data{"description": syncNote})
 	return dir, nb, load
 }
 
@@ -344,6 +347,30 @@ func TestADeletedDeclaredDeviceNeedsADecision(t *testing.T) {
 	rep := detect(t, nb, dir, load(), load())
 	f := only(t, rep, Deleted, "")
 	if f.Object != "fra1/srv-02" || f.edit != nil {
+		t.Errorf("got %+v", f)
+	}
+}
+
+func TestARenamedThenDeletedObjectIsFoundUnderItsDeclaredName(t *testing.T) {
+	dir, nb, load := fixture(t)
+	nb.objects["dcim/devices"] = nb.objects["dcim/devices"][:1]
+	nb.objects["dcim/interfaces"] = nb.objects["dcim/interfaces"][:2]
+	nb.change("alice", "update", "dcim.device", 2, data{"name": "srv-02", "site": 1.0}, data{"name": "srv-02-old", "site": 1.0})
+	nb.change("alice", "delete", "dcim.device", 2, data{"name": "srv-02-old", "site": 1.0}, nil)
+	rep := detect(t, nb, dir, load(), load())
+	f := only(t, rep, Deleted, "")
+	if f.Object != "fra1/srv-02" || !f.AtStake() {
+		t.Errorf("got %+v", f)
+	}
+
+	// The same for a part: an interface renamed, then deleted.
+	dir, nb, load = fixture(t)
+	nb.objects["dcim/interfaces"] = nb.objects["dcim/interfaces"][1:]
+	nb.change("alice", "update", "dcim.interface", 11, data{"name": "eth0", "device": 1.0}, data{"name": "old-eth0", "device": 1.0})
+	nb.change("alice", "delete", "dcim.interface", 11, data{"name": "old-eth0", "device": 1.0}, nil)
+	rep = detect(t, nb, dir, load(), load())
+	f = only(t, rep, Deleted, "")
+	if f.Object != "fra1/srv-01" || f.Entry != "interface eth0" {
 		t.Errorf("got %+v", f)
 	}
 }

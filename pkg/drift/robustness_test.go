@@ -4,6 +4,7 @@ package drift
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -15,11 +16,17 @@ import (
 
 // rejectingUserFilter is a NetBox that answers a user__n filter the way
 // NetBox does when it names an account that no longer exists.
-type rejectingUserFilter struct{ *fakeNetBox }
+type rejectingUserFilter struct {
+	*fakeNetBox
+	err error
+}
 
 func (r rejectingUserFilter) ObjectChanges(filters map[string]interface{}) ([]client.ObjectChange, error) {
 	if _, ok := filters["user__n"]; ok {
-		return nil, errors.New(`400 Bad Request: {"user": ["Select a valid choice."]}`)
+		if r.err != nil {
+			return nil, r.err
+		}
+		return nil, fmt.Errorf("reading the change log: %w", &client.APIError{Status: 400, Body: `{"user": ["Select a valid choice."]}`})
 	}
 	return r.fakeNetBox.ObjectChanges(filters)
 }
@@ -35,7 +42,7 @@ func aliceChangesTheSerial(nb *fakeNetBox) {
 func TestARejectedUserFilterIsReadAgainWithoutIt(t *testing.T) {
 	dir, nb, load := fixture(t)
 	aliceChangesTheSerial(nb)
-	rep, err := Detect(rejectingUserFilter{nb}, Options{Plan: noPlan, Head: load(), Base: load(), DataDir: dir})
+	rep, err := Detect(rejectingUserFilter{fakeNetBox: nb}, Options{Plan: noPlan, Head: load(), Base: load(), DataDir: dir})
 	if err != nil {
 		t.Fatalf("Detect: %v", err)
 	}
@@ -51,6 +58,10 @@ func TestEditingTheStateTagByHandDoesNotMakeAController(t *testing.T) {
 	dir, nb, load := fixture(t)
 	nb.change("alice", "update", "extras.tag", 9,
 		data{"slug": "gitops-state", "color": "9e9e9e"}, data{"slug": "gitops-state", "color": "ff0000"})
+	// Nor does typing something into its description: only a note in the
+	// sync's own form is the sync's.
+	nb.change("alice", "update", "extras.tag", 9,
+		data{"slug": "gitops-state", "description": syncNote}, data{"slug": "gitops-state", "description": "do not delete"})
 	aliceChangesTheSerial(nb)
 	rep := detect(t, nb, dir, load(), load())
 	if len(rep.Controllers) != 1 || rep.Controllers[0] != "bot" {
@@ -185,5 +196,20 @@ func TestTheHeadlineMentionsValuesLostToASync(t *testing.T) {
 	h := rep.headline()
 	if strings.Contains(h, "holds all of it") || !strings.Contains(h, "1 value") {
 		t.Errorf("headline = %q", h)
+	}
+}
+
+// Only NetBox's own "bad request" is answered with the larger read; another
+// failure whose text happens to hold the number is a failure.
+func TestAnotherErrorIsNotReadAgainWithoutTheFilter(t *testing.T) {
+	dir, nb, load := fixture(t)
+	aliceChangesTheSerial(nb)
+	for _, err := range []error{
+		errors.New("Get http://netbox/api/core/object-changes/?limit=400: timeout"),
+		&client.APIError{Status: 502, Body: "upstream sent 400 bytes"},
+	} {
+		if _, got := Detect(rejectingUserFilter{nb, err}, Options{Plan: noPlan, Head: load(), Base: load(), DataDir: dir}); got == nil {
+			t.Errorf("%v: want the error, got a report", err)
+		}
 	}
 }

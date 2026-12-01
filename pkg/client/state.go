@@ -68,6 +68,14 @@ func decodeSyncState(description string) SyncState {
 	return s
 }
 
+// IsSyncStateNote reports whether a description of the state tag is one the
+// sync writes: a recorded commit, or the in-progress note. A reader of the
+// change log (the drift detector) tells the sync's own writes from a
+// person's edit of the tag by it.
+func IsSyncStateNote(description string) bool {
+	return description == stateInProgress || decodeSyncState(description).Commit != ""
+}
+
 func isCommitHash(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false

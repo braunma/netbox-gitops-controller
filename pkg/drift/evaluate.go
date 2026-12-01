@@ -157,7 +157,7 @@ func (d *detector) evaluateObject(k *kind, id objectID, h history) {
 	c := &comparison{
 		d: d, kind: k.label, object: key, file: mine.file, line: mine.line,
 		fields: k.fields, keys: k.keys, mine: mine.values, theirs: orEmpty(theirs), base: base,
-		absent: theirs == nil, raw: raw,
+		absent: theirs == nil, raw: raw, id: id,
 	}
 	c.run(h)
 }
@@ -175,7 +175,8 @@ func (d *detector) evaluateOther(id objectID, h history) {
 	if h.deleted != nil {
 		// Whether a sync creates it again is the plan's to say; the safety
 		// net reports it then, with the file that declares it.
-		if d.recreated(id, h.last.Pre) == nil {
+		_, orig := h.snapshot()
+		if d.recreated(id, orig) == nil {
 			d.rep.Recorded++
 		}
 		return
@@ -190,6 +191,23 @@ func (d *detector) evaluateOther(id objectID, h history) {
 			d.rep.NotCarried = append(d.rep.NotCarried, model+" "+h.last.Repr+": "+strings.Join(ownedNames(h), ", "))
 		}
 		return
+	}
+	if p := d.plannedFor(id); p != nil {
+		if fields, deletes := p.changes(); !deletes {
+			// Made by hand and declared since: the sync reconciled it for a
+			// declaration and keeps it. Adding the gitops tag is taking it
+			// under management, not setting anything back; whatever else a
+			// sync would write on it is the safety net's to report.
+			undone := false
+			for _, name := range ownedBy(h, fields) {
+				undone = undone || name != "tags"
+			}
+			if !undone {
+				d.handled[id] = true
+				d.rep.Recorded++
+			}
+			return
+		}
 	}
 	// Made by hand: nobody declares it. Whether a sync touches it (a cable
 	// in the way of a declared one) is marked from the plan.

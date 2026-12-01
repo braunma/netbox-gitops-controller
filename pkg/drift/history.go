@@ -57,12 +57,16 @@ func (d *detector) read(entries []client.ObjectChange) history {
 		person := !d.controllers[e.User] && !d.ignored[e.User]
 		if e.Action == "delete" {
 			if i == len(entries)-1 && person {
+				// What people changed on it before they deleted it still
+				// says under which identity the YAML declares it (renamed,
+				// then deleted), so the walk goes on.
 				h.deleted = &entries[i]
+				continue
 			}
-			// Whatever was before a delete is another object's story.
+			// Whatever was before any other delete is another object's story.
 			break
 		}
-		if e.Action == "create" && person && h.created == nil {
+		if e.Action == "create" && person && h.created == nil && h.deleted == nil {
 			h.created = &entries[i]
 		}
 		if !person {
@@ -99,6 +103,12 @@ func (d *detector) read(entries []client.ObjectChange) history {
 			continue
 		}
 		h.fields[field] = o
+	}
+	if h.deleted != nil {
+		// The fields of a deleted object are kept for its identity only;
+		// none of them is counted as a change of its own.
+		h.reverted = 0
+		return h
 	}
 	// A field the controller wrote last was overwritten if a person had
 	// written it before; the walk above closes such a field before it gets

@@ -80,6 +80,9 @@ func listFromEnv(flag []string, env string) []string {
 	return out
 }
 
+// maxSinceDays is the longest window --since takes as a number of days.
+const maxSinceDays = 36500
+
 // parseSince reads --since: "30d", "30" (days) or a date.
 func parseSince(value string, now time.Time) (time.Time, error) {
 	value = strings.TrimSpace(value)
@@ -87,6 +90,11 @@ func parseSince(value string, now time.Time) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if days, err := strconv.Atoi(strings.TrimSuffix(value, "d")); err == nil && days > 0 {
+		if days > maxSinceDays {
+			// "20261101" is a date somebody wrote without the dashes, not
+			// fifty thousand years.
+			return time.Time{}, fmt.Errorf("--since %q is too many days; write a date as \"2026-11-01\"", value)
+		}
 		return now.AddDate(0, 0, -days), nil
 	}
 	for _, layout := range []string{"2006-01-02", time.RFC3339} {

@@ -6,6 +6,7 @@ package drift
 // and what the YAML declares.
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,10 +19,11 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// findControllers settles which accounts are the controller. The sync state
-// tag is written by the sync and by nothing else, so whoever wrote it is the
-// controller's account — no configuration needed, and a second account (a
-// colleague who ran an apply from a laptop) is found the same way.
+// findControllers settles which accounts are the controller. The sync
+// writes its state into the description of the sync state tag, in a form of
+// its own, so whoever wrote such a description is the controller's account —
+// no configuration needed, and a second account (a colleague who ran an
+// apply from a laptop) is found the same way.
 func (d *detector) findControllers() error {
 	for _, u := range d.opts.Controllers {
 		if u = strings.TrimSpace(u); u != "" {
@@ -42,10 +44,14 @@ func (d *detector) findControllers() error {
 				return err
 			}
 			for _, e := range entries {
-				// The sync writes the tag's description and nothing else; a
-				// person who changed its colour or name is not the sync.
-				if e.ObjectType == "extras.tag" && e.User != "" &&
-					(e.Action == "create" || contains(changedFields(e), "description")) {
+				// A person who changed the tag's colour or name, or typed
+				// something of their own into the description, is not the
+				// sync: their other changes are still a person's.
+				if e.ObjectType != "extras.tag" || e.User == "" || e.Action == "delete" {
+					continue
+				}
+				note, _ := e.Post["description"].(string)
+				if (e.Action == "create" || contains(changedFields(e), "description")) && client.IsSyncStateNote(note) {
 					d.controllers[e.User] = true
 				}
 			}
@@ -77,7 +83,8 @@ func (d *detector) readPeople() ([]client.ObjectChange, error) {
 	filters := d.window()
 	filters["user__n"] = d.rep.Controllers
 	entries, err := d.src.ObjectChanges(filters)
-	if err != nil && !strings.Contains(err.Error(), "400") {
+	var rejected *client.APIError
+	if err != nil && !(errors.As(err, &rejected) && rejected.Status == 400) {
 		// A timeout or a server error is not answered with a larger read.
 		return nil, err
 	}

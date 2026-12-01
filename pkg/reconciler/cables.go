@@ -349,6 +349,13 @@ func (cr *CableReconciler) claim(cable client.Object) {
 	cr.client.MarkSeen("dcim", "cables", id)
 	managed := cr.client.ManagedTagID()
 	if managed == 0 || cableHasTag(cable, managed) {
+		// The plan says for every object the sync looked at that it did; a
+		// reader of it (the drift detector) tells a declared cable from one
+		// nobody declares by this record.
+		cr.client.Recorder().Record(client.ChangeRecord{
+			Action: client.ActionUnchanged, App: "dcim", Endpoint: "cables",
+			Object: fmt.Sprintf("id=%d", id), ID: id,
+		})
 		return
 	}
 	cr.logger.Info("│ Adopting cable ID %d: adding the managed tag", id)

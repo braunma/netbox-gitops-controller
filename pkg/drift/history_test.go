@@ -119,8 +119,12 @@ func TestADeleteByAPersonIsRememberedAndEndsTheStory(t *testing.T) {
 		update("alice", data{"serial": "A"}, data{"serial": "B"}),
 		client.ObjectChange{User: "alice", Action: "delete", Pre: data{"serial": "B"}},
 	))
-	if h.deleted == nil || len(h.fields) != 0 {
-		t.Errorf("deleted %v, fields %+v", h.deleted, h.fields)
+	if h.deleted == nil || h.created != nil || h.reverted != 0 {
+		t.Errorf("deleted %v, created %v, reverted %d", h.deleted, h.created, h.reverted)
+	}
+	// What was changed before the delete is kept for the identity alone.
+	if _, orig := h.snapshot(); orig["serial"] != "A" {
+		t.Errorf("the object as the YAML last matched it: %+v", orig)
 	}
 	h = newDetector().read(log(
 		client.ObjectChange{User: "bot", Action: "delete", Pre: data{"serial": "B"}},

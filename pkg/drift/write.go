@@ -189,7 +189,9 @@ func markWritten(rep *Report, applied []int, lines map[int]int) {
 	for _, i := range applied {
 		rep.Findings[i].Written = true
 		rep.Findings[i].NotWritten = ""
-		rep.Findings[i].Line = lines[i]
+	}
+	for i, line := range lines {
+		rep.Findings[i].Line = line
 	}
 }
 
@@ -199,7 +201,14 @@ func markWritten(rep *Report, applied []int, lines map[int]int) {
 func applyAll(rep *Report, file, text string, findings []int) (string, []int, map[int]int, map[int]*edit) {
 	// Findings are found by the line their object starts on; an edit that
 	// adds or removes lines moves the ones below it.
+	// Every finding about the file is followed, the ones that are not
+	// written too: the report points at them in the file as it is afterwards.
 	lines := make(map[int]int, len(findings))
+	for i := range rep.Findings {
+		if rep.Findings[i].File == file {
+			lines[i] = rep.Findings[i].Line
+		}
+	}
 	for _, i := range findings {
 		lines[i] = rep.Findings[i].Line
 	}
@@ -258,8 +267,9 @@ func applyAll(rep *Report, file, text string, findings []int) (string, []int, ma
 		}
 		edits[i] = e
 		if by := countLines(next) - countLines(text); by != 0 {
-			for _, j := range findings {
-				if lines[j] > lines[i] {
+			at := lines[i]
+			for j := range lines {
+				if lines[j] > at {
 					lines[j] += by
 				}
 			}

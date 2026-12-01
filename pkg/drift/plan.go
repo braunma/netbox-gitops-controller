@@ -297,7 +297,8 @@ func (d *detector) safetyNet(handled map[objectID]bool) {
 		f := Finding{Class: Unsupported, Kind: model, Object: h.last.Repr, User: user, Time: at, staked: boolPtr(true)}
 
 		if h.deleted != nil {
-			r := d.recreated(id, h.last.Pre)
+			_, orig := h.snapshot()
+			r := d.recreated(id, orig)
 			if r == nil {
 				continue
 			}
@@ -501,12 +502,22 @@ func Prove(rep *Report, before, after []client.ChangeRecord) []Violation {
 		}
 		a := written[ep][r.ID]
 		fields, known := had[k]
-		if !known && r.Action == client.ActionUpdate && a != nil {
+		// An object the first plan deleted, it replaced: the declaration it
+		// belongs to was not found on it (renamed by hand, or a part of
+		// something renamed) and was created anew. With the write the sync
+		// finds it again, and what it sets on it now, the first plan set by
+		// replacing it.
+		_, replaced := had[key{action: client.ActionDelete, ep: ep, id: r.ID}]
+		replaced = replaced && r.ID != 0
+		if !known && r.Action == client.ActionUpdate && (a != nil || replaced) {
 			// The object of a written finding is now declared, or declared
 			// differently, and the sync updates it for the first time. That
 			// is what recording it means, as long as the sync does not set
 			// back what the person wrote. Taking an object nobody declared
 			// under management adds the gitops tag; that is no setting back.
+			if a == nil {
+				continue
+			}
 			for f := range r.Fields {
 				if f == "tags" && a.fresh {
 					continue

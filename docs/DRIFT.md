@@ -54,8 +54,10 @@ What is left is drift.
 | The controller's own writes | never drift |
 
 **The controller's account** is found without configuration: at the end of
-every sync the controller writes the tag `gitops-state`, and nothing else
-does, so whoever wrote that tag is the controller. Before the first sync
+every sync the controller writes its note into the description of the tag
+`gitops-state`, and nothing else writes a note of that form, so whoever
+wrote one is the controller. A person who edits the tag by hand is not taken
+for it. Before the first sync
 there is no such entry and the detector refuses to run rather than guess.
 Name the account with `--controller-user` / `NETBOX_GITOPS_USER` where that
 is not enough — in particular where people run a sync under their own
