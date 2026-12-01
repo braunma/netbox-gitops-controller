@@ -794,9 +794,17 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 			"enabled": iface.IsEnabled(),
 		}
 
-		// Only include type if not empty (NetBox rejects empty string)
+		// Only include type if not empty (NetBox rejects empty string). A
+		// template interface leaves it out, as the device type gives it. When
+		// the device lacks the interface anyway — its device type was changed,
+		// which NetBox does not re-apply templates for — the template's type
+		// is sent so it can be created. An existing interface keeps its type.
 		if iface.Type != "" {
 			payload["type"] = iface.Type
+		} else if t := dr.templateType(device, "interfaces", iface.Name); t != "" {
+			if _, exists := dr.lookupDeviceInterface(deviceID, iface.Name); !exists {
+				payload["type"] = t
+			}
 		}
 
 		if iface.Label != "" {
