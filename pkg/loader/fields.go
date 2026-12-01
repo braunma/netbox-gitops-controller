@@ -703,6 +703,33 @@ func SplitRange(name, without string) (before, after string, ok bool) {
 	return "", "", false
 }
 
+// RangeIndex returns where one name sits in a ranged name, and how many
+// names the range stands for. ok is false when name holds no range or does
+// not stand for that name.
+func RangeIndex(name, of string) (at, count int, ok bool) {
+	r, isRange, err := parseRange(name)
+	if err != nil || !isRange {
+		return 0, 0, false
+	}
+	for i := 0; i < r.count(); i++ {
+		if r.at(i) == of {
+			return i, r.count(), true
+		}
+	}
+	return 0, 0, false
+}
+
+// SpanRange renders the entries from index i to j of a ranged string: a
+// field that counts along with a ranged name, cut the way the name is cut.
+// A string without a range is returned as it is.
+func SpanRange(s string, i, j int) string {
+	r, isRange, err := parseRange(s)
+	if err != nil || !isRange {
+		return s
+	}
+	return r.span(i, j)
+}
+
 // span renders the entries from index i to j of the range as a name.
 func (r numRange) span(i, j int) string {
 	switch {

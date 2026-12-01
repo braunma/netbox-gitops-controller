@@ -5,6 +5,8 @@ package drift
 import (
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 const editFixture = `# Kopfkommentar: bleibt erhalten
@@ -289,19 +291,19 @@ func TestApplyAddresses(t *testing.T) {
 
 func TestApplyNamesKeepsDefaultsOut(t *testing.T) {
 	e := &edit{keys: []string{"tags"}, key: "tags", added: []string{"gpu"}}
-	out, err := applyEdit("f.yaml", editFixture, 0, e, map[string]bool{"tags": true})
+	out, err := applyEdit("f.yaml", editFixture, 0, e, map[string]*yaml.Node{"tags": {}})
 	out = mustEdit(t, out, err)
 	wantDiff(t, editFixture, out, []string{`    tags: ["lab"] # eigene Tags`}, []string{`    tags: ["lab", "gpu"] # eigene Tags`})
 
 	// A tag that comes from the defaults cannot be removed on one entry.
 	e = &edit{keys: []string{"tags"}, key: "tags", removed: []string{"prod"}}
-	if _, err := applyEdit("f.yaml", editFixture, 0, e, map[string]bool{"tags": true}); err == nil {
+	if _, err := applyEdit("f.yaml", editFixture, 0, e, map[string]*yaml.Node{"tags": {}}); err == nil {
 		t.Errorf("removing a tag of the defaults must fail with a reason")
 	}
 
 	// An entry without a list of its own gets one with only the new name.
 	e = &edit{keys: []string{"tags"}, key: "tags", added: []string{"gpu"}}
-	out, err = applyEdit("f.yaml", editFixture, 1, e, map[string]bool{"tags": true})
+	out, err = applyEdit("f.yaml", editFixture, 1, e, map[string]*yaml.Node{"tags": {}})
 	out = mustEdit(t, out, err)
 	wantDiff(t, editFixture, out, nil, []string{`    tags: ["gpu"]`})
 }
@@ -310,7 +312,7 @@ func TestEmptyValueOverridesADefault(t *testing.T) {
 	// status comes from the defaults; clearing it on one device must say so
 	// on the device, because removing nothing would change nothing.
 	e := &edit{keys: []string{"rack"}, key: "rack", value: nil}
-	out, err := applyEdit("f.yaml", editFixture, 0, e, map[string]bool{"rack": true})
+	out, err := applyEdit("f.yaml", editFixture, 0, e, map[string]*yaml.Node{"rack": {}})
 	out = mustEdit(t, out, err)
 	wantDiff(t, editFixture, out, nil, []string{`    rack: ""`})
 }

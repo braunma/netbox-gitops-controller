@@ -127,6 +127,9 @@ type Finding struct {
 	edit *edit
 	// gone is set when the object the finding is about no longer exists.
 	gone bool
+	// managed is set on an undeclared object that carries the gitops tag:
+	// a pruning sync deletes it.
+	managed bool
 }
 
 // Label is the finding's object as one phrase.
@@ -179,7 +182,8 @@ func (r *Report) Drift() bool { return len(r.Findings) > 0 }
 
 // AtStake reports whether a full sync would undo something a person did: a
 // changed field, a conflict, a deletion it would create again, a change to
-// something the detector cannot write. An object nobody declares and a
+// something the detector cannot write, an undeclared object with the gitops
+// tag that a pruning sync deletes. An untagged object nobody declares and a
 // removed gitops tag are findings too, but a sync destroys nothing there,
 // so they must not hold one up for as long as they exist.
 func (r *Report) AtStake() bool {
@@ -198,6 +202,8 @@ func (f Finding) AtStake() bool {
 		return true
 	case Unsupported:
 		return !f.gone
+	case Unmanaged:
+		return f.managed
 	}
 	return false
 }

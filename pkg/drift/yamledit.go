@@ -177,7 +177,7 @@ func ensureEntry(path, text string, t target) (string, error) {
 			if name == t.entry {
 				return text, nil
 			}
-			before, after, ok := loader.SplitRange(name, t.entry)
+			at, count, ok := loader.RangeIndex(name, t.entry)
 			if !ok {
 				continue
 			}
@@ -185,12 +185,12 @@ func ensureEntry(path, text string, t target) (string, error) {
 				return "", fmt.Errorf("the %s of this entry are written on one line with a range; split %q by hand", t.list, name)
 			}
 			var parts []*yaml.Node
-			for _, n := range []string{before, t.entry, after} {
-				if n == "" {
-					continue
-				}
+			for _, span := range rangeParts(at, count) {
+				// Every field that counts along with the name (a
+				// description "Uplink {1-48}", an address) is cut with it.
 				clone := cloneNode(item)
-				setEntryName(clone, n)
+				respan(clone, span[0], span[1])
+				setEntryName(clone, loader.SpanRange(name, span[0], span[1]))
 				parts = append(parts, clone)
 			}
 			block, err := encodeNode(&yaml.Node{Kind: yaml.SequenceNode, Content: parts})
@@ -228,19 +228,19 @@ func ensureEntry(path, text string, t target) (string, error) {
 				// those when it has something to put in.
 				return text, nil
 			}
-			before, after, ok := loader.SplitRange(key.Value, t.entry)
+			at, count, ok := loader.RangeIndex(key.Value, t.entry)
 			if !ok {
 				continue
 			}
-			var fields interface{}
-			if err := value.Decode(&fields); err != nil {
-				return "", err
-			}
 			var parts []mapEntry
-			for _, n := range []string{before, t.entry, after} {
-				if n != "" {
-					parts = append(parts, mapEntry{n, fields})
+			for _, span := range rangeParts(at, count) {
+				clone := cloneNode(value)
+				respan(clone, span[0], span[1])
+				var fields interface{}
+				if err := clone.Decode(&fields); err != nil {
+					return "", err
 				}
+				parts = append(parts, mapEntry{loader.SpanRange(key.Value, span[0], span[1]), fields})
 			}
 			return replaceMapEntry(lines, list, i, parts)
 		}
@@ -256,6 +256,38 @@ func ensureEntry(path, text string, t target) (string, error) {
 		return splice(lines, end, end, indentLines(block, indent, indent)), nil
 	}
 	return "", fmt.Errorf("%s is neither a list nor a mapping", t.list)
+}
+
+// rangeParts returns the index spans one entry at `at` cuts a range of
+// count names into: what is before it, itself, what is after it.
+func rangeParts(at, count int) [][2]int {
+	var out [][2]int
+	if at > 0 {
+		out = append(out, [2]int{0, at - 1})
+	}
+	out = append(out, [2]int{at, at})
+	if at < count-1 {
+		out = append(out, [2]int{at + 1, count - 1})
+	}
+	return out
+}
+
+// respan cuts every ranged string of an entry (the entry itself when it is
+// a bare string, else its fields) to the names from i to j, as the loader
+// counts them along with the name.
+func respan(node *yaml.Node, i, j int) {
+	switch node.Kind {
+	case yaml.ScalarNode:
+		if node.Tag == "!!str" || node.Tag == "" {
+			node.Value = loader.SpanRange(node.Value, i, j)
+		}
+	case yaml.MappingNode:
+		for k := 1; k < len(node.Content); k += 2 {
+			if v := node.Content[k]; v.Kind == yaml.ScalarNode {
+				respan(v, i, j)
+			}
+		}
+	}
 }
 
 // removeEntry takes one entry out of a list of the object.

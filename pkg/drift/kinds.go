@@ -182,12 +182,16 @@ var kinds = []*kind{
 	},
 	{
 		typ: "ipam.vlan", label: "VLAN", endpoint: "ipam/vlans",
+		// The reconciler tells VLANs with the same VID at one site apart by
+		// their group.
 		key: func(d *detector, data map[string]interface{}) string {
-			return d.ref("dcim/sites", data["site"], "slug") + "/" + text(data, "vid")
+			return vlanKey(d.ref("dcim/sites", data["site"], "slug"), d.ref("ipam/vlan-groups", data["group"], "slug"), text(data, "vid"))
 		},
-		mapKey: func(m map[string]interface{}) string { return text(m, "site") + "/" + text(m, "vid") },
-		list:   func(ds *loader.Dataset) []interface{} { return each(ds.VLANs) },
-		keys:   modelKeys(models.VLAN{}),
+		mapKey: func(m map[string]interface{}) string {
+			return vlanKey(text(m, "site"), text(m, "group"), text(m, "vid"))
+		},
+		list: func(ds *loader.Dataset) []interface{} { return each(ds.VLANs) },
+		keys: modelKeys(models.VLAN{}),
 	},
 	{
 		typ: "ipam.prefix", label: "prefix", endpoint: "ipam/prefixes",
@@ -312,3 +316,11 @@ func findEntry(list interface{}, name string) map[string]interface{} {
 }
 
 func itoa(n int) string { return strconv.Itoa(n) }
+
+// vlanKey is a VLAN's identity: site/vid, or site/group/vid in a group.
+func vlanKey(site, group, vid string) string {
+	if group == "" {
+		return site + "/" + vid
+	}
+	return site + "/" + group + "/" + vid
+}

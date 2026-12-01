@@ -208,6 +208,21 @@ func (r *Report) Markdown(written bool) string {
 	if settled := r.settled(); len(settled) > 0 {
 		b.WriteString("\nNothing to do for: " + strings.Join(settled, ", ") + ".\n")
 	}
+	for _, list := range []struct {
+		title string
+		items []string
+	}{
+		{"Set in NetBox, no key in the YAML (a sync leaves them alone)", r.NotCarried},
+		{"Set by hand and replaced by a sync before it was recorded (put back in the YAML if it was right)", r.Lost},
+	} {
+		if len(list.items) == 0 {
+			continue
+		}
+		fmt.Fprintf(&b, "\n### %s (%d)\n\n", list.title, len(list.items))
+		for _, n := range list.items {
+			b.WriteString("- `" + strings.ReplaceAll(n, "`", "'") + "`\n")
+		}
+	}
 	if r.Drift() && !r.BaseKnown {
 		b.WriteString("\nThe commit NetBox was last synced to is not known here, so a field the YAML changed since could not be told from one it did not; review each change.\n")
 	}

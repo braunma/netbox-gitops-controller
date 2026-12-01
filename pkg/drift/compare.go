@@ -307,25 +307,29 @@ func (c *comparison) vlans(h history, o owned) {
 	}
 	c.done["tagged_vlans"] = true
 	mine := stringsOf(c.mine["tagged_vlans"])
-	want := stringsOf(c.theirs["tagged_vlans"])
-	if logged, ok := h.fields["tagged_vlans"]; ok {
-		// Only what the person added and removed, so a VLAN the YAML added
-		// since the last sync stays.
-		name := func(list []interface{}) []string {
-			var out []string
-			for _, v := range list {
-				if n := c.d.ref("ipam/vlans", v, "name"); n != "" {
-					out = append(out, n)
-				}
-			}
-			return out
-		}
-		before, _ := logged.orig.([]interface{})
-		after, _ := logged.cur.([]interface{})
-		b, a := name(before), name(after)
-		want = patch(mine, difference(a, b), difference(b, a))
-		o = logged
+	logged, ok := h.fields["tagged_vlans"]
+	if !ok {
+		// Only the mode or the untagged VLAN was changed by hand: nobody
+		// touched the tagged VLANs, and the YAML's list stands, with any
+		// VLAN it added since the last sync.
+		return
 	}
+	// Only what the person added and removed, so a VLAN the YAML added
+	// since the last sync stays.
+	name := func(list []interface{}) []string {
+		var out []string
+		for _, v := range list {
+			if n := c.d.ref("ipam/vlans", v, "name"); n != "" {
+				out = append(out, n)
+			}
+		}
+		return out
+	}
+	before, _ := logged.orig.([]interface{})
+	after, _ := logged.cur.([]interface{})
+	b, a := name(before), name(after)
+	want := patch(mine, difference(a, b), difference(b, a))
+	o = logged
 	if sameSet(mine, want) {
 		c.d.rep.Recorded++
 		return
@@ -496,10 +500,11 @@ func (d *detector) unmanaged(k *kind, raw client.Object, user string, at time.Ti
 	}
 	d.seen[k.typ+"/"+key] = true
 	note := "exists in NetBox and is not declared; the netbox_export job writes it into the YAML"
-	if hasManagedTag(raw) {
+	managed := hasManagedTag(raw)
+	if managed {
 		note = "carries the gitops tag but is not declared: the next pruning sync deletes it, with what was changed on it"
 	}
-	d.add(Finding{Class: Unmanaged, Kind: k.label, Object: key, User: user, Time: at, Note: note})
+	d.add(Finding{Class: Unmanaged, Kind: k.label, Object: key, User: user, Time: at, Note: note, managed: managed})
 }
 
 // same compares two values of a YAML key the way a sync would: an omitted

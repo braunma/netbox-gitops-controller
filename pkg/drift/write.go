@@ -83,7 +83,7 @@ func Write(rep *Report, opts WriteOptions) error {
 		// not read back is taken out and the file is done again without
 		// it, so one stubborn value does not cost the others.
 		for round := 0; round < 3 && len(pending) > 0; round++ {
-			text, applied, lines := applyAll(rep, file, string(content), pending)
+			text, applied, lines, edits := applyAll(rep, file, string(content), pending)
 			if len(applied) == 0 || text == string(content) {
 				break
 			}
@@ -94,7 +94,7 @@ func Write(rep *Report, opts WriteOptions) error {
 				markWritten(rep, applied, lines)
 				break
 			}
-			after, failed, fatal := verify(rep, file, text, applied, lines, before, opts)
+			after, failed, fatal := verify(rep, file, text, applied, lines, edits, before, opts)
 			if fatal == "" && len(failed) == 0 {
 				markWritten(rep, applied, lines)
 				// The next file is checked against the repository as it
@@ -106,8 +106,21 @@ func Write(rep *Report, opts WriteOptions) error {
 				return err
 			}
 			if fatal != "" {
+				// The whole file failed. Try each finding on its own to
+				// find the ones at fault, and do the file again with the
+				// rest.
+				good, err := alone(rep, file, content, applied, before, opts)
+				if err != nil {
+					return err
+				}
+				if len(good) > 0 && len(good) < len(applied) {
+					pending = good
+					continue
+				}
 				for _, i := range applied {
-					rep.Findings[i].NotWritten = fatal
+					if rep.Findings[i].NotWritten == "" {
+						rep.Findings[i].NotWritten = fatal
+					}
 				}
 				break
 			}
@@ -132,6 +145,35 @@ func Write(rep *Report, opts WriteOptions) error {
 	return nil
 }
 
+// alone writes and checks each finding on its own, puts the file back after
+// each, and returns the ones that pass. A finding that fails is marked with
+// the reason.
+func alone(rep *Report, file string, content []byte, findings []int, before map[string]map[string]*declared, opts WriteOptions) ([]int, error) {
+	var good []int
+	for _, i := range findings {
+		text, applied, lines, edits := applyAll(rep, file, string(content), []int{i})
+		if len(applied) == 0 || text == string(content) {
+			continue
+		}
+		if err := os.WriteFile(file, []byte(text), 0o644); err != nil { // #nosec G306 -- repository file
+			return nil, err
+		}
+		_, failed, fatal := verify(rep, file, text, applied, lines, edits, before, opts)
+		if err := os.WriteFile(file, content, 0o644); err != nil { // #nosec G306 -- repository file
+			return nil, err
+		}
+		switch {
+		case fatal != "":
+			rep.Findings[i].NotWritten = fatal
+		case failed[i] != "":
+			rep.Findings[i].NotWritten = failed[i]
+		default:
+			good = append(good, i)
+		}
+	}
+	return good, nil
+}
+
 func markWritten(rep *Report, applied []int, lines map[int]int) {
 	for _, i := range applied {
 		rep.Findings[i].Written = true
@@ -141,18 +183,45 @@ func markWritten(rep *Report, applied []int, lines map[int]int) {
 }
 
 // applyAll applies the findings to the text of one file. It returns the new
-// text, the findings that went in, and the line each one's object starts on
-// in the new text.
-func applyAll(rep *Report, file, text string, findings []int) (string, []int, map[int]int) {
+// text, the findings that went in, the line each one's object starts on in
+// the new text, and the edit each one was written with.
+func applyAll(rep *Report, file, text string, findings []int) (string, []int, map[int]int, map[int]*edit) {
 	// Findings are found by the line their object starts on; an edit that
 	// adds or removes lines moves the ones below it.
 	lines := make(map[int]int, len(findings))
 	for _, i := range findings {
 		lines[i] = rep.Findings[i].Line
 	}
-	var applied []int
+	// A renamed entry is renamed first, and the other findings on it are
+	// written under its new name. Done the other way round, they would
+	// look for the old name after the rename and declare it again.
+	ordered := make([]int, 0, len(findings))
 	for _, i := range findings {
+		if renamesEntry(rep.Findings[i].edit) {
+			ordered = append(ordered, i)
+		}
+	}
+	for _, i := range findings {
+		if !renamesEntry(rep.Findings[i].edit) {
+			ordered = append(ordered, i)
+		}
+	}
+	type entryID struct {
+		line        int
+		list, entry string
+	}
+	renamed := map[entryID]string{}
+	edits := make(map[int]*edit, len(findings))
+
+	var applied []int
+	for _, i := range ordered {
 		f := &rep.Findings[i]
+		e := f.edit
+		if to, ok := renamed[entryID{f.Line, e.list, e.entry}]; ok {
+			moved := *e
+			moved.entry = to
+			e = &moved
+		}
 		items, defaults, err := fileItems(file, text)
 		if err != nil {
 			f.NotWritten = err.Error()
@@ -168,11 +237,15 @@ func applyAll(rep *Report, file, text string, findings []int) (string, []int, ma
 			f.NotWritten = "its entry is not where the loader said it was"
 			continue
 		}
-		next, err := applyEdit(file, text, item, f.edit, defaults)
+		next, err := applyEdit(file, text, item, e, defaults)
 		if err != nil {
 			f.NotWritten = err.Error()
 			continue
 		}
+		if renamesEntry(e) {
+			renamed[entryID{f.Line, e.list, e.entry}] = fmt.Sprint(e.value)
+		}
+		edits[i] = e
 		if by := countLines(next) - countLines(text); by != 0 {
 			for _, j := range findings {
 				if lines[j] > lines[i] {
@@ -183,7 +256,12 @@ func applyAll(rep *Report, file, text string, findings []int) (string, []int, ma
 		text = next
 		applied = append(applied, i)
 	}
-	return text, applied, lines
+	return text, applied, lines, edits
+}
+
+// renamesEntry reports whether an edit renames an entry of a list.
+func renamesEntry(e *edit) bool {
+	return e != nil && e.list != "" && e.key == entryNameKey && e.add == nil
 }
 
 func countLines(s string) int {
@@ -196,8 +274,9 @@ func countLines(s string) int {
 	return n
 }
 
-// fileItems parses a file into its objects and the keys of its defaults.
-func fileItems(file, text string) ([]*yaml.Node, map[string]bool, error) {
+// fileItems parses a file into its objects and the values of its defaults
+// by key.
+func fileItems(file, text string) ([]*yaml.Node, map[string]*yaml.Node, error) {
 	var doc yaml.Node
 	if err := yaml.Unmarshal([]byte(text), &doc); err != nil {
 		return nil, nil, fmt.Errorf("%s: %w", file, err)
@@ -209,17 +288,17 @@ func fileItems(file, text string) ([]*yaml.Node, map[string]bool, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	defaults := map[string]bool{}
+	defaults := map[string]*yaml.Node{}
 	if defaultsNode != nil && defaultsNode.Kind == yaml.MappingNode {
 		for i := 0; i+1 < len(defaultsNode.Content); i += 2 {
-			defaults[defaultsNode.Content[i].Value] = true
+			defaults[defaultsNode.Content[i].Value] = defaultsNode.Content[i+1]
 		}
 	}
 	return items, defaults, nil
 }
 
 // applyEdit writes one finding into the text.
-func applyEdit(file, text string, item int, e *edit, defaults map[string]bool) (string, error) {
+func applyEdit(file, text string, item int, e *edit, defaults map[string]*yaml.Node) (string, error) {
 	t := target{item: item, list: e.list, entry: e.entry}
 	var err error
 	if e.list != "" {
@@ -248,7 +327,21 @@ func applyEdit(file, text string, item int, e *edit, defaults map[string]bool) (
 		nested := t
 		nested.sub = e.sub
 		if _, _, err := locate(file, text, nested); err != nil {
-			return setKey(file, text, t, []string{e.sub}, map[string]interface{}{e.keys[0]: e.value})
+			// The object writes no such mapping of its own. One it gets
+			// from the file's defaults is replaced as a whole by one it
+			// writes, so it is copied, with the new value, rather than
+			// losing the defaults' other keys.
+			m := map[string]interface{}{}
+			if node := defaults[e.sub]; node != nil && e.list == "" {
+				if err := node.Decode(&m); err != nil || m == nil {
+					return "", fmt.Errorf("the file's default %s is not a mapping; change it by hand", e.sub)
+				}
+				for _, k := range e.keys[1:] {
+					delete(m, k)
+				}
+			}
+			m[e.keys[0]] = e.value
+			return setKey(file, text, t, []string{e.sub}, m)
 		}
 		return setKey(file, text, nested, e.keys, e.value)
 	}
@@ -264,7 +357,7 @@ func applyEdit(file, text string, item int, e *edit, defaults map[string]bool) (
 		// then fill it in again: say "empty" on the object itself.
 		if e.list == "" {
 			for _, k := range e.keys {
-				if defaults[k] {
+				if defaults[k] != nil {
 					value = ""
 				}
 			}
@@ -400,7 +493,7 @@ func text0(m map[string]interface{}, key string) string { return text(m, key) }
 // verify loads the repository back after one file was written. It returns
 // the findings that did not read back with the reason for each, or a reason
 // that condemns the whole file.
-func verify(rep *Report, file, text string, applied []int, lines map[int]int, before map[string]map[string]*declared, opts WriteOptions) (map[string]map[string]*declared, map[int]string, string) {
+func verify(rep *Report, file, text string, applied []int, lines map[int]int, edits map[int]*edit, before map[string]map[string]*declared, opts WriteOptions) (map[string]map[string]*declared, map[int]string, string) {
 	ds, err := opts.Reload()
 	if err != nil {
 		return nil, nil, fmt.Sprintf("with this change the repository no longer loads (%v)", firstLine(err.Error()))
@@ -426,7 +519,6 @@ func verify(rep *Report, file, text string, applied []int, lines map[int]int, be
 	failed := map[int]string{}
 	touched := map[string]bool{}
 	for _, i := range applied {
-		f := rep.Findings[i]
 		item := -1
 		for n, node := range items {
 			if node.Line == lines[i] {
@@ -442,7 +534,7 @@ func verify(rep *Report, file, text string, applied []int, lines map[int]int, be
 			continue
 		}
 		touched[keyOf[obj]] = true
-		if reason := readsBack(obj.values, f.edit); reason != "" {
+		if reason := readsBack(obj.values, edits[i]); reason != "" {
 			failed[i] = reason
 		}
 	}
