@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"strings"
@@ -167,7 +168,17 @@ func runDrift(cmd *cobra.Command, args []string) error {
 
 	base := driftBase(c, head, logger)
 
+	// The plan of a full sync, as the detector reads it: what a sync would
+	// change is the truth about what is at stake, for every kind of object.
+	var planned []client.ChangeRecord
+	plan := func() ([]client.ChangeRecord, error) {
+		records, err := planFullSync(netboxURL, netboxToken, head)
+		planned = records
+		return records, err
+	}
+
 	rep, err := drift.Detect(c, drift.Options{
+		Plan: plan,
 		Head: head, Base: base, DataDir: dataDir,
 		Controllers:    listFromEnv(driftControllers, "NETBOX_GITOPS_USER"),
 		IgnoreUsers:    listFromEnv(driftIgnoreUsers, "NETBOX_DRIFT_IGNORE_USERS"),
@@ -188,8 +199,15 @@ func runDrift(cmd *cobra.Command, args []string) error {
 	}
 
 	if driftWrite && rep.Drift() {
+		originals, err := snapshot(rep)
+		if err != nil {
+			return err
+		}
 		if err := drift.Write(rep, drift.WriteOptions{Reload: load}); err != nil {
 			logger.Error("Nothing was written", err)
+			return err
+		}
+		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, logger); err != nil {
 			return err
 		}
 	}
@@ -249,4 +267,110 @@ func driftBase(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 		return nil
 	}
 	return &ds
+}
+
+// planFullSync runs a full sync with pruning as a dry run and returns every
+// record of it, the unchanged objects included. The client plans its writes
+// and refuses to send any.
+func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord, error) {
+	// A plan prints a line for everything it would do; here it is read, not
+	// shown. Loggers take their output when they are created.
+	out := utils.DefaultOutput()
+	utils.SetDefaultOutput(io.Discard)
+	defer utils.SetDefaultOutput(out)
+	logger := utils.NewLogger(true)
+
+	c, err := client.NewClient(url, token, true)
+	if err != nil {
+		return nil, err
+	}
+	c.SetReadOnly()
+	if err := c.CheckVersion(); err != nil {
+		return nil, err
+	}
+	if err := c.ResolveManagedTagForPlan(); err != nil {
+		return nil, err
+	}
+	if err := c.Cache().LoadGlobal(); err != nil {
+		return nil, err
+	}
+	phases, err := parseOnly(nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, run := range []func(*client.NetBoxClient, loader.Dataset, *utils.Logger) error{
+		runFoundation, runNetwork, runDeviceTypes, runDevices, runVirtualization,
+	} {
+		if err := run(c, *ds, logger); err != nil {
+			return nil, err
+		}
+	}
+	if err := c.Prune(pruneTargets(phases)); err != nil {
+		return nil, err
+	}
+	return c.Recorder().Records(), nil
+}
+
+// snapshot reads the files the findings point at, as they are before
+// anything is written.
+func snapshot(rep *drift.Report) (map[string][]byte, error) {
+	files := map[string][]byte{}
+	for _, f := range rep.Findings {
+		if f.File == "" {
+			continue
+		}
+		if _, done := files[f.File]; done {
+			continue
+		}
+		content, err := os.ReadFile(f.File) // #nosec G304 -- a file of the data directory
+		if err != nil {
+			return nil, err
+		}
+		files[f.File] = content
+	}
+	return files, nil
+}
+
+// proveWrite plans a full sync again after the findings were written. The
+// write may only have made the plan smaller. If the second plan holds a
+// change the first did not, or would still set back a value that was
+// written, the write did not do what it says: every file is put back and
+// the findings are reported as not written.
+func proveWrite(rep *drift.Report, originals map[string][]byte, before []client.ChangeRecord,
+	load func() (*loader.Dataset, error), url, token string, logger *utils.Logger) error {
+	written := false
+	for _, f := range rep.Findings {
+		written = written || f.Written
+	}
+	if !written || before == nil {
+		return nil
+	}
+	restore := func(reason string) error {
+		for file, content := range originals {
+			if err := os.WriteFile(file, content, 0o644); err != nil { // #nosec G306 -- repository file
+				return err
+			}
+		}
+		rep.Withdraw(reason)
+		return nil
+	}
+	head, err := load()
+	if err != nil {
+		return restore("with the changes written the repository no longer loads; every file was put back")
+	}
+	after, err := planFullSync(url, token, head)
+	if err != nil {
+		logger.Error("The check after the write could not be made; every file was put back", err)
+		return restore("the plan after the write could not be made (" + err.Error() + "); every file was put back")
+	}
+	violations := drift.Prove(rep, before, after)
+	if len(violations) == 0 {
+		return nil
+	}
+	lines := make([]string, 0, len(violations))
+	for _, v := range violations {
+		lines = append(lines, v.String())
+	}
+	logger.Warning("The plan after the write holds what the plan before it did not; every file was put back:\n  %s", strings.Join(lines, "\n  "))
+	return restore("the plan of a sync after the write differs from what the write should give (" + lines[0] + "); every file was put back")
 }

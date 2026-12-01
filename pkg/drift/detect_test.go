@@ -202,9 +202,13 @@ func (f *fakeNetBox) set(endpoint string, id int, field string, value interface{
 	}
 }
 
+// noPlan is the plan of a sync that looked at nothing: the detector then
+// finds declarations by the identity an object had before it was changed.
+func noPlan() ([]client.ChangeRecord, error) { return nil, nil }
+
 func detect(t *testing.T, nb *fakeNetBox, dir string, head, base *loader.Dataset) *Report {
 	t.Helper()
-	rep, err := Detect(nb, Options{Head: head, Base: base, DataDir: dir, Now: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)})
+	rep, err := Detect(nb, Options{Plan: noPlan, Head: head, Base: base, DataDir: dir, Now: time.Date(2026, 12, 2, 0, 0, 0, 0, time.UTC)})
 	if err != nil {
 		t.Fatalf("Detect: %v", err)
 	}
@@ -235,7 +239,7 @@ func TestNothingByPeopleIsNoDriftAndNeedsNoFullRead(t *testing.T) {
 func TestWithoutASyncOnRecordItRefuses(t *testing.T) {
 	dir, nb, load := fixture(t)
 	nb.log = nil
-	if _, err := Detect(nb, Options{Head: load(), DataDir: dir}); err != ErrNoController {
+	if _, err := Detect(nb, Options{Plan: noPlan, Head: load(), DataDir: dir}); err != ErrNoController {
 		t.Errorf("got %v, want ErrNoController", err)
 	}
 }
@@ -244,7 +248,7 @@ func TestAFailedReadReportsNothing(t *testing.T) {
 	dir, nb, load := fixture(t)
 	nb.change("alice", "update", "dcim.device", 2, data{"serial": "S2"}, data{"serial": "S2b"})
 	nb.fail = "dcim/interfaces"
-	if rep, err := Detect(nb, Options{Head: load(), DataDir: dir}); err == nil {
+	if rep, err := Detect(nb, Options{Plan: noPlan, Head: load(), DataDir: dir}); err == nil {
 		t.Errorf("a failed read must be an error, got %+v", rep)
 	}
 }

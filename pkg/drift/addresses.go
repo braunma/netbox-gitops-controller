@@ -249,11 +249,13 @@ func (d *detector) evaluateInterfaceAddresses(ref ifaceRef, touches []addressTou
 		if was := addresses(findEntry(b.values[p.list], declaredName)); !same("", addressList(was), addressList(have)) {
 			f.Class = Conflict
 			f.Note = "the YAML changed this interface's addresses too since the last sync; decide which side is right"
+			d.stakeAddresses(&f, touches, ops)
 			d.add(f)
 			return
 		}
 	}
 	f.edit = &edit{list: p.list, entry: declaredName, key: "ip", addresses: ops, wantAddresses: want}
+	d.stakeAddresses(&f, touches, ops)
 	d.add(f)
 }
 
@@ -337,4 +339,26 @@ func canonicalAddress(s string) string {
 		return a.String()
 	}
 	return s
+}
+
+// stakeAddresses marks a finding about an interface's addresses with the
+// addresses it is about and whether a sync would undo the change: it would
+// when it changes or deletes one of them, or creates again one that a
+// person removed.
+func (d *detector) stakeAddresses(f *Finding, touches []addressTouch, ops []addrOp) {
+	stake := f.Class == Conflict
+	for _, op := range ops {
+		stake = stake || op.op == "remove"
+	}
+	for _, t := range touches {
+		id := objectID{"ipam.ipaddress", t.id}
+		d.handled[id] = true
+		fields, deletes := d.plannedFor(id).changes()
+		stake = stake || deletes || len(fields) > 0
+		f.refs = append(f.refs, planRef{
+			ep: "ipam/ip-addresses", id: t.id, fields: ownedBy(t.h, fields),
+			owned: ownedNames(t.h), fresh: d.plannedFor(id) == nil,
+		})
+	}
+	f.staked = boolPtr(stake)
 }

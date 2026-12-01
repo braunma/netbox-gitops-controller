@@ -35,7 +35,7 @@ func aliceChangesTheSerial(nb *fakeNetBox) {
 func TestARejectedUserFilterIsReadAgainWithoutIt(t *testing.T) {
 	dir, nb, load := fixture(t)
 	aliceChangesTheSerial(nb)
-	rep, err := Detect(rejectingUserFilter{nb}, Options{Head: load(), Base: load(), DataDir: dir})
+	rep, err := Detect(rejectingUserFilter{nb}, Options{Plan: noPlan, Head: load(), Base: load(), DataDir: dir})
 	if err != nil {
 		t.Fatalf("Detect: %v", err)
 	}
@@ -67,7 +67,7 @@ func TestNoObjectTypesIsAnError(t *testing.T) {
 	dir, nb, load := fixture(t)
 	aliceChangesTheSerial(nb)
 	nb.fail = "core/object-types"
-	if rep, err := Detect(nb, Options{Head: load(), Base: load(), DataDir: dir}); err == nil {
+	if rep, err := Detect(nb, Options{Plan: noPlan, Head: load(), Base: load(), DataDir: dir}); err == nil {
 		t.Errorf("a failed object-types read must be an error, got %+v", rep)
 	}
 }

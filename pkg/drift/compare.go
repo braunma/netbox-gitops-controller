@@ -310,6 +310,7 @@ func (c *comparison) vlans(h history, o owned) {
 		// Only the mode or the untagged VLAN was changed by hand: nobody
 		// touched the tagged VLANs, and the YAML's list stands, with any
 		// VLAN it added since the last sync.
+		c.d.rep.Recorded++
 		return
 	}
 	// Only what the person added and removed, so a VLAN the YAML added
@@ -476,6 +477,9 @@ func orEmpty(m map[string]interface{}) map[string]interface{} {
 // identity it had before a person renamed or moved it, else under the one it
 // has now.
 func (d *detector) declaredFor(k *kind, id int) (*declared, string) {
+	if dec := d.declaredBy(objectID{k.typ, id}); dec != nil && dec.kind == k {
+		return dec, dec.key
+	}
 	raw := d.raw[k.endpoint][id]
 	if entries := d.changes[objectID{k.typ, id}]; len(entries) > 0 {
 		_, orig := d.read(entries).snapshot()
@@ -502,7 +506,15 @@ func (d *detector) unmanaged(k *kind, raw client.Object, user string, at time.Ti
 	if managed {
 		note = "carries the gitops tag but is not declared: the next pruning sync deletes it, with what was changed on it"
 	}
-	d.add(Finding{Class: Unmanaged, Kind: k.label, Object: key, User: user, Time: at, Note: note, managed: managed})
+	f := Finding{Class: Unmanaged, Kind: k.label, Object: key, User: user, Time: at, Note: note}
+	if managed && d.base != nil && d.base[k.typ][key] != nil {
+		// Declared at the last sync and not any more: taking it out was a
+		// change to the YAML, merged and not applied yet. That is the
+		// YAML's word, and must not hold up the sync that carries it out.
+		f.Note = "was taken out of the YAML since the last sync and changed by hand after that: the next pruning sync deletes it as the YAML says, with what was changed on it"
+		f.staked = boolPtr(false)
+	}
+	d.add(f)
 }
 
 // same compares two values of a YAML key the way a sync would: an omitted

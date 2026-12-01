@@ -49,6 +49,7 @@ func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 		setTenant(fr.client, payload, site.Tenant, "site", site.Name)
 
 		if _, err := ensure(fr.client, "dcim", "sites", ensureSpec{
+			subject:     site,
 			kind:        "site",
 			name:        site.Name,
 			lookup:      map[string]interface{}{"slug": site.Slug},
@@ -104,8 +105,9 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 		setTenant(fr.client, payload, rack.Tenant, "rack", rack.Name)
 
 		rackID, err := ensure(fr.client, "dcim", "racks", ensureSpec{
-			kind: "rack",
-			name: rack.Name,
+			subject: rack,
+			kind:    "rack",
+			name:    rack.Name,
 			lookup: map[string]interface{}{
 				"site_id": siteID,
 				"name":    rack.Name,
@@ -148,6 +150,7 @@ func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 		}
 
 		if _, err := ensure(fr.client, "dcim", "device-roles", ensureSpec{
+			subject:     role,
 			kind:        "role",
 			name:        role.Name,
 			lookup:      map[string]interface{}{"slug": role.Slug},
@@ -191,6 +194,7 @@ func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform)
 		}
 
 		if _, err := ensure(fr.client, "dcim", "platforms", ensureSpec{
+			subject:     platform,
 			kind:        "platform",
 			name:        platform.Name,
 			lookup:      map[string]interface{}{"slug": platform.Slug},
@@ -230,6 +234,7 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 		}
 
 		if _, err := ensure(fr.client, "tenancy", "tenant-groups", ensureSpec{
+			subject:     group,
 			kind:        "tenant group",
 			name:        group.Name,
 			lookup:      map[string]interface{}{"slug": group.Slug},
@@ -269,6 +274,7 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 		}
 
 		if _, err := ensure(fr.client, "tenancy", "tenants", ensureSpec{
+			subject:     tenant,
 			kind:        "tenant",
 			name:        tenant.Name,
 			lookup:      map[string]interface{}{"slug": tenant.Slug},
@@ -324,6 +330,7 @@ func (fr *FoundationReconciler) ReconcileCustomFields(fields []*models.CustomFie
 		}
 
 		if _, err := ensure(fr.client, "extras", "custom-fields", ensureSpec{
+			subject:     cf,
 			kind:        "custom field",
 			name:        cf.Name,
 			lookup:      map[string]interface{}{"name": cf.Name},
@@ -357,6 +364,7 @@ func (fr *FoundationReconciler) ReconcileTags(tags []*models.Tag) error {
 		}
 
 		if _, err := ensure(fr.client, "extras", "tags", ensureSpec{
+			subject:     tag,
 			kind:        "tag",
 			name:        tag.Name,
 			lookup:      map[string]interface{}{"slug": tag.Slug},

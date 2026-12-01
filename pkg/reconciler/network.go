@@ -3,6 +3,8 @@
 package reconciler
 
 import (
+	"fmt"
+	"sort"
 	"strconv"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
@@ -54,6 +56,7 @@ func (nr *NetworkReconciler) ReconcileVRFs(vrfs []*models.VRF) error {
 		}
 
 		if _, err := ensure(nr.client, "ipam", "vrfs", ensureSpec{
+			subject:     vrf,
 			kind:        "VRF",
 			name:        vrf.Name,
 			lookup:      map[string]interface{}{"name": vrf.Name},
@@ -109,6 +112,7 @@ func (nr *NetworkReconciler) ReconcileVLANGroups(groups []*models.VLANGroup) err
 		}
 
 		if _, err := ensure(nr.client, "ipam", "vlan-groups", ensureSpec{
+			subject:     group,
 			kind:        "VLAN group",
 			name:        group.Name,
 			lookup:      map[string]interface{}{"slug": group.Slug},
@@ -196,9 +200,10 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		setTenant(nr.client, payload, vlan.Tenant, "VLAN", vlan.Name)
 
 		if _, err := ensure(nr.client, "ipam", "vlans", ensureSpec{
-			kind:   "VLAN",
-			name:   vlan.Name,
-			lookup: lookup,
+			subject: vlan,
+			kind:    "VLAN",
+			name:    vlan.Name,
+			lookup:  lookup,
 			// A VLAN is identified by its VID, so rename_from carries the
 			// previous VID; correcting the *name* alone needs no declaration.
 			renameField: "vid",
@@ -311,6 +316,7 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		// A prefix is identified by the prefix itself, so rename_from carries
 		// the previous CIDR — the case where the network was typed wrong.
 		if _, err := ensure(nr.client, "ipam", "prefixes", ensureSpec{
+			subject:     prefix,
 			kind:        "prefix",
 			name:        prefix.Prefix,
 			lookup:      lookup,
@@ -370,6 +376,7 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 		setTenant(nr.client, payload, a.Tenant, "IP address", a.Address)
 
 		if _, err := ensure(nr.client, "ipam", "ip-addresses", ensureSpec{
+			subject: a,
 			kind:    "IP address",
 			name:    a.Address,
 			lookup:  lookup,
@@ -431,7 +438,8 @@ func (nr *NetworkReconciler) ReconcileRIRs(rirs []*models.RIR) error {
 			payload["description"] = rir.Description
 		}
 		if _, err := ensure(nr.client, "ipam", "rirs", ensureSpec{
-			kind: "RIR", name: rir.Slug,
+			subject: rir,
+			kind:    "RIR", name: rir.Slug,
 			lookup:      map[string]interface{}{"slug": rir.Slug},
 			renameField: "slug", renameFrom: nonEmpty(rir.RenameFrom),
 			payload: payload, tags: rir.Tags,
@@ -454,7 +462,8 @@ func (nr *NetworkReconciler) ReconcileRouteTargets(targets []*models.RouteTarget
 		}
 		setTenant(nr.client, payload, rt.Tenant, "route target", rt.Name)
 		if _, err := ensure(nr.client, "ipam", "route-targets", ensureSpec{
-			kind: "route target", name: rt.Name,
+			subject: rt,
+			kind:    "route target", name: rt.Name,
 			lookup:  map[string]interface{}{"name": rt.Name},
 			payload: payload, tags: rt.Tags,
 			register: func(id int) { nr.client.Cache().Register("route_targets", id, rt.Name) },
@@ -529,7 +538,8 @@ func (nr *NetworkReconciler) ReconcileAggregates(aggregates []*models.Aggregate)
 		}
 		setTenant(nr.client, payload, a.Tenant, "aggregate", a.Prefix)
 		if _, err := ensure(nr.client, "ipam", "aggregates", ensureSpec{
-			kind: "aggregate", name: a.Prefix,
+			subject: a,
+			kind:    "aggregate", name: a.Prefix,
 			lookup:  map[string]interface{}{"prefix": a.Prefix},
 			payload: payload, tags: a.Tags,
 		}); err != nil {
@@ -543,6 +553,16 @@ func (nr *NetworkReconciler) ReconcileAggregates(aggregates []*models.Aggregate)
 // number.
 func (nr *NetworkReconciler) ReconcileASNs(asns []*models.ASN) error {
 	nr.logger.Info("Reconciling %d ASNs...", len(asns))
+	// Where an ASN's sites are written depends on the NetBox release: newer
+	// ones take `sites` on the ASN, older ones (4.2) only `asns` on the
+	// site, and drop a `sites` sent to the ASN without a word — the sync
+	// then planned the same update for ever. The endpoint says which fields
+	// it takes; where it does not list `sites`, they are set from the
+	// site's side after the ASN.
+	sitesOnASN := true
+	if schema, err := nr.client.Schema("ipam", "asns"); err == nil && schema.Lacks("sites") {
+		sitesOnASN = false
+	}
 	for _, a := range asns {
 		name := strconv.FormatInt(a.ASN, 10)
 		rirID, ok := nr.rirID(a.RIR, "ASN", name, "asns")
@@ -559,6 +579,7 @@ func (nr *NetworkReconciler) ReconcileASNs(asns []*models.ASN) error {
 		setTenant(nr.client, payload, a.Tenant, "ASN", name)
 		// As for a VRF's targets: no `sites` key leaves them alone, an
 		// explicit `sites: []` removes them.
+		var declaredSites []int
 		if a.Sites != nil {
 			sites := make([]int, 0, len(a.Sites))
 			complete := true
@@ -571,19 +592,120 @@ func (nr *NetworkReconciler) ReconcileASNs(asns []*models.ASN) error {
 				}
 				sites = append(sites, id)
 			}
-			if complete {
+			if complete && sitesOnASN {
 				payload["sites"] = sites
 			}
+			if !complete {
+				sites = nil
+			}
+			declaredSites = sites
 		}
-		if _, err := ensure(nr.client, "ipam", "asns", ensureSpec{
-			kind: "ASN", name: name,
+		id, err := ensure(nr.client, "ipam", "asns", ensureSpec{
+			subject: a,
+			kind:    "ASN", name: name,
 			lookup:  map[string]interface{}{"asn": int(a.ASN)},
 			payload: payload, tags: a.Tags,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if declaredSites != nil && !sitesOnASN && id != 0 {
+			previous := nr.client.Recorder().SetSubject(a)
+			err := nr.assignASNSites(id, name, declaredSites)
+			nr.client.Recorder().SetSubject(previous)
+			if err != nil {
+				return err
+			}
 		}
 	}
 	return nil
+}
+
+// assignASNSites makes the sites of an ASN the declared ones, from whichever
+// side this NetBox keeps the assignment on.
+func (nr *NetworkReconciler) assignASNSites(asnID int, name string, want []int) error {
+	asn, err := nr.client.Get("ipam", "asns", asnID)
+	if err != nil {
+		return fmt.Errorf("failed to read ASN %s: %w", name, err)
+	}
+	wanted := map[int]bool{}
+	for _, id := range want {
+		wanted[id] = true
+	}
+	if list, onASN := asn["sites"]; onASN {
+		have := idSet(list)
+		if sameIDSet(have, wanted) {
+			return nil
+		}
+		return nr.client.Update("ipam", "asns", asnID, map[string]interface{}{"sites": want})
+	}
+	// On the site's side: add the ASN to the declared sites that lack it,
+	// and take it off the sites that hold it and are not declared.
+	holding, err := nr.client.Filter("dcim", "sites", map[string]interface{}{"asn_id": asnID})
+	if err != nil {
+		return fmt.Errorf("failed to read the sites of ASN %s: %w", name, err)
+	}
+	held := map[int]bool{}
+	for _, site := range holding {
+		siteID := utils.GetIDFromObject(site)
+		held[siteID] = true
+		if wanted[siteID] {
+			continue
+		}
+		rest := idSet(site["asns"])
+		delete(rest, asnID)
+		if err := nr.client.Update("dcim", "sites", siteID, map[string]interface{}{"asns": sortedIDs(rest)}); err != nil {
+			return fmt.Errorf("failed to take ASN %s off a site: %w", name, err)
+		}
+	}
+	for _, siteID := range want {
+		if held[siteID] {
+			continue
+		}
+		site, err := nr.client.Get("dcim", "sites", siteID)
+		if err != nil {
+			return fmt.Errorf("failed to read a site of ASN %s: %w", name, err)
+		}
+		asns := idSet(site["asns"])
+		asns[asnID] = true
+		if err := nr.client.Update("dcim", "sites", siteID, map[string]interface{}{"asns": sortedIDs(asns)}); err != nil {
+			return fmt.Errorf("failed to assign ASN %s to a site: %w", name, err)
+		}
+	}
+	return nil
+}
+
+// idSet reads the IDs out of a list of nested objects or bare IDs.
+func idSet(list interface{}) map[int]bool {
+	out := map[int]bool{}
+	items, _ := list.([]interface{})
+	for _, item := range items {
+		if id := utils.GetIDFromObject(item); id != 0 {
+			out[id] = true
+		}
+	}
+	return out
+}
+
+func sameIDSet(a, b map[int]bool) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for id := range a {
+		if !b[id] {
+			return false
+		}
+	}
+	return true
+}
+
+func sortedIDs(set map[int]bool) []int {
+	out := make([]int, 0, len(set))
+	for id := range set {
+		out = append(out, id)
+	}
+	sort.Ints(out)
+	return out
 }
 
 // ReconcileIPRanges reconciles IP ranges, identified by their two ends
@@ -614,7 +736,8 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 		}
 		setTenant(nr.client, payload, r.Tenant, "IP range", name)
 		if _, err := ensure(nr.client, "ipam", "ip-ranges", ensureSpec{
-			kind: "IP range", name: name, lookup: lookup, payload: payload, tags: r.Tags,
+			subject: r,
+			kind:    "IP range", name: name, lookup: lookup, payload: payload, tags: r.Tags,
 		}); err != nil {
 			return err
 		}

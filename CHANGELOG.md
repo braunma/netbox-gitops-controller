@@ -27,7 +27,11 @@ are about to run before applying a sync with pruning enabled.
   tag are reported for a decision. The command only reads NetBox. The new
   pipeline job `netbox_drift` keeps one merge request with the result and
   runs before the scheduled full sync, which would otherwise revert the
-  edits. See [docs/DRIFT.md](docs/DRIFT.md).
+  edits. What is at stake is not estimated: the detector plans a full sync
+  and reads from its plan which declaration an object belongs to and what a
+  sync would undo, so every kind of object the sync manages is covered, and
+  after `--write` it plans again and puts the files back unless the plan
+  only got smaller. See [docs/DRIFT.md](docs/DRIFT.md).
 
 - **`defaults.interfaces` accepts a range of ports as a key.**
   `"ethernet1/1/{1-52}": { mtu: 9216 }` gives every listed port of that range
@@ -38,6 +42,21 @@ are about to run before applying a sync with pruning enabled.
   like a name that matches nothing.
 
 ### Fixed
+
+- **An ASN's sites are stored on NetBox 4.2.** That release keeps the
+  assignment on the site (`asns`) and drops a `sites` sent to the ASN
+  without a word, so the sites were never assigned and every plan showed
+  the same update again. The sync asks the endpoint which fields it takes
+  and, where `sites` is not among them, sets the assignment from the site's
+  side.
+
+- **A dry run now counts data cables.** A cable a sync would create, change
+  or delete was only logged in `--dry-run` and missing from the plan: not in
+  the summary, not in `--output json`, and a run with nothing but cable
+  changes exited 0 under `--detailed-exitcode`. They are in the plan now.
+  A cable's declared `type`, `color` and `length` are sent only when they
+  differ from what NetBox has, so a cable that already is as declared is no
+  longer patched on every sync.
 
 - **A template interface missing on a device is created with the template's
   type.** NetBox adds a device type's interfaces only when it creates the

@@ -245,6 +245,9 @@ type JSONFinding struct {
 	Note       string      `json:"note,omitempty"`
 	Written    bool        `json:"written"`
 	NotWritten string      `json:"not_written,omitempty"`
+	// AtStake says whether a full sync would undo what the finding is
+	// about.
+	AtStake bool `json:"at_stake"`
 }
 
 // JSONReport is the report as --output json prints it.
@@ -281,7 +284,7 @@ func (r *Report) JSON() JSONReport {
 		jf := JSONFinding{
 			Class: f.Class, Kind: f.Kind, Object: f.Object, Entry: f.Entry, Field: f.Field,
 			YAML: f.Old, NetBox: f.New, User: f.User, File: f.File, Line: f.Line,
-			Note: f.Note, Written: f.Written, NotWritten: f.NotWritten,
+			Note: f.Note, Written: f.Written, NotWritten: f.NotWritten, AtStake: f.AtStake(),
 		}
 		if !f.Time.IsZero() {
 			jf.Time = f.Time.UTC().Format("2006-01-02T15:04:05Z")

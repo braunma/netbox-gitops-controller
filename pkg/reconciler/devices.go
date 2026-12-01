@@ -359,6 +359,9 @@ type pendingCable struct {
 	sourceID     int
 	sourceRole   string // Device role slug (e.g., "patch-panel", "server", "switch")
 	link         *models.LinkConfig
+	// subject is the device that declares the link; the plan records the
+	// cable for it.
+	subject *models.DeviceConfig
 }
 
 // NewDeviceReconciler creates a new device reconciler
@@ -394,7 +397,12 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 	dr.logger.Debug("═══ Phase 1: Devices and Ports ═══")
 	for i, device := range devices {
 		dr.logger.Debug("──── Device %d/%d: %s ────", i+1, len(devices), device.Name)
-		if err := dr.reconcileDevice(device); err != nil {
+		// Everything recorded while a device is reconciled (its interfaces,
+		// addresses, modules) is recorded for that device.
+		dr.client.Recorder().SetSubject(device)
+		err := dr.reconcileDevice(device)
+		dr.client.Recorder().SetSubject(nil)
+		if err != nil {
 			return fmt.Errorf("failed to reconcile device %s: %w", device.Name, err)
 		}
 	}
@@ -883,6 +891,7 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 			dr.logger.Debug("      Cable: %s → %s[%s]", iface.Name, iface.Link.PeerDevice, iface.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				subject:      device,
 				sourcePort:   iface.Name,
 				sourceType:   "dcim.interface",
 				sourceID:     ifaceID,
@@ -1454,6 +1463,7 @@ func (dr *DeviceReconciler) reconcileFrontPorts(deviceID int, device *models.Dev
 			dr.logger.Debug("      Cable: %s → %s[%s]", port.Name, port.Link.PeerDevice, port.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				subject:      device,
 				sourcePort:   port.Name,
 				sourceType:   "dcim.frontport",
 				sourceID:     portID,
@@ -1515,6 +1525,7 @@ func (dr *DeviceReconciler) reconcileRearPorts(deviceID int, device *models.Devi
 			dr.logger.Debug("      Cable: %s → %s[%s]", port.Name, port.Link.PeerDevice, port.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				subject:      device,
 				sourcePort:   port.Name,
 				sourceType:   "dcim.rearport",
 				sourceID:     portID,
@@ -1554,7 +1565,9 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 	dr.logger.Debug("Port lookup table built with %d entries", len(portLookup))
 
 	// Now reconcile each cable
+	defer dr.client.Recorder().SetSubject(nil)
 	for _, pc := range dr.pendingCables {
+		dr.client.Recorder().SetSubject(pc.subject)
 		sourceKey := fmt.Sprintf("%s::%s", pc.sourceDevice, pc.sourcePort)
 
 		source, sourceOK := portLookup[sourceKey]

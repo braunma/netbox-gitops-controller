@@ -5,6 +5,7 @@ package client
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -36,8 +37,11 @@ type ObjectChange struct {
 	ObjectID   int
 	// Repr is how NetBox named the object at the time.
 	Repr string
-	Pre  map[string]interface{}
-	Post map[string]interface{}
+	// Endpoint is where the object is listed ("dcim/interfaces"), read from
+	// its URL; empty once the object is gone.
+	Endpoint string
+	Pre      map[string]interface{}
+	Post     map[string]interface{}
 }
 
 // SetReadOnly makes the client refuse every request that is not a read. A
@@ -110,6 +114,10 @@ func decodeObjectChange(o Object) (ObjectChange, error) {
 	ch.ObjectType, _ = o["changed_object_type"].(string)
 	ch.ObjectID = utils.GetIDFromObject(o["changed_object_id"])
 	ch.Repr, _ = o["object_repr"].(string)
+	if obj, ok := o["changed_object"].(map[string]interface{}); ok {
+		url, _ := obj["url"].(string)
+		ch.Endpoint = endpointOfURL(url)
+	}
 	ch.Pre, _ = o["prechange_data"].(map[string]interface{})
 	ch.Post, _ = o["postchange_data"].(map[string]interface{})
 	// NetBox writes "no data" as null or as an empty mapping, depending on
@@ -121,4 +129,18 @@ func decodeObjectChange(o Object) (ObjectChange, error) {
 		ch.Post = nil
 	}
 	return ch, nil
+}
+
+// endpointOfURL returns "app/endpoint" from an object's API URL
+// (".../api/dcim/interfaces/12/"), or "" when it is not one.
+func endpointOfURL(url string) string {
+	_, rest, ok := strings.Cut(url, "/api/")
+	if !ok {
+		return ""
+	}
+	parts := strings.Split(strings.Trim(rest, "/"), "/")
+	if len(parts) < 2 {
+		return ""
+	}
+	return parts[0] + "/" + parts[1]
 }

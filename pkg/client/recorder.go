@@ -25,6 +25,22 @@ type ChangeRecord struct {
 	// Fields holds the full payload for creates and only the changed fields
 	// for updates.
 	Fields map[string]interface{} `json:"fields,omitempty"`
+
+	// The rest says which object the record is about, for a reader that
+	// has to find it again (the drift detector). None of it is part of the
+	// plan's output.
+
+	// ID is the object's ID in NetBox; 0 for an object that does not exist
+	// yet.
+	ID int `json:"-"`
+	// Lookup is the identity the object was looked up under.
+	Lookup map[string]interface{} `json:"-"`
+	// Before holds, for an update, what NetBox has now in each of Fields.
+	Before map[string]interface{} `json:"-"`
+	// Subject is the declared object the change was made for: the model the
+	// loader read, a device for its interfaces and addresses. Nil when the
+	// change belongs to no single one (a cable between two devices).
+	Subject interface{} `json:"-"`
 }
 
 // ChangeSummary holds per-action counts for a sync run.
@@ -48,6 +64,17 @@ func (s ChangeSummary) HasChanges() bool {
 type ChangeRecorder struct {
 	mu      sync.Mutex
 	records []ChangeRecord
+	subject interface{}
+}
+
+// SetSubject names the declared object the records that follow are made
+// for, until it is set again; nil ends it. It returns what was set before,
+// so a nested step can put it back.
+func (r *ChangeRecorder) SetSubject(subject interface{}) (previous interface{}) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	previous, r.subject = r.subject, subject
+	return previous
 }
 
 // NewChangeRecorder creates an empty recorder.
@@ -59,6 +86,9 @@ func NewChangeRecorder() *ChangeRecorder {
 func (r *ChangeRecorder) Record(rec ChangeRecord) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if rec.Subject == nil {
+		rec.Subject = r.subject
+	}
 	r.records = append(r.records, rec)
 }
 

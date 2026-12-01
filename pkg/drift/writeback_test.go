@@ -199,9 +199,9 @@ func TestAModeChangeKeepsTheYAMLsTaggedVLANs(t *testing.T) {
 	}
 }
 
-// An undeclared object with the gitops tag is deleted by a pruning sync, so
-// it holds the sync up; one without the tag does not.
-func TestATaggedUndeclaredObjectIsAtStake(t *testing.T) {
+// An undeclared object a pruning sync would delete holds the sync up; one
+// the sync leaves alone does not. Which it is, the plan says.
+func TestAnUndeclaredObjectTheSyncWouldPruneIsAtStake(t *testing.T) {
 	dir, nb, load := fixture(t)
 	site := ref(1, "fra1", "Frankfurt")
 	nb.objects["dcim/devices"] = append(nb.objects["dcim/devices"], client.Object{
@@ -209,12 +209,14 @@ func TestATaggedUndeclaredObjectIsAtStake(t *testing.T) {
 		"device_type": ref(1, "r650", "R650"), "status": choiceOf("active"), "tags": tagRefs("gitops", "prod"),
 	})
 	nb.change("alice", "create", "dcim.device", 3, nil, data{"name": "srv-03", "site": 1.0})
-	rep := detect(t, nb, dir, load(), load())
+	prune := []client.ChangeRecord{{Action: client.ActionDelete, App: "dcim", Endpoint: "devices", ID: 3}}
+	rep := detectWithPlan(t, nb, dir, load(), load(), prune)
 	if f := only(t, rep, Unmanaged, ""); !f.AtStake() || !rep.AtStake() {
-		t.Errorf("a tagged undeclared device must be at stake: %+v", f)
+		t.Errorf("a device the sync would prune must be at stake: %+v", f)
 	}
-	if (Finding{Class: Unmanaged}).AtStake() {
-		t.Errorf("an untagged undeclared object must not be at stake")
+	rep = detectWithPlan(t, nb, dir, load(), load(), nil)
+	if f := only(t, rep, Unmanaged, ""); f.AtStake() || rep.AtStake() {
+		t.Errorf("a device the sync leaves alone must not be at stake: %+v", f)
 	}
 }
 

@@ -13,10 +13,12 @@ netbox-gitops drift --output json --detailed-exitcode   # for a pipeline: exit 2
 ```
 
 With `--detailed-exitcode` the exit code is 2 when a full sync would undo
-something a person did: a changed field, a conflict, a deleted object it
-would create again, a changed cable. An object nobody declares and a removed
-`gitops` tag are listed as well, but a sync destroys nothing there, so they
-do not change the exit code (`"at_stake"` in the JSON output).
+something a person did. That is not estimated: the detector plans a full
+sync and looks at what it would change (see "What is at stake" below). An
+object nobody declares, a removed `gitops` tag and a value the YAML has no
+word on are listed as well, but a sync destroys nothing there, so they do
+not change the exit code (`"at_stake"` in the JSON output, per finding and
+for the run).
 
 It only reads NetBox. Nothing it does is ever written there.
 
@@ -66,6 +68,44 @@ The change log is kept for 90 days unless NetBox's `CHANGELOG_RETENTION`
 says otherwise. A difference older than that has no author on record and is
 not reported here; `--dry-run --full` still shows it.
 
+## What is at stake: the plan of a sync
+
+Who changed a value comes from the change log. Which declaration an object
+belongs to, and whether a sync would undo the change, come from the sync
+itself: when people changed something, the detector runs a full sync with
+pruning as a dry run (it sends nothing; the client refuses to) and reads its
+plan. The plan holds, for every object the sync looked at, the declared
+object it did so for, and what it would change.
+
+That is used for three things the detector must not work out a second time,
+because a second set of rules can disagree with the first:
+
+- **Identity.** A change in NetBox is matched to the YAML through the object
+  the sync reconciled, by its NetBox ID. A device the YAML has moved to
+  another site, a VLAN that sits in a group, a prefix in a VRF are found the
+  way the sync finds them. Only an object the sync did not look at — one a
+  person renamed or deleted, so that the sync no longer finds it — is
+  matched by the identity it had before the person changed it, taken from
+  the change log.
+- **The exit code.** A finding is at stake exactly when the plan changes,
+  deletes or creates again the object it is about.
+- **Completeness, for every kind of object.** Whatever the plan would set
+  back on an object a person wrote, and no finding covers, is reported with
+  the file and line that declare it: a device type, a module, a power port,
+  a cable. Nothing a sync would undo is left out because the detector has no
+  table for it. A new kind of object in the sync is covered the day it is
+  added.
+
+After `--write`, the sync is planned **again**. Writing what people changed
+into the YAML may only ever make the plan smaller. If the second plan holds a
+change the first did not, or would still set back a value that was written,
+the write did not do what it says: every file is put back and the findings
+are reported as not written, with the reason.
+
+The cost is time: a run in which people changed something takes a full plan,
+and one that writes takes two. A run in which nobody changed anything reads
+the change log and stops.
+
 ## What a difference is
 
 Both sides are compared in the YAML's own terms. The detector reads NetBox
@@ -98,8 +138,11 @@ derived values resolved. On top of that:
 | A declared object deleted | **needs a decision**: remove it from the YAML to keep it deleted, or let the next full sync create it again |
 | The `gitops` tag removed | reported on its own: the object is no longer pruned and `rename_from` no longer finds it until a sync puts the tag back |
 | An object nobody declares | listed as not declared; the `netbox_export` job writes it |
+| An object taken out of the YAML (merged, not applied) and changed by hand since | listed; the deletion is the YAML's word and does not hold up the sync |
 | YAML and NetBox both changed a field | conflict: needs a decision |
-| A cable, a module, a front or rear port, a device type, a power feed | listed as not handled, for a person to look at |
+| A device type, a module, a front or rear port, power, a service: a value a sync would set back | reported with the file and line that declare it, at stake; change the YAML by hand or let the sync revert it |
+| A declared cable pulled by hand | **needs a decision**, with the device that declares the link |
+| A value a sync leaves alone and the YAML has no key for (a cable's label, a device's `comments`) | listed under "no key in the YAML"; nothing at stake |
 
 Every entry by a person ends up in exactly one place of the report — a
 finding, or one of the counts under "Nothing to do for" — so the numbers add
@@ -166,17 +209,21 @@ nothing else.
 
 ## Limits
 
-- Cables, modules, front and rear ports, device types and power are
-  reported, not written.
+- Written into the YAML: sites, racks, roles, platforms, tenants and their
+  groups, tags, custom field definitions, VRFs, route targets, RIRs,
+  aggregates, ASNs, VLAN groups, VLANs, prefixes, IP ranges, IP addresses,
+  cluster types, groups and clusters, devices and virtual machines with
+  their interfaces and addresses. Everything else the sync manages (device
+  and module types, modules, ports, power, cables, services) is reported
+  with its file when a sync would undo the change, not written.
 - A renamed device changes its `name`; entries that refer to it
   (`peer_device`, `parent_device`, a VM's `node`) are not rewritten. The
   check after the write catches a reference that no longer resolves.
 - An object NetBox holds in a form the YAML cannot carry (see the warnings
   of `export`: a global address inside a VRF's prefix, a VLAN of another
   site on an interface) is reported as not handled.
-- Something the detector does not write and a person deleted (a cable) stays
-  listed until its change log entry is older than the window; pass `--since`
-  to cut it off. It does not change the exit code. Made and removed again by
-  hand is not listed at all.
+- A hand-made cable is listed as long as its change log entry is inside the
+  window; it does not change the exit code. Made and removed again by hand
+  is not listed at all.
 - A change without an author on record — older than the change log, or made
   before the first sync — is not drift here. Use `--dry-run --full`.

@@ -310,13 +310,15 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 		}
 	}
 
-	if c.readOnly && method != "GET" && method != "OPTIONS" {
-		return nil, fmt.Errorf("refusing %s %s: this run only reads NetBox", method, path)
-	}
-
 	if c.dryRun && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE") {
 		c.logger.DryRun(method, path)
 		return Object{"id": 0}, nil
+	}
+
+	// After the dry-run answer: a planning client that is also read-only
+	// plans its writes, and whatever would really be sent is refused.
+	if c.readOnly && method != "GET" && method != "OPTIONS" {
+		return nil, fmt.Errorf("refusing %s %s: this run only reads NetBox", method, path)
 	}
 
 	statusCode, respBody, err := c.doWithRetry(method, requestURL, jsonBody)
@@ -458,7 +460,7 @@ func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]inte
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
-			Object: fmt.Sprintf("id=%d", id), Fields: data,
+			Object: fmt.Sprintf("id=%d", id), Fields: data, ID: id,
 		})
 	}
 	return err
@@ -478,7 +480,7 @@ func (c *NetBoxClient) Delete(app, endpoint string, id int) error {
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionDelete, App: app, Endpoint: endpoint,
-			Object: fmt.Sprintf("id=%d", id),
+			Object: fmt.Sprintf("id=%d", id), ID: id,
 		})
 	}
 	return err
@@ -528,7 +530,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		}
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionCreate, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup), Fields: payload,
+			Object: c.formatLookup(lookup), Fields: payload, Lookup: lookup,
 		})
 		c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
 		return obj, nil
@@ -565,17 +567,27 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
 			Object: c.formatLookup(lookup), Fields: changes,
+			ID: objID, Lookup: lookup, Before: valuesOf(obj, changes),
 		})
 		c.logger.Success("  ✓ Update complete")
 	} else {
 		c.logger.Debug("  = No changes for %s (ID: %d)", endpoint, objID)
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUnchanged, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup),
+			Object: c.formatLookup(lookup), ID: objID, Lookup: lookup,
 		})
 	}
 
 	return obj, nil
+}
+
+// valuesOf returns what an object holds in each of the given fields.
+func valuesOf(obj Object, fields map[string]interface{}) map[string]interface{} {
+	out := make(map[string]interface{}, len(fields))
+	for key := range fields {
+		out[key] = obj[key]
+	}
+	return out
 }
 
 // clearHalfAssignments adds to changes the clearing of every generic

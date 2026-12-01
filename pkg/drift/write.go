@@ -70,7 +70,7 @@ func Write(rep *Report, opts WriteOptions) error {
 		if err != nil {
 			return fmt.Errorf("the data directory does not load, so nothing was written: %w", err)
 		}
-		before = indexDataset(ds)
+		before = indexDataset(ds, nil)
 	}
 
 	for _, file := range files {
@@ -172,6 +172,17 @@ func alone(rep *Report, file string, content []byte, findings []int, before map[
 		}
 	}
 	return good, nil
+}
+
+// Withdraw marks every written finding as not written, with the reason: the
+// caller put the files back.
+func (r *Report) Withdraw(reason string) {
+	for i := range r.Findings {
+		if f := &r.Findings[i]; f.Written {
+			f.Written = false
+			f.NotWritten = reason
+		}
+	}
 }
 
 func markWritten(rep *Report, applied []int, lines map[int]int) {
@@ -332,7 +343,9 @@ func applyEdit(file, text string, item int, e *edit, defaults map[string]*yaml.N
 			// writes, so it is copied, with the new value, rather than
 			// losing the defaults' other keys.
 			m := map[string]interface{}{}
-			if node := defaults[e.sub]; node != nil && e.list == "" {
+			// `power` is the exception: the loader merges it field by field,
+			// so the object writes only what differs.
+			if node := defaults[e.sub]; node != nil && e.list == "" && e.sub != "power" {
 				if err := node.Decode(&m); err != nil || m == nil {
 					return "", fmt.Errorf("the file's default %s is not a mapping; change it by hand", e.sub)
 				}
@@ -498,7 +511,7 @@ func verify(rep *Report, file, text string, applied []int, lines map[int]int, ed
 	if err != nil {
 		return nil, nil, fmt.Sprintf("with this change the repository no longer loads (%v)", firstLine(err.Error()))
 	}
-	after := indexDataset(ds)
+	after := indexDataset(ds, nil)
 	items, _, err := fileItems(file, text)
 	if err != nil {
 		return nil, nil, err.Error()

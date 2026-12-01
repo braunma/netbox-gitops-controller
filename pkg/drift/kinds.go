@@ -79,6 +79,12 @@ func text(m map[string]interface{}, key string) string {
 		return v
 	case nil:
 		return ""
+	case float64:
+		// A whole number is a number, not 4.2e+09: an ASN, a VLAN ID.
+		if v == float64(int64(v)) {
+			return strconv.FormatInt(int64(v), 10)
+		}
+		return fmt.Sprint(v)
 	default:
 		return fmt.Sprint(v)
 	}
@@ -198,9 +204,9 @@ var kinds = []*kind{
 		// The reconciler finds a prefix by its CIDR and VRF: the same CIDR
 		// in two VRFs is two objects.
 		key: func(d *detector, data map[string]interface{}) string {
-			return d.ref("ipam/vrfs", data["vrf"], "name") + "/" + text(data, "prefix")
+			return scopedKey(d.ref("ipam/vrfs", data["vrf"], "name"), text(data, "prefix"))
 		},
-		mapKey: func(m map[string]interface{}) string { return text(m, "vrf") + "/" + text(m, "prefix") },
+		mapKey: func(m map[string]interface{}) string { return scopedKey(text(m, "vrf"), text(m, "prefix")) },
 		list:   func(ds *loader.Dataset) []interface{} { return each(ds.Prefixes) },
 		fields: map[string][]string{"scope_id": {"site"}, "scope_type": {"site"}},
 		keys:   modelKeys(models.Prefix{}),
@@ -208,11 +214,54 @@ var kinds = []*kind{
 	{
 		typ: "ipam.ipaddress", label: "IP address", endpoint: "ipam/ip-addresses",
 		key: func(d *detector, data map[string]interface{}) string {
-			return d.ref("ipam/vrfs", data["vrf"], "name") + "/" + text(data, "address")
+			return scopedKey(d.ref("ipam/vrfs", data["vrf"], "name"), text(data, "address"))
 		},
-		mapKey: func(m map[string]interface{}) string { return text(m, "vrf") + "/" + text(m, "address") },
+		mapKey: func(m map[string]interface{}) string { return scopedKey(text(m, "vrf"), text(m, "address")) },
 		list:   func(ds *loader.Dataset) []interface{} { return each(ds.IPAddresses) },
 		keys:   modelKeys(models.IPAddress{}),
+	},
+	{
+		typ: "ipam.rir", label: "RIR", endpoint: "ipam/rirs",
+		key: slugKey, mapKey: bySlug,
+		list: func(ds *loader.Dataset) []interface{} { return each(ds.RIRs) },
+		keys: modelKeys(models.RIR{}),
+	},
+	{
+		typ: "ipam.routetarget", label: "route target", endpoint: "ipam/route-targets",
+		key: nameKey, mapKey: byName,
+		list: func(ds *loader.Dataset) []interface{} { return each(ds.RouteTargets) },
+		keys: modelKeys(models.RouteTarget{}),
+	},
+	{
+		typ: "ipam.aggregate", label: "aggregate", endpoint: "ipam/aggregates",
+		key:    func(d *detector, data map[string]interface{}) string { return text(data, "prefix") },
+		mapKey: func(m map[string]interface{}) string { return text(m, "prefix") },
+		list:   func(ds *loader.Dataset) []interface{} { return each(ds.Aggregates) },
+		keys:   modelKeys(models.Aggregate{}),
+	},
+	{
+		typ: "ipam.asn", label: "ASN", endpoint: "ipam/asns",
+		key:    func(d *detector, data map[string]interface{}) string { return text(data, "asn") },
+		mapKey: func(m map[string]interface{}) string { return text(m, "asn") },
+		list:   func(ds *loader.Dataset) []interface{} { return each(ds.ASNs) },
+		keys:   modelKeys(models.ASN{}),
+	},
+	{
+		typ: "ipam.iprange", label: "IP range", endpoint: "ipam/ip-ranges",
+		key: func(d *detector, data map[string]interface{}) string {
+			return scopedKey(d.ref("ipam/vrfs", data["vrf"], "name"), text(data, "start_address")+"-"+text(data, "end_address"))
+		},
+		mapKey: func(m map[string]interface{}) string {
+			return scopedKey(text(m, "vrf"), text(m, "start_address")+"-"+text(m, "end_address"))
+		},
+		list: func(ds *loader.Dataset) []interface{} { return each(ds.IPRanges) },
+		keys: modelKeys(models.IPRange{}),
+	},
+	{
+		typ: "extras.customfield", label: "custom field", endpoint: "extras/custom-fields",
+		key: nameKey, mapKey: byName,
+		list: func(ds *loader.Dataset) []interface{} { return each(ds.CustomFields) },
+		keys: modelKeys(models.CustomField{}),
 	},
 	{
 		typ: "virtualization.clustertype", label: "cluster type", endpoint: "virtualization/cluster-types",
@@ -318,4 +367,13 @@ func vlanKey(site, group, vid string) string {
 		return site + "/" + vid
 	}
 	return site + "/" + group + "/" + vid
+}
+
+// scopedKey joins an identity with the VRF it is unique within; in the
+// global table it stands alone.
+func scopedKey(vrf, name string) string {
+	if vrf == "" {
+		return name
+	}
+	return vrf + "/" + name
 }

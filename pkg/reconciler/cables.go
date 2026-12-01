@@ -320,6 +320,12 @@ func (cr *CableReconciler) createCable(aEnd, bEnd *CableEndpoint, link *models.L
 	if cr.client.IsDryRun() {
 		cr.logger.DryRun("CREATE", "Cable: %s[%s] <-> %s[%s]",
 			aEnd.DeviceName, aEnd.PortName, bEnd.DeviceName, bEnd.PortName)
+		// The plan counts the cable like everything else an apply creates.
+		cr.client.Recorder().Record(client.ChangeRecord{
+			Action: client.ActionCreate, App: "dcim", Endpoint: "cables",
+			Object: fmt.Sprintf("%s[%s] <-> %s[%s]", aEnd.DeviceName, aEnd.PortName, bEnd.DeviceName, bEnd.PortName),
+			Fields: payload,
+		})
 		return nil
 	}
 
@@ -402,12 +408,26 @@ func (cr *CableReconciler) updateCable(cable client.Object, link *models.LinkCon
 		updates["length_unit"] = link.LengthUnit
 	}
 
+	// Only what differs is sent, and planned: a cable that already is as
+	// declared is not a change.
+	before := map[string]interface{}{}
+	for key, want := range updates {
+		if sameCableValue(cable[key], want) {
+			delete(updates, key)
+			continue
+		}
+		before[key] = cable[key]
+	}
 	if len(updates) == 0 {
 		return nil
 	}
 
 	if cr.client.IsDryRun() {
 		cr.logger.DryRun("UPDATE", "Cable ID %d with %v", cableID, updates)
+		cr.client.Recorder().Record(client.ChangeRecord{
+			Action: client.ActionUpdate, App: "dcim", Endpoint: "cables",
+			Object: fmt.Sprintf("id=%d", cableID), Fields: updates, ID: cableID, Before: before,
+		})
 		return nil
 	}
 
@@ -494,6 +514,7 @@ func (cr *CableReconciler) checkAndCleanLocalPort(aEnd, bEnd *CableEndpoint) (bo
 		cr.logger.Success("│ Deleted wrong cable on local port")
 	} else {
 		cr.logger.DryRun("DELETE", "Wrong cable ID %d on local port", cableID)
+		cr.recordPlannedDelete(cableID)
 	}
 
 	return false, nil
@@ -593,6 +614,7 @@ func (cr *CableReconciler) checkAndCleanPeerPort(aEnd, bEnd *CableEndpoint, link
 		cr.logger.Success("│ Deleted blocking cable")
 	} else {
 		cr.logger.DryRun("DELETE", "Blocking cable ID %d", cableID)
+		cr.recordPlannedDelete(cableID)
 	}
 
 	return false, nil
@@ -623,4 +645,42 @@ func (cr *CableReconciler) cableConnectsTo(cable client.Object, targetObjectID i
 	}
 
 	return false
+}
+
+// recordPlannedDelete puts into the plan a cable a dry run would delete.
+func (cr *CableReconciler) recordPlannedDelete(cableID int) {
+	cr.client.Recorder().Record(client.ChangeRecord{
+		Action: client.ActionDelete, App: "dcim", Endpoint: "cables",
+		Object: fmt.Sprintf("id=%d", cableID), ID: cableID,
+	})
+}
+
+// sameCableValue compares what NetBox holds in a cable attribute with what
+// the YAML declares for it. NetBox returns a choice as {value, label}, and a
+// number as a float; an unset attribute as null or "".
+func sameCableValue(have, want interface{}) bool {
+	if m, ok := have.(map[string]interface{}); ok {
+		have = m["value"]
+	}
+	if have == nil {
+		have = ""
+	}
+	a, aNum := cableNumber(have)
+	b, bNum := cableNumber(want)
+	if aNum && bNum {
+		return a == b
+	}
+	return fmt.Sprint(have) == fmt.Sprint(want)
+}
+
+func cableNumber(v interface{}) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	}
+	return 0, false
 }

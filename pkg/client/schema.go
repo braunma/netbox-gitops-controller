@@ -23,6 +23,16 @@ type EndpointSchema struct {
 	MaxLength map[string]int
 	// Required lists the fields the endpoint will not accept a POST without.
 	Required map[string]bool
+	// Fields lists every field the endpoint takes. Empty when the instance
+	// did not say (a token that may not add objects is told nothing).
+	Fields map[string]bool
+}
+
+// Lacks reports whether the endpoint is known not to take a field: the
+// instance listed its fields and this one is not among them. An instance
+// that listed none lacks nothing, as far as anyone can tell.
+func (s EndpointSchema) Lacks(field string) bool {
+	return len(s.Fields) > 0 && !s.Fields[field]
 }
 
 // Allows reports whether value is one of the field's choices. A field this
@@ -94,6 +104,7 @@ func parseEndpointSchema(raw Object) EndpointSchema {
 		Choices:   make(map[string][]string),
 		MaxLength: make(map[string]int),
 		Required:  make(map[string]bool),
+		Fields:    make(map[string]bool),
 	}
 
 	actions, ok := raw["actions"].(map[string]interface{})
@@ -106,6 +117,7 @@ func parseEndpointSchema(raw Object) EndpointSchema {
 	}
 
 	for field, spec := range post {
+		schema.Fields[field] = true
 		details, ok := spec.(map[string]interface{})
 		if !ok {
 			continue

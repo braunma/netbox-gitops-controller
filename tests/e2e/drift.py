@@ -463,7 +463,7 @@ def direction():
     api("PATCH", f"dcim/devices/{d}/", {"asset_tag": "ROBOT-1"}, who="robot")
     settle()
     code, report, _ = drift()
-    expect("another account's edit is drift by default", code == 2 and find(report, field="asset_tag"), describe(report))
+    expect("another account's edit is drift by default", report["drift"] and find(report, field="asset_tag"), describe(report))
     code, report, _ = drift("--ignore-user", ROBOT)
     expect("--ignore-user takes automation out", code == 0 and report["automation_entries"] >= 1, describe(report))
     code, report, _ = drift("--controller-user", f"{me()},{ROBOT}")
@@ -570,7 +570,7 @@ def field_edits():
         ("VLAN", "berlin-dc/100", "", "description"),
         ("VLAN", "berlin-dc/100", "", "status"),
         ("site", "berlin-dc", "", "description"),
-        ("prefix", "10.0.100.0/24", "", "description"),
+        ("prefix", "Management/10.0.100.0/24", "", "description"),
         ("virtual machine", "web-01", "", "vcpus"),
         ("virtual machine", "web-01", "", "status"),
         ("virtual machine", "web-01", "interface eth0", "mtu"),
@@ -582,6 +582,16 @@ def field_edits():
         expect(f"reported: {w[1]} {w[2]} {w[3]}".replace("  ", " "), w in got, describe(report))
     extra = got - set(want)
     expect("nothing else is reported", not extra and len(report["findings"]) == len(want), f"extra: {sorted(extra)} / {describe(report)}")
+    # What is at stake is what the plan of a sync would change: a value the
+    # YAML holds is, a value on something the YAML says nothing about is not.
+    stake = {(f["object"], f.get("entry", ""), f.get("field", "")): f["at_stake"] for f in report["findings"]}
+    expect("a value the YAML declares differently is at stake, exit 2",
+           code == 2 and stake.get(("berlin-dc/example-server-01", "", "status"))
+           and stake.get(("berlin-dc/100", "", "description"))
+           and stake.get(("berlin-dc/drift-sw-01", "interface GigabitEthernet1/0/3", "description")), str(stake))
+    expect("a value on a port the YAML does not write is found and is not at stake",
+           stake.get(("berlin-dc/drift-sw-01", "interface GigabitEthernet1/0/20", "description")) is False
+           and stake.get(("berlin-dc/example-server-02", "interface eth1", "mode")) is False, str(stake))
 
     record_and_converge("field edits")
 
@@ -748,6 +758,66 @@ def identity():
            not find(report, kind="cable"), describe(report))
 
 
+def every_kind():
+    """What the sync manages and the older tables did not know: the plan of
+    a sync says what is at stake for any kind of object."""
+    section("every kind the sync manages")
+    edits = [
+        ("aggregate", "ipam/aggregates/"), ("ASN", "ipam/asns/"), ("RIR", "ipam/rirs/"),
+        ("route target", "ipam/route-targets/"), ("IP range", "ipam/ip-ranges/"),
+        ("custom field", "extras/custom-fields/"),
+    ]
+    for kind, path in edits:
+        person("PATCH", f"{path}{listing(path)[0]['id']}/", {"description": f"{kind}, by hand"})
+    settle()
+    code, report, _ = drift()
+    for kind, _ in edits:
+        f = find(report, kind=kind, field="description", **{"class": "changed"})
+        expect(f"a {kind} changed by hand is found, with its file, and is at stake",
+               len(f) == 1 and f[0]["at_stake"] and f[0].get("file"), describe(report))
+    record_and_converge("other definitions")
+
+    # A device type has no writer: the plan says a sync would set it back,
+    # so it is reported with the file that declares it.
+    dt = nbid("dcim/device-types/?slug=drift-switch-48")
+    depth = api("GET", f"dcim/device-types/{dt}/")["is_full_depth"]
+    person("PATCH", f"dcim/device-types/{dt}/", {"is_full_depth": not depth})
+    settle()
+    code, report, _ = drift("--write")
+    f = find(report, kind="devicetype")
+    expect("a kind without a writer is reported with its file and is at stake, exit 2",
+           code == 2 and len(f) == 1 and f[0]["at_stake"] and f[0].get("file", "").endswith("drift-switch.yaml")
+           and "is_full_depth" in f[0].get("note", ""), describe(report) + " / " + json.dumps(f)[:300])
+    expect("and nothing is written for it", not git("status", "--porcelain"), git("status", "--porcelain"))
+    apply()
+    settle()
+    code, report, _ = drift()
+    expect("once the sync set it back it is settled", code == 0 and not find(report, kind="devicetype"), describe(report))
+
+    # A declared cable: an attribute the YAML does not declare is left alone
+    # by a sync; the cable pulled is created again by one.
+    port = iface("example-server-01", "eth1")
+    cable = api("GET", f"dcim/interfaces/{port}/")["cable"]
+    person("PATCH", f"dcim/cables/{cable['id']}/", {"label": "patched by hand"})
+    settle()
+    code, report, _ = drift()
+    expect("a cable attribute the YAML has no word on: listed, nothing at stake, exit 0",
+           code == 0 and not report["at_stake"] and any("cable" in n and "label" in n for n in report["not_carried"]),
+           describe(report) + " / " + str(report["not_carried"]))
+    person("DELETE", f"dcim/cables/{cable['id']}/")
+    settle()
+    code, report, _ = drift()
+    f = find(report, kind="cable", **{"class": "deleted"})
+    expect("a declared cable pulled by hand: needs a decision, with the file that declares it, exit 2",
+           code == 2 and len(f) == 1 and f[0]["at_stake"] and f[0].get("file", "").endswith("servers.yaml")
+           and "example-server-01" in f[0]["object"], describe(report) + " / " + json.dumps(f)[:300])
+    apply()
+    settle()
+    code, report, _ = drift()
+    expect("once the sync created the cable again it is settled",
+           code == 0 and not find(report, kind="cable", **{"class": "deleted"}), describe(report))
+
+
 def bulk():
     section("bulk edit")
     d = dev("drift-sw-01")
@@ -777,6 +847,7 @@ def main():
     field_edits()
     addresses()
     identity()
+    every_kind()
     bulk()
     failures_are_loud()
     print(f"\n{checks - failures} of {checks} checks passed")

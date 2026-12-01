@@ -40,6 +40,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 		}
 
 		if _, err := ensure(vr.client, "virtualization", "cluster-types", ensureSpec{
+			subject:     ct,
 			kind:        "cluster type",
 			name:        ct.Name,
 			lookup:      map[string]interface{}{"slug": ct.Slug},
@@ -74,6 +75,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.Clus
 		}
 
 		if _, err := ensure(vr.client, "virtualization", "cluster-groups", ensureSpec{
+			subject:     cg,
 			kind:        "cluster group",
 			name:        cg.Name,
 			lookup:      map[string]interface{}{"slug": cg.Slug},
@@ -142,6 +144,7 @@ func (vr *VirtualizationReconciler) ReconcileClusters(clusters []*models.Cluster
 		setTenant(vr.client, payload, cl.Tenant, "cluster", cl.Name)
 
 		if _, err := ensure(vr.client, "virtualization", "clusters", ensureSpec{
+			subject:     cl,
 			kind:        "cluster",
 			name:        cl.Name,
 			lookup:      map[string]interface{}{"name": cl.Name},
@@ -169,7 +172,11 @@ func (vr *VirtualizationReconciler) ReconcileClusters(clusters []*models.Cluster
 func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	vr.logger.Info("Reconciling %d virtual machines...", len(vms))
 
+	// Everything recorded while a VM is reconciled (its interfaces, their
+	// addresses) is recorded for that VM.
+	defer vr.client.Recorder().SetSubject(nil)
 	for _, vm := range vms {
+		vr.client.Recorder().SetSubject(vm)
 		payload := map[string]interface{}{"name": vm.Name}
 		if vm.Status != "" {
 			payload["status"] = vm.Status
@@ -253,6 +260,7 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		}
 
 		vmID, err := ensure(vr.client, "virtualization", "virtual-machines", ensureSpec{
+			subject:     vm,
 			kind:        "VM",
 			name:        vm.Name,
 			lookup:      lookup,
