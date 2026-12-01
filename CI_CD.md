@@ -18,7 +18,7 @@ NetBox only through the GitLab `apply` stage.
 
 The `propose` stage holds the manual jobs that write YAML for you and open
 it as a merge request (`netbox_export`, `psu_defaults`, `rack_defaults`,
-`tidy_imports`, `idrac_scan`, `collect_proxmox`). Nothing they write
+`tidy_imports`, `idrac_scan`, `collect_proxmox`, `netbox_drift`). Nothing they write
 reaches NetBox before the merge request is merged and applied; `idrac_scan`
 is the one that also writes to NetBox directly, as every scan does.
 
@@ -43,6 +43,7 @@ is the one that also writes to NetBox directly, as every scan does.
 | propose | `collect_proxmox` | default branch | manual | `./netbox-gitops collect`: reads the collect sources in `collectors.yaml` (Proxmox, then dns), writes what the YAML lacks, pushes `chore/collect-<pipeline>` and opens a merge request. Writes no NetBox. See [docs/INGEST.md](docs/INGEST.md). |
 | propose | `rack_defaults` | default branch | manual | `./netbox-gitops psu --write`, then `./netbox-gitops rackpower --watts $RACK_FEED_WATTS --draw-percent $RACK_DRAW_PERCENT --write`, both against a fresh clone of the community library: the PSUs the devices lack, a `power:` block on the racks without one, `power.feeds` on the devices with PSUs, and a draw on every device on a feed that no scan source reaches. Pushes `chore/rack-power-<pipeline>` and opens one merge request. Reads the YAML and the library only. See [Declaring rack power](#declaring-rack-power). |
 | propose | `tidy_imports` | default branch | manual | `./netbox-gitops tidy`: sorts the `imported*.yaml` files and `imported/` folders of an earlier export into the repository's layout, pushes `chore/tidy-imports-<pipeline>` and opens a merge request. Reads the YAML only; fails, and pushes nothing, unless the same objects are declared afterwards. See [ADOPTING.md](docs/ADOPTING.md). |
+| propose | `netbox_drift` | default branch: **manual**; scheduled pipeline: auto, before the full plan and apply | — | `./netbox-gitops drift --write`: finds what people changed in NetBox by hand (from NetBox's change log, so a YAML change that is not applied yet is never taken for it), writes it into the YAML and keeps **one** branch and merge request, `chore/netbox-drift`: rebuilt on every run, deleted (and the merge request closed) when nothing is left. Reads NetBox only. With `NETBOX_SCHEDULED_APPLY="true"` it fails on drift and so stops the automatic `go_apply_full`, which would revert the edits. See [DRIFT.md](docs/DRIFT.md). |
 
 ## Variables
 
@@ -75,7 +76,10 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `SCAN_DRY_RUN` | `false` | Exactly `"true"` makes `idrac_scan` write nothing to NetBox: the measured draw only goes into the merge request. |
 | `COLLECT_SOURCES` | `""` | Collect sources `collect_proxmox` reads, comma-separated, as named in `collectors.yaml`. Empty: every collect source. Each source's token is the CI variable its `token_env` names (e.g. `PROXMOX_TOKEN`: `user@realm!tokenid=secret`, `PVEAuditor` on `/` is enough); mask it. |
 | `DNS_REPO_URL`, `DNS_REPO_PATH`, `DNS_REPO_REF`, `DNS_REPO_TOKEN`, `DNS_REPO_USER` | unset, —, `main`, `CI_JOB_TOKEN`, `gitlab-ci-token` | For a dns source whose records live in another repository: `collect_proxmox` clones only `DNS_REPO_PATH` from `DNS_REPO_URL` at `DNS_REPO_REF` and exports its path as `DNS_SOURCE_FILE`; point the source's `path` at `${DNS_SOURCE_FILE}`. `DNS_REPO_TOKEN` needs `read_repository`; mask it. |
-| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults`, `tidy_imports`, `idrac_scan` and `collect_proxmox`: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
+| `NETBOX_GITOPS_USER` | unset | NetBox account(s) the sync runs as, comma-separated, for `netbox_drift`. Unset, the job finds it by itself (whoever wrote the tag `gitops-state`). Set it where people also run a sync under their own account. |
+| `NETBOX_DRIFT_IGNORE_USERS` | unset | Accounts of other automation whose changes `netbox_drift` does not take for a person's, comma-separated. |
+| `NETBOX_DRIFT_SINCE` | unset | How far back `netbox_drift` reads the change log: `30d` or a date. Unset: everything NetBox kept. |
+| `GITOPS_PUSH_TOKEN` | — | Required by `netbox_export`, `psu_defaults`, `rack_defaults`, `tidy_imports`, `idrac_scan`, `collect_proxmox` and `netbox_drift`: a project access token with `write_repository` and `api` scope, so they can push a branch and open a merge request. Mask it. |
 | `GITOPS_PUSH_USER` | `gitlab-ci-token` | The user name the propose jobs push with, alongside `GITOPS_PUSH_TOKEN`. Any non-empty name works for a project access token. |
 | `GITOPS_BOT_NAME`, `GITOPS_BOT_EMAIL` | `NetBox GitOps`, `gitops-bot@example.com` | Author of the propose jobs' commits. Set an address of your domain, e.g. the token's bot user's, so the commits are attributed. |
 | `GITOPS_MR_TARGET` | the default branch | The branch the propose jobs' merge requests go into. |

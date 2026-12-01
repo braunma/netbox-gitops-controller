@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -215,6 +216,17 @@ func (e *exporter) addNodes(p, kind string, entries []*yaml.Node) {
 	}
 	e.files[p].entries = append(e.files[p].entries, entries...)
 	e.res.Exported[kind] += len(entries)
+	if e.opts.Keep {
+		if e.res.Objects == nil {
+			e.res.Objects = map[string][]map[string]interface{}{}
+		}
+		for _, entry := range entries {
+			var m map[string]interface{}
+			if err := entry.Decode(&m); err == nil {
+				e.res.Objects[kind] = append(e.res.Objects[kind], m)
+			}
+		}
+	}
 }
 
 // finish renders the files that were added.
@@ -559,4 +571,42 @@ func entryName(entry *yaml.Node) string {
 		}
 	}
 	return "an exported object"
+}
+
+// Canonical returns a model (a *models.DeviceConfig, a *models.VLAN, ...) as
+// the mapping its YAML entry decodes to, with the short key names an export
+// writes (site, role, rack). An exported object and a loaded one compared in
+// this form differ only where their values do.
+func Canonical(model interface{}) (map[string]interface{}, error) {
+	var node yaml.Node
+	if err := node.Encode(model); err != nil {
+		return nil, err
+	}
+	shortKeys(&node)
+	var m map[string]interface{}
+	if err := node.Decode(&m); err != nil {
+		return nil, err
+	}
+	return m, nil
+}
+
+// ShortKey returns the short form of a model key (site_slug -> site), or the
+// key itself when it has none, and LongKey the reverse.
+func ShortKey(key string) string {
+	if short, ok := shortNames[key]; ok {
+		return short
+	}
+	return key
+}
+
+// LongKeys returns the canonical keys a short key may stand for.
+func LongKeys(short string) []string {
+	var out []string
+	for long, s := range shortNames {
+		if s == short {
+			out = append(out, long)
+		}
+	}
+	sort.Strings(out)
+	return out
 }

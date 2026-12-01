@@ -24,14 +24,16 @@ import (
 
 // NetBoxClient handles all NetBox API operations
 type NetBoxClient struct {
-	baseURL      string
-	token        string
-	httpClient   *http.Client
-	cache        *CacheManager
-	tagManager   *TagManager
-	logger       *utils.Logger
-	recorder     *ChangeRecorder
-	dryRun       bool
+	baseURL    string
+	token      string
+	httpClient *http.Client
+	cache      *CacheManager
+	tagManager *TagManager
+	logger     *utils.Logger
+	recorder   *ChangeRecorder
+	dryRun     bool
+	// readOnly refuses every request but a read (see SetReadOnly).
+	readOnly     bool
 	managedTagID int
 	// managedTagMissing is set by a dry run that found no managed tag in
 	// NetBox: nothing can carry it, so there is nothing to prune.
@@ -308,6 +310,10 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 		}
 	}
 
+	if c.readOnly && method != "GET" && method != "OPTIONS" {
+		return nil, fmt.Errorf("refusing %s %s: this run only reads NetBox", method, path)
+	}
+
 	if c.dryRun && (method == "POST" || method == "PATCH" || method == "PUT" || method == "DELETE") {
 		c.logger.DryRun(method, path)
 		return Object{"id": 0}, nil
@@ -355,6 +361,12 @@ func (c *NetBoxClient) List(path string, filters map[string]interface{}) ([]Obje
 		if ids, ok := v.([]int); ok {
 			for _, id := range ids {
 				queryParams.Add(k, strconv.Itoa(id))
+			}
+			continue
+		}
+		if values, ok := v.([]string); ok {
+			for _, value := range values {
+				queryParams.Add(k, value)
 			}
 			continue
 		}

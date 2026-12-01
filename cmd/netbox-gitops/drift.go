@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/spf13/cobra"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/drift"
+	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
+	"github.com/braunma/netbox-gitops-controller/pkg/loader"
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
+)
+
+var (
+	driftWrite       bool
+	driftSince       string
+	driftControllers []string
+	driftIgnoreUsers []string
+	driftOutput      string
+	driftSummary     string
+	driftExitcode    bool
+	driftVerbose     bool
+)
+
+func newDriftCommand() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "drift",
+		Short: "Find what was changed in NetBox by hand, and write it into the YAML",
+		Long: `Reads NetBox's change log for what people (anyone but the controller's
+account) changed, and reports every change the YAML does not hold yet.
+
+A change counts when a person was the last to write the field, the value is
+still different from where they started, and the YAML says something else. A
+YAML change that is merged and not applied yet is therefore not drift: the
+last one to write that field in NetBox was the controller.
+
+With --write the changes are written into the files that declare the objects,
+each value in place, and every edited file is loaded back and checked. Review
+them as a merge request; nothing is ever written to NetBox.
+
+The controller's account is found by itself (it is whoever writes the tag
+` + "`gitops-state`" + ` at the end of a sync). Name it with --controller-user or
+NETBOX_GITOPS_USER where that is not enough.`,
+		SilenceUsage: true,
+		RunE:         runDrift,
+	}
+	cmd.Flags().BoolVar(&driftWrite, "write", false, "Write the changes into the files of the data directory")
+	cmd.Flags().StringVar(&driftSince, "since", "", "How far back to read the change log: a number of days (\"30d\") or a date (\"2026-11-01\"). Default: $NETBOX_DRIFT_SINCE, else everything NetBox kept")
+	cmd.Flags().StringSliceVar(&driftControllers, "controller-user", nil, "NetBox account(s) the sync runs as (default: $NETBOX_GITOPS_USER, else whoever wrote the sync state tag)")
+	cmd.Flags().StringSliceVar(&driftIgnoreUsers, "ignore-user", nil, "NetBox account(s) of other automation whose changes are not a person's (default: $NETBOX_DRIFT_IGNORE_USERS)")
+	cmd.Flags().StringVar(&driftOutput, "output", "text", "Output format: 'text' or 'json'")
+	cmd.Flags().StringVar(&driftSummary, "summary", "", "Also write the report as Markdown to this file (the description of the merge request)")
+	cmd.Flags().BoolVar(&driftVerbose, "verbose", false, "Also print what is being read from NetBox")
+	cmd.Flags().BoolVar(&driftExitcode, "detailed-exitcode", false, "Exit with code 2 when a full sync would undo something changed by hand; 0 means it would not")
+	return cmd
+}
+
+// listFromEnv returns a flag's values, or the comma-separated values of an
+// environment variable when the flag was not given.
+func listFromEnv(flag []string, env string) []string {
+	if len(flag) > 0 {
+		return flag
+	}
+	var out []string
+	for _, v := range strings.Split(os.Getenv(env), ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// parseSince reads --since: "30d", "30" (days) or a date.
+func parseSince(value string, now time.Time) (time.Time, error) {
+	value = strings.TrimSpace(value)
+	if value == "" {
+		return time.Time{}, nil
+	}
+	if days, err := strconv.Atoi(strings.TrimSuffix(value, "d")); err == nil && days > 0 {
+		return now.AddDate(0, 0, -days), nil
+	}
+	for _, layout := range []string{"2006-01-02", time.RFC3339} {
+		if t, err := time.Parse(layout, value); err == nil {
+			return t, nil
+		}
+	}
+	return time.Time{}, fmt.Errorf("--since %q is neither a number of days (\"30d\") nor a date (\"2026-11-01\")", value)
+}
+
+func runDrift(cmd *cobra.Command, args []string) error {
+	if driftOutput != "text" && driftOutput != "json" {
+		return fmt.Errorf("invalid --output format %q (supported: text, json)", driftOutput)
+	}
+	if driftOutput == "json" {
+		utils.SetDefaultOutput(os.Stderr)
+	}
+	utils.SetVerbose(driftVerbose)
+	logger := utils.NewLogger(false)
+
+	if err := loadConfigFile(configFile, cmd.Flags().Changed("config"), logger); err != nil {
+		logger.Error("Failed to read the configuration file", err)
+		return err
+	}
+	now := time.Now().UTC()
+	sinceValue := driftSince
+	if sinceValue == "" {
+		sinceValue = os.Getenv("NETBOX_DRIFT_SINCE")
+	}
+	since, err := parseSince(sinceValue, now)
+	if err != nil {
+		logger.Error("Invalid --since", err)
+		return err
+	}
+
+	netboxURL := os.Getenv("NETBOX_URL")
+	netboxToken := os.Getenv("NETBOX_TOKEN")
+	if netboxURL == "" || netboxToken == "" {
+		logger.Error(fmt.Sprintf(
+			"NETBOX_URL and NETBOX_TOKEN must be set — export them, or put them in %s (copy .env.example)",
+			configFile), nil)
+		return fmt.Errorf("missing required configuration: NETBOX_URL and NETBOX_TOKEN")
+	}
+
+	load := func() (*loader.Dataset, error) {
+		patterns, err := resolveIgnorePatterns()
+		if err != nil {
+			return nil, err
+		}
+		dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
+		dl.SetIgnorePatterns(patterns)
+		ds, err := dl.LoadDataset(loader.DatasetOptions{
+			DeviceTypeLibrary: resolveDeviceTypeLibrary(),
+			ModuleTypeLibrary: resolveModuleTypeLibrary(),
+		})
+		if err != nil {
+			return nil, err
+		}
+		return &ds, nil
+	}
+	head, err := load()
+	if err != nil {
+		return reportLoadProblems(logger, err, "drift cannot be detected against YAML that does not load")
+	}
+	patterns, _ := resolveIgnorePatterns()
+
+	// A dry-run client answers a write as if it had happened; a read-only
+	// one refuses it. Detection must not be able to write at all.
+	c, err := client.NewClient(netboxURL, netboxToken, true)
+	if err != nil {
+		logger.Error("Failed to initialize NetBox client", err)
+		return err
+	}
+	c.SetReadOnly()
+	if err := c.CheckVersion(); err != nil {
+		logger.Error("Unsupported NetBox version", err)
+		return err
+	}
+
+	base := driftBase(c, head, logger)
+
+	rep, err := drift.Detect(c, drift.Options{
+		Head: head, Base: base, DataDir: dataDir,
+		Controllers:    listFromEnv(driftControllers, "NETBOX_GITOPS_USER"),
+		IgnoreUsers:    listFromEnv(driftIgnoreUsers, "NETBOX_DRIFT_IGNORE_USERS"),
+		Since:          since,
+		Now:            now,
+		IgnorePatterns: patterns,
+		Progress:       logger.Debug,
+	})
+	if err != nil {
+		// Nothing is reported from a read that failed part-way: a list
+		// with holes would show objects as deleted that are only unread.
+		if errors.Is(err, drift.ErrNoController) {
+			logger.Error("Drift was not checked", err)
+		} else {
+			logger.Error("Drift was not checked: NetBox could not be read completely, and a partial result would be wrong", err)
+		}
+		return err
+	}
+
+	if driftWrite && rep.Drift() {
+		if err := drift.Write(rep, drift.WriteOptions{Reload: load}); err != nil {
+			logger.Error("Nothing was written", err)
+			return err
+		}
+	}
+
+	if driftSummary != "" {
+		if err := os.WriteFile(driftSummary, []byte(rep.Markdown(driftWrite)), 0o644); err != nil { // #nosec G306 -- a report
+			return err
+		}
+	}
+	if driftOutput == "json" {
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(rep.JSON()); err != nil {
+			return err
+		}
+	} else {
+		fmt.Print(rep.Text(driftWrite))
+		for _, w := range rep.Warnings {
+			logger.Debug("export: %s", w)
+		}
+	}
+	logger.Debug("NetBox API requests: %d", c.RequestCount())
+
+	if driftExitcode && rep.AtStake() {
+		exitCode = 2
+	}
+	return nil
+}
+
+// driftBase loads the YAML as it was at the commit NetBox was last synced
+// to, which is what tells a field the YAML changed since from one it did
+// not. Every reason it cannot be had ends in nil and a line saying why.
+func driftBase(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logger) *loader.Dataset {
+	repo, err := gitrepo.Open(dataDir)
+	if err != nil {
+		logger.Debug("No base: the data directory is not in a git repository this run can read (%s)", firstLine(err))
+		return nil
+	}
+	state, err := c.ReadSyncState()
+	if err != nil || state.Commit == "" {
+		logger.Debug("No base: NetBox has no completed sync on record")
+		return nil
+	}
+	if _, err := repo.Resolve(state.Commit); err != nil {
+		logger.Warning("NetBox was last synced to commit %s, which this clone does not hold (a shallow clone? set GIT_DEPTH to 0); changes the YAML made since cannot be told apart", short(state.Commit))
+		return nil
+	}
+	paths, _ := dataPaths(repo)
+	if headCommit, err := repo.Resolve("HEAD"); err == nil && headCommit == state.Commit {
+		if dirty, err := repo.Dirty(paths); err == nil && len(dirty) == 0 {
+			return head
+		}
+	}
+	ds, err := loadBase(repo, state.Commit, paths)
+	if err != nil {
+		logger.Warning("The YAML of commit %s (the last sync) does not load with this version: %s", short(state.Commit), firstLine(err))
+		return nil
+	}
+	return &ds
+}

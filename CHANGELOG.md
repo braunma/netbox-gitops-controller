@@ -14,6 +14,21 @@ are about to run before applying a sync with pruning enabled.
 
 ### Added
 
+- **`netbox-gitops drift` finds what was changed in NetBox by hand and
+  writes it into the YAML.** It reads NetBox's change log for the entries
+  that are not the controller's and reports the fields a person wrote last,
+  that still differ from where they started, and that the YAML does not
+  hold. A YAML change that is merged and not applied is therefore never
+  taken for drift, and a field both sides changed is a conflict that is
+  reported and not written. `--write` edits the files in place (a value on
+  its line, one port taken out of a range, an override of a file's default
+  on that object only), keeps comments, and loads every edited file back to
+  check it. Deleted objects, objects nobody declares and a removed `gitops`
+  tag are reported for a decision. The command only reads NetBox. The new
+  pipeline job `netbox_drift` keeps one merge request with the result and
+  runs before the scheduled full sync, which would otherwise revert the
+  edits. See [docs/DRIFT.md](docs/DRIFT.md).
+
 - **`defaults.interfaces` accepts a range of ports as a key.**
   `"ethernet1/1/{1-52}": { mtu: 9216 }` gives every listed port of that range
   the default, so a switch file no longer repeats the same value on each
