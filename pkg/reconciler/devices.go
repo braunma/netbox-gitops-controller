@@ -795,16 +795,10 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 		}
 
 		// Only include type if not empty (NetBox rejects empty string). A
-		// template interface leaves it out, as the device type gives it. When
-		// the device lacks the interface anyway — its device type was changed,
-		// which NetBox does not re-apply templates for — the template's type
-		// is sent so it can be created. An existing interface keeps its type.
+		// template interface without a type gets one below, once the lookup
+		// (rename included) is known.
 		if iface.Type != "" {
 			payload["type"] = iface.Type
-		} else if t := dr.templateType(device, "interfaces", iface.Name); t != "" {
-			if _, exists := dr.lookupDeviceInterface(deviceID, iface.Name); !exists {
-				payload["type"] = t
-			}
 		}
 
 		if iface.Label != "" {
@@ -858,6 +852,11 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 		lookup, err := dr.client.RenamedLookup("dcim", "interfaces", iface.Name, lookup, "name", nonEmpty(iface.RenameFrom))
 		if err != nil {
 			return err
+		}
+		if iface.Type == "" {
+			if err := dr.setTemplateTypeIfMissing(payload, device, "interfaces", iface.Name, lookup); err != nil {
+				return err
+			}
 		}
 		setTags(dr.client, payload, iface.Tags, "interface", device.Name+" "+iface.Name)
 		ifaceObj, err := dr.client.Apply("dcim", "interfaces", lookup, payload)
@@ -999,6 +998,47 @@ func (dr *DeviceReconciler) lookupDeviceInterface(deviceID int, name string) (in
 	}
 	id := utils.GetIDFromObject(found[0])
 	return id, id > 0
+}
+
+// setTemplateTypeIfMissing gives a component declared without a type the
+// type of its device-type template, but only when the device lacks it. A
+// device whose device type was changed lacks the new template's components,
+// as NetBox does not re-apply templates, and NetBox needs a type to create
+// one. An existing component keeps its own type; when that differs from the
+// template's, a warning names the drift so the user can set type explicitly.
+// lookup is the one Apply will use, so a pending rename finds the old
+// component. A failed lookup is an error, never read as "missing".
+func (dr *DeviceReconciler) setTemplateTypeIfMissing(payload map[string]interface{}, device *models.DeviceConfig, kind, name string, lookup map[string]interface{}) error {
+	t := dr.templateType(device, kind, name)
+	if t == "" {
+		return nil
+	}
+	found, err := dr.client.FindComponent("dcim", kind, lookup)
+	if err != nil {
+		return fmt.Errorf("failed to look up %s %s: %w", kind, name, err)
+	}
+	if len(found) == 0 {
+		payload["type"] = t
+		return nil
+	}
+	if current := choiceValue(found[0]["type"]); current != "" && current != t {
+		dr.logger.Warning("%s %s %s has type %s, but its device type's template says %s; set type in the YAML to change it",
+			device.Name, kind, name, current, t)
+	}
+	return nil
+}
+
+// choiceValue returns a NetBox choice field's value, whether the object holds
+// it as a plain string or as {value, label}.
+func choiceValue(v interface{}) string {
+	switch val := v.(type) {
+	case string:
+		return val
+	case map[string]interface{}:
+		s, _ := val["value"].(string)
+		return s
+	}
+	return ""
 }
 
 // reconcileIPAddress reconciles one IP address of an interface, and makes it
@@ -1423,12 +1463,9 @@ func (dr *DeviceReconciler) reconcileFrontPorts(deviceID int, device *models.Dev
 		setFrontPortTermination(dr.client, payload, rearPortID, defaultPosition(port.RearPortPosition))
 
 		// Only include type if not empty (NetBox rejects empty string). A
-		// template port leaves it out; the template supplies it, so the port
-		// can be created again should it ever be missing.
+		// template port without a type gets one below if it is missing.
 		if port.Type != "" {
 			payload["type"] = port.Type
-		} else if t := dr.templateType(device, "front-ports", port.Name); t != "" {
-			payload["type"] = t
 		}
 		if port.Label != "" {
 			payload["label"] = port.Label
@@ -1442,6 +1479,11 @@ func (dr *DeviceReconciler) reconcileFrontPorts(deviceID int, device *models.Dev
 			"name":      port.Name,
 		}
 
+		if port.Type == "" {
+			if err := dr.setTemplateTypeIfMissing(payload, device, "front-ports", port.Name, lookup); err != nil {
+				return err
+			}
+		}
 		setTags(dr.client, payload, port.Tags, "front port", device.Name+" "+port.Name)
 		portObj, err := dr.client.Apply("dcim", "front-ports", lookup, payload)
 		if err != nil {
@@ -1480,12 +1522,10 @@ func (dr *DeviceReconciler) reconcileRearPorts(deviceID int, device *models.Devi
 			"name":   port.Name,
 		}
 
-		// Only include type if not empty (NetBox rejects empty string); a
-		// template port's type comes from the template.
+		// Only include type if not empty (NetBox rejects empty string). A
+		// template port without a type gets one below if it is missing.
 		if port.Type != "" {
 			payload["type"] = port.Type
-		} else if t := dr.templateType(device, "rear-ports", port.Name); t != "" {
-			payload["type"] = t
 		}
 
 		if port.Positions > 0 {
@@ -1503,6 +1543,11 @@ func (dr *DeviceReconciler) reconcileRearPorts(deviceID int, device *models.Devi
 			"name":      port.Name,
 		}
 
+		if port.Type == "" {
+			if err := dr.setTemplateTypeIfMissing(payload, device, "rear-ports", port.Name, lookup); err != nil {
+				return err
+			}
+		}
 		setTags(dr.client, payload, port.Tags, "rear port", device.Name+" "+port.Name)
 		portObj, err := dr.client.Apply("dcim", "rear-ports", lookup, payload)
 		if err != nil {
