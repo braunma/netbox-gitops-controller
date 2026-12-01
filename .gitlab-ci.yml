@@ -1467,12 +1467,16 @@ netbox_drift:
       - drift-report.md
       - drift.patch
     expire_in: 1 week
+  # Exit 2 means drift was found. It is a warning on a scheduled run that
+  # applies nothing. `exit_codes` is only valid here at job level:
+  # rules:allow_failure takes a boolean, and overrides this per rule.
+  allow_failure:
+    exit_codes: 2
   rules:
     # Before an automatic full sync, drift stops the pipeline.
     - if: $CI_PIPELINE_SOURCE == 'schedule' && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $NETBOX_SCHEDULED_APPLY == "true"
+      allow_failure: false
     - if: $CI_PIPELINE_SOURCE == 'schedule' && $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
-      allow_failure:
-        exit_codes: 2
     - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
       when: manual
       allow_failure: true
