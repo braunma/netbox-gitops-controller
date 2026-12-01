@@ -24,6 +24,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A template interface missing on a device is created with the template's
+  type.** NetBox adds a device type's interfaces only when it creates the
+  device, so after a device's type changed the new template's interfaces are
+  missing. Declared without a type, as a template interface usually is, the
+  create failed with "type: This field is required". The type now comes from
+  the device type when the device lacks the interface; an existing interface
+  keeps its own type.
+
 - **A managed device the YAML moved to another site is moved, not created
   twice.** A device is looked up by name within its declared site, so after
   its site changed the lookup missed it: the create failed with "device with
