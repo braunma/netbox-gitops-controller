@@ -296,7 +296,18 @@ are about to run before applying a sync with pruning enabled.
   adopted; an untagged range that only overlaps is left alone (the create
   is refused by NetBox, as before). A full, unrestricted sync lists the
   undeclared `gitops`-tagged ranges in one info line and deletes nothing.
-  The plan names a matched range `id=<id>`, as it named a moved one before.
+  The plan and the log name a matched range by its declared addresses,
+  `<start>-<end>`, instead of `id=<id>`.
+- **Ambiguous lookups now stop the run.** When the lookup of a declared
+  object (a site, prefix, interface, template or any other type) finds more
+  than one object in NetBox, the run stops with an error that names the
+  object, the lookup and every matching ID, and nothing is written for it.
+  Before, the first object NetBox listed was updated. Delete the objects
+  that are not meant. A device, VM, VLAN or IP range the match finds nothing
+  for is now created without a second lookup, so it can no longer be
+  written over an object another declaration owns: a VLAN without a group
+  whose VID a declared, grouped VLAN holds at the same site is created
+  instead of taking that VLAN over.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more

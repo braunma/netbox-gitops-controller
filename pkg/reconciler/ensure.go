@@ -36,10 +36,19 @@ type ensureSpec struct {
 	// cache for later phases. Registration differs per kind — global,
 	// site-scoped, conditional — so a closure keeps ensure free of flags.
 	register func(id int)
+	// matched says matchObjects has decided which NetBox object this is: id
+	// is its ID, or 0 for an object that is new. A new one is created
+	// without a lookup (lookup then only names it in the plan): the match
+	// has run the type's fallback already, and a second lookup could land
+	// on an object another declaration owns. label names an object applied
+	// by its ID in the log and the plan; "" names it by the payload's name.
+	matched bool
+	id      int
+	label   string
 }
 
 // ensure is the shared tail of the simple reconcilers: rename-aware lookup,
-// apply, cache registration, error wrapping with the object's name. It
+// apply (or, for a matched type, apply by ID or create), cache registration, error wrapping with the object's name. It
 // returns the applied object's ID, which is 0 for an object only planned in
 // --dry-run.
 func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int, error) {
@@ -48,11 +57,21 @@ func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int,
 		defer c.Recorder().SetSubject(previous)
 	}
 	setTags(c, spec.payload, spec.tags, spec.kind, spec.name)
-	lookup, err := c.RenamedLookup(app, endpoint, spec.name, spec.lookup, spec.renameField, spec.renameFrom)
-	if err != nil {
-		return 0, err
+	var obj client.Object
+	var err error
+	switch {
+	case spec.matched && spec.id > 0:
+		obj, err = c.ApplyByID(app, endpoint, spec.id, spec.label, spec.payload)
+	case spec.matched:
+		obj, err = c.CreateNew(app, endpoint, spec.lookup, spec.payload)
+	default:
+		var lookup map[string]interface{}
+		lookup, err = c.RenamedLookup(app, endpoint, spec.name, spec.lookup, spec.renameField, spec.renameFrom)
+		if err != nil {
+			return 0, err
+		}
+		obj, err = c.Apply(app, endpoint, lookup, spec.payload)
 	}
-	obj, err := c.Apply(app, endpoint, lookup, spec.payload)
 	if err != nil {
 		return 0, fmt.Errorf("failed to reconcile %s %s: %w", spec.kind, spec.name, err)
 	}

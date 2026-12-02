@@ -770,19 +770,18 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 	// C. Create or update device. A device matchDevices paired with one in
 	// NetBox is that one, wherever it is and whatever it was called; any
-	// other is created, under the lookup it always had.
-	lookup := map[string]interface{}{
-		"name":    device.Name,
-		"site_id": siteID,
-	}
-	if id := dr.matched[device]; id > 0 {
-		lookup = map[string]interface{}{"id": id}
-	}
-
+	// other is created without a second lookup (the match has run the
+	// fallback already), named in the plan by the lookup it always had.
 	setTags(dr.client, payload, device.Tags, "device", device.Name)
 	tags, _ := payload["tags"].([]int)
 	tags = append([]int(nil), tags...)
-	deviceObj, err := dr.client.Apply("dcim", "devices", lookup, payload)
+	var deviceObj client.Object
+	var err error
+	if id := dr.matched[device]; id > 0 {
+		deviceObj, err = dr.client.Apply("dcim", "devices", map[string]interface{}{"id": id}, payload)
+	} else {
+		deviceObj, err = dr.client.CreateNew("dcim", "devices", map[string]interface{}{"name": device.Name, "site_id": siteID}, payload)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to apply device: %w", err)
 	}

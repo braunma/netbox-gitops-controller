@@ -294,19 +294,16 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		setTenant(vr.client, payload, vm.Tenant, "VM", vm.Name)
 
 		// A VM matchVMs paired with one in NetBox is that one, in whatever
-		// cluster and under whatever name; any other is created, under the
-		// lookup it always had. The match has settled rename_from, so ensure
-		// gets none.
-		lookup := p.lookup(vm.Name)
-		if id := matched[i]; id > 0 {
-			lookup = map[string]interface{}{"id": id}
-		}
-
+		// cluster and under whatever name; any other is created without a
+		// second lookup, named in the plan by the lookup it always had. The
+		// match has settled rename_from, so ensure gets none.
 		vmID, err := ensure(vr.client, "virtualization", "virtual-machines", ensureSpec{
 			subject: vm,
 			kind:    "VM",
 			name:    vm.Name,
-			lookup:  lookup,
+			lookup:  p.lookup(vm.Name),
+			matched: true,
+			id:      matched[i],
 			payload: payload,
 			tags:    vm.Tags,
 		})

@@ -207,19 +207,17 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		setTenant(nr.client, payload, vlan.Tenant, "VLAN", vlan.Name)
 
 		// A VLAN matchVLANs paired with one in NetBox is that one, at
-		// whatever site and under whatever VID; any other is created, under
-		// the lookup it always had. The match has settled rename_from (the
-		// previous VID), so ensure gets none.
-		lookup := map[string]interface{}{"site_id": siteID, "vid": vlan.VID}
-		if id := matched[i]; id > 0 {
-			lookup = map[string]interface{}{"id": id}
-		}
-
+		// whatever site and under whatever VID; any other is created without
+		// a second lookup, named in the plan by the lookup it always had. The
+		// match has settled rename_from (the previous VID), so ensure gets
+		// none.
 		if _, err := ensure(nr.client, "ipam", "vlans", ensureSpec{
 			subject: vlan,
 			kind:    "VLAN",
 			name:    vlan.Name,
-			lookup:  lookup,
+			lookup:  map[string]interface{}{"site_id": siteID, "vid": vlan.VID},
+			matched: true,
+			id:      matched[i],
 			payload: payload,
 			tags:    vlan.Tags,
 			// Seed the cache so prefixes reconciled later in this phase can
@@ -1014,15 +1012,13 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 		}
 		setTenant(nr.client, payload, r.Tenant, "IP range", name)
 		// A range matchIPRanges paired with one in NetBox is that one, at
-		// whatever addresses it has now; any other is created, under the
-		// lookup it always had.
-		lookup := p.lookup
-		if id := matched[i]; id > 0 {
-			lookup = map[string]interface{}{"id": id}
-		}
+		// whatever addresses it has now, and is named by its declared
+		// addresses; any other is created without a second lookup, named in
+		// the plan by the lookup it always had.
 		if _, err := ensure(nr.client, "ipam", "ip-ranges", ensureSpec{
 			subject: r,
-			kind:    "IP range", name: name, lookup: lookup, payload: payload, tags: r.Tags,
+			kind:    "IP range", name: name, lookup: p.lookup, payload: payload, tags: r.Tags,
+			matched: true, id: matched[i], label: name,
 		}); err != nil {
 			return err
 		}

@@ -499,8 +499,33 @@ func (c *NetBoxClient) Delete(app, endpoint string, id int) error {
 	return err
 }
 
-// Apply creates or updates an object (idempotent)
+// Apply creates or updates an object (idempotent). The object is looked up
+// by lookup: none found is created, one found is updated, and more than one
+// is an error: Apply never guesses which of them is meant.
 func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]interface{}) (Object, error) {
+	return c.apply(app, endpoint, lookup, payload, "")
+}
+
+// ApplyByID updates the object with the given ID, or creates it when NetBox
+// no longer has it, like Apply with the lookup {"id": id}. label names the
+// object in the log and the plan; "" names it by the payload's name, which a
+// type without a name (an IP range) does not have.
+func (c *NetBoxClient) ApplyByID(app, endpoint string, id int, label string, payload map[string]interface{}) (Object, error) {
+	return c.apply(app, endpoint, map[string]interface{}{"id": id}, payload, label)
+}
+
+// CreateNew creates an object the caller already knows to be new (the match
+// found nothing for it), without looking it up first: a second lookup could
+// land on an object another declaration owns. lookup is not sent; it names
+// the object in the log and the plan exactly as Apply's create would.
+func (c *NetBoxClient) CreateNew(app, endpoint string, lookup, payload map[string]interface{}) (Object, error) {
+	payload = c.prepare(endpoint, lookup, payload)
+	return c.createRecorded(app, endpoint, lookup, payload, c.recordLabel(lookup, payload))
+}
+
+// prepare is what every write of Apply and CreateNew does to the payload
+// first: the managed tag, trimmed strings, and the references it carries.
+func (c *NetBoxClient) prepare(endpoint string, lookup, payload map[string]interface{}) map[string]interface{} {
 	// Inject managed tag, except on endpoints whose objects are not taggable
 	// (NetBox would reject an unknown `tags` field).
 	if !constants.UntaggableEndpoints[endpoint] {
@@ -511,6 +536,32 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 
 	c.logger.Debug("  → Applying %s with lookup: %v", endpoint, lookup)
 	c.markReferenced(payload)
+	return payload
+}
+
+// createRecorded creates an object and records it: the one create path of
+// Apply and CreateNew, so both log, plan and remember a create alike.
+func (c *NetBoxClient) createRecorded(app, endpoint string, lookup, payload map[string]interface{}, label string) (Object, error) {
+	c.logger.Success("  ✓ Creating %s: %v", endpoint, label)
+	c.printDiff("CREATE", nil, payload)
+	obj, err := c.create(app, endpoint, payload)
+	if err != nil {
+		return nil, err
+	}
+	c.Recorder().Record(ChangeRecord{
+		Action: ActionCreate, App: app, Endpoint: endpoint,
+		Object: label, Fields: payload, Lookup: lookup,
+	})
+	c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
+	return obj, nil
+}
+
+// apply is Apply with an optional label ("" for recordLabel).
+func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]interface{}, label string) (Object, error) {
+	payload = c.prepare(endpoint, lookup, payload)
+	if label == "" {
+		label = c.recordLabel(lookup, payload)
+	}
 
 	// A lookup scoped by a reference that does not exist yet cannot match
 	// anything, so skip the query and plan a create. This happens in --dry-run
@@ -534,22 +585,13 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	}
 
 	if len(existing) == 0 {
-		// Create new object
-		c.logger.Success("  ✓ Creating %s: %v", endpoint, c.recordLabel(lookup, payload))
-		c.printDiff("CREATE", nil, payload)
-		obj, err := c.create(app, endpoint, payload)
-		if err != nil {
-			return nil, err
-		}
-		c.Recorder().Record(ChangeRecord{
-			Action: ActionCreate, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup), Fields: payload, Lookup: lookup,
-		})
-		c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
-		return obj, nil
+		return c.createRecorded(app, endpoint, lookup, payload, label)
+	}
+	if len(existing) > 1 {
+		return nil, ambiguousError(endpoint, label, lookup, existing)
 	}
 
-	// Update existing object
+	// Update the one existing object
 	obj := existing[0]
 	objID := utils.GetIDFromObject(obj)
 	if objID == 0 {
@@ -572,14 +614,14 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	if len(changes) > 0 {
 		c.clearHalfAssignments(endpoint, objID, obj, payload, changes)
 		c.fitModeToVLANs(endpoint, objID, obj, payload, changes)
-		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, c.recordLabel(lookup, payload))
+		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, label)
 		c.printDiff("UPDATE", obj, changes)
 		if err := c.update(app, endpoint, objID, changes); err != nil {
 			return nil, fmt.Errorf("failed to update object: %w", err)
 		}
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
-			Object: c.recordLabel(lookup, payload), Fields: changes,
+			Object: label, Fields: changes,
 			ID: objID, Lookup: lookup, Before: valuesOf(obj, changes),
 		})
 		c.logger.Success("  ✓ Update complete")
@@ -587,7 +629,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		c.logger.Debug("  = No changes for %s (ID: %d)", endpoint, objID)
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUnchanged, App: app, Endpoint: endpoint,
-			Object: c.recordLabel(lookup, payload), ID: objID, Lookup: lookup,
+			Object: label, ID: objID, Lookup: lookup,
 		})
 	}
 
@@ -836,6 +878,29 @@ func (c *NetBoxClient) formatLookup(lookup map[string]interface{}) string {
 	}
 	sort.Strings(keys)
 	return fmt.Sprintf("%s=%v", keys[0], lookup[keys[0]])
+}
+
+// ambiguousError is Apply's answer to a lookup that more than one object
+// matches: it names the endpoint, the object, the whole lookup and every
+// matching ID, so the operator can delete the ones that are not meant or the
+// lookup can be made narrower.
+func ambiguousError(endpoint, label string, lookup map[string]interface{}, found []Object) error {
+	ids := make([]string, 0, len(found))
+	for _, obj := range found {
+		ids = append(ids, strconv.Itoa(utils.GetIDFromObject(obj)))
+	}
+	keys := make([]string, 0, len(lookup))
+	for k := range lookup {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	pairs := make([]string, 0, len(keys))
+	for _, k := range keys {
+		pairs = append(pairs, fmt.Sprintf("%s=%v", k, lookup[k]))
+	}
+	return fmt.Errorf("%s %s: %d objects match the lookup %s (IDs %s), so it is not clear which one is meant;"+
+		" nothing was written for it. Delete the ones that are not meant in NetBox",
+		endpoint, label, len(found), strings.Join(pairs, " "), strings.Join(ids, ", "))
 }
 
 // recordLabel names an applied object in the plan. An object found by its ID
