@@ -247,7 +247,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("═══════════════════════════════════════════════════════")
 
 		if phases["network"] {
-			if err := runNetwork(c, ds, logger); err != nil {
+			if err := runNetwork(c, ds, scope.reportsUndeclared(), logger); err != nil {
 				return err
 			}
 		}
@@ -419,9 +419,12 @@ func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logg
 }
 
 // runNetwork reconciles VRFs, VLAN groups, VLANs, prefixes and the IP
-// addresses that sit on no interface.
-func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+// addresses that sit on no interface. reportUndeclared lists the managed
+// VLANs the YAML does not declare; only a run over every declared VLAN may
+// set it.
+func runNetwork(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) error {
 	networkReconciler := reconciler.NewNetworkReconciler(c)
+	networkReconciler.ReportUndeclared(reportUndeclared)
 
 	// Registries and route targets first: aggregates and ASNs are allocated
 	// from an RIR, and VRFs import and export route targets.

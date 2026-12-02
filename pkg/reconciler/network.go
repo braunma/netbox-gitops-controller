@@ -7,7 +7,9 @@ import (
 	"net/netip"
 	"sort"
 	"strconv"
+	"strings"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -17,6 +19,17 @@ import (
 type NetworkReconciler struct {
 	client *client.NetBoxClient
 	logger *utils.Logger
+	// reportUndeclared says whether the run covers every declared VLAN, so
+	// that a managed VLAN none of them matched is truly undeclared.
+	reportUndeclared bool
+}
+
+// ReportUndeclared turns on the line that lists the managed VLANs the YAML
+// does not declare. Only a sync that reconciles every declared VLAN may turn
+// it on: a change-based sync, or one limited with --site or --only, leaves
+// declared VLANs out and would list them.
+func (nr *NetworkReconciler) ReportUndeclared(on bool) {
+	nr.reportUndeclared = on
 }
 
 // NewNetworkReconciler creates a new network reconciler
@@ -150,16 +163,26 @@ func (nr *NetworkReconciler) ReconcileVLANGroups(groups []*models.VLANGroup) err
 func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 	nr.logger.Info("Reconciling %d VLANs...", len(vlans))
 
-	for _, vlan := range vlans {
-		siteID, ok := resolveRef(nr.client, reference{
-			app: "dcim", endpoint: "sites", cacheKind: "sites",
-			value: vlan.SiteSlug,
-			kind:  "Site", forKind: "VLAN", forName: vlan.Name,
-			consumerApp: "ipam", consumerEndpoint: "vlans",
-		})
-		if !ok {
+	// Where each VLAN goes is resolved first: its key is its VID within its
+	// group or site.
+	placements := make([]vlanPlacement, len(vlans))
+	for i, vlan := range vlans {
+		placements[i] = nr.resolveVLANPlacement(vlan)
+	}
+	// Every declared VLAN is paired with the NetBox VLAN it is before the
+	// first one is written, so a VLAN that cannot be told apart stops the
+	// run while nothing has changed yet.
+	matched, err := nr.matchVLANs(vlans, placements)
+	if err != nil {
+		return err
+	}
+
+	for i, vlan := range vlans {
+		p := placements[i]
+		if !p.hasSite {
 			continue
 		}
+		siteID := p.siteID
 
 		payload := map[string]interface{}{
 			"name":   vlan.Name,
@@ -167,25 +190,8 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 			"site":   siteID,
 			"status": defaultStatus(vlan.Status),
 		}
-
-		lookup := map[string]interface{}{
-			"site_id": siteID,
-			"vid":     vlan.VID,
-		}
-		if vlan.GroupSlug != "" {
-			// VLAN groups can be site-specific OR global
-			// Try site-scoped lookup first (most common), then global fallback
-			groupID, ok := nr.client.Cache().GetSiteID("vlan_groups", siteID, vlan.GroupSlug)
-			if !ok {
-				// Fallback: try global VLAN group (no site)
-				groupID, ok = nr.client.Cache().GetGlobalID("vlan_groups", vlan.GroupSlug)
-			}
-			if ok {
-				payload["group"] = groupID
-				lookup = nr.vlanLookupInGroup(groupID, vlan.VID, lookup)
-			} else {
-				nr.logger.Warning("VLAN group %s not found for VLAN %s", vlan.GroupSlug, vlan.Name)
-			}
+		if p.hasGroup {
+			payload["group"] = p.groupID
 		}
 
 		if vlan.Role != "" {
@@ -200,17 +206,22 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 		}
 		setTenant(nr.client, payload, vlan.Tenant, "VLAN", vlan.Name)
 
+		// A VLAN matchVLANs paired with one in NetBox is that one, at
+		// whatever site and under whatever VID; any other is created, under
+		// the lookup it always had. The match has settled rename_from (the
+		// previous VID), so ensure gets none.
+		lookup := map[string]interface{}{"site_id": siteID, "vid": vlan.VID}
+		if id := matched[i]; id > 0 {
+			lookup = map[string]interface{}{"id": id}
+		}
+
 		if _, err := ensure(nr.client, "ipam", "vlans", ensureSpec{
 			subject: vlan,
 			kind:    "VLAN",
 			name:    vlan.Name,
 			lookup:  lookup,
-			// A VLAN is identified by its VID, so rename_from carries the
-			// previous VID; correcting the *name* alone needs no declaration.
-			renameField: "vid",
-			renameFrom:  nonEmpty(vlan.RenameFrom),
-			payload:     payload,
-			tags:        vlan.Tags,
+			payload: payload,
+			tags:    vlan.Tags,
 			// Seed the cache so prefixes reconciled later in this phase can
 			// resolve their VLAN. VLANs are site-scoped and not loaded into
 			// the cache until the device phase, so without this the site-aware
@@ -230,20 +241,266 @@ func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 	return nil
 }
 
-// vlanLookupInGroup returns the lookup for a VLAN declared in a group. NetBox
-// keeps a VID unique within its group, so a VLAN already in the group is the
-// declared one even when its site differs — for example after the site was
-// merged into another. Looking it up by site alone would miss it, and the
-// create would then fail on the group's uniqueness. A VLAN not yet in the
-// group keeps the site lookup, so a VLAN that only gains its group is updated,
-// not created twice.
-func (nr *NetworkReconciler) vlanLookupInGroup(groupID, vid int, siteLookup map[string]interface{}) map[string]interface{} {
-	byGroup := map[string]interface{}{"group_id": groupID, "vid": vid}
-	found, err := nr.client.Filter("ipam", "vlans", byGroup)
-	if err != nil || len(found) == 0 {
-		return siteLookup
+// vlanPlacement is where a declared VLAN goes: its site and its group, as
+// far as they resolve.
+type vlanPlacement struct {
+	siteID, groupID   int
+	hasSite, hasGroup bool
+}
+
+// key is a VLAN's key for a VID: the VID within its group, or within its
+// site for a VLAN without a group; "" for a VLAN whose site does not
+// resolve. vlanObjectKey builds the same for a NetBox VLAN.
+func (p vlanPlacement) key(vid string) string {
+	switch {
+	case p.hasGroup:
+		return fmt.Sprintf("group:%d/%s", p.groupID, vid)
+	case p.hasSite:
+		return fmt.Sprintf("site:%d/%s", p.siteID, vid)
 	}
-	return byGroup
+	return ""
+}
+
+// lookup is the filter that finds the VLANs of a VID in the VLAN's key
+// scope; nil where there is none to ask, as for a site or group only
+// planned in this --dry-run.
+func (p vlanPlacement) lookup(vid string) map[string]interface{} {
+	switch {
+	case p.hasGroup && p.groupID != 0:
+		return map[string]interface{}{"group_id": p.groupID, "vid": vid}
+	case !p.hasGroup && p.hasSite && p.siteID != 0:
+		return map[string]interface{}{"site_id": p.siteID, "vid": vid}
+	}
+	return nil
+}
+
+func vlanObjectKey(obj client.Object) string {
+	vid := strconv.Itoa(utils.GetIDFromObject(obj["vid"]))
+	if group := utils.GetIDFromObject(obj["group"]); group != 0 {
+		return fmt.Sprintf("group:%d/%s", group, vid)
+	}
+	if site := utils.GetIDFromObject(obj["site"]); site != 0 {
+		return fmt.Sprintf("site:%d/%s", site, vid)
+	}
+	return "global/" + vid
+}
+
+// vlanVID renders a declared VID the way vlanObjectKey does, so that
+// rename_from "0201" is VID 201; a value that is no number stays as it is.
+func vlanVID(s string) string {
+	s = strings.TrimSpace(s)
+	if n, err := strconv.Atoi(s); err == nil {
+		return strconv.Itoa(n)
+	}
+	return s
+}
+
+// resolveVLANPlacement resolves a VLAN's site and its group. A VLAN group can
+// be site-scoped or global: the site-scoped one is tried first. A group that
+// does not resolve is left off the VLAN, as it always was.
+func (nr *NetworkReconciler) resolveVLANPlacement(vlan *models.VLAN) vlanPlacement {
+	var p vlanPlacement
+	siteID, ok := resolveRef(nr.client, reference{
+		app: "dcim", endpoint: "sites", cacheKind: "sites",
+		value: vlan.SiteSlug,
+		kind:  "Site", forKind: "VLAN", forName: vlan.Name,
+		consumerApp: "ipam", consumerEndpoint: "vlans",
+	})
+	if !ok {
+		return p
+	}
+	p.siteID, p.hasSite = siteID, true
+	if vlan.GroupSlug != "" {
+		groupID, ok := nr.client.Cache().GetSiteID("vlan_groups", siteID, vlan.GroupSlug)
+		if !ok {
+			groupID, ok = nr.client.Cache().GetGlobalID("vlan_groups", vlan.GroupSlug)
+		}
+		if ok {
+			p.groupID, p.hasGroup = groupID, true
+		} else {
+			nr.logger.Warning("VLAN group %s not found for VLAN %s", vlan.GroupSlug, vlan.Name)
+		}
+	}
+	return p
+}
+
+// vlanKind names VLANs in what the match tells the operator.
+var vlanKind = matchKind{
+	label: "VLAN", app: "ipam", endpoint: "vlans",
+	placement: func(obj client.Object) string {
+		var parts []string
+		if group := nestedRef(obj, "group", "slug"); group != "" {
+			parts = append(parts, "group "+group)
+		}
+		if site := nestedRef(obj, "site", "slug"); site != "" {
+			parts = append(parts, "site "+site)
+		}
+		if len(parts) == 0 {
+			return "no group or site"
+		}
+		return strings.Join(parts, ", ")
+	},
+	keyNoun: "VID",
+	keyText: func(obj client.Object) string {
+		vid := utils.GetIDFromObject(obj["vid"])
+		if group := nestedRef(obj, "group", "slug"); group != "" {
+			return fmt.Sprintf("VID %d in group %s", vid, group)
+		}
+		if site := nestedRef(obj, "site", "slug"); site != "" {
+			return fmt.Sprintf("VID %d at site %s", vid, site)
+		}
+		return fmt.Sprintf("VID %d with no group or site", vid)
+	},
+}
+
+// matchVLANs pairs every declared VLAN of the run with the NetBox VLAN it
+// is, before any VLAN is written (see matchObjects), and returns, per VLAN
+// in order, its ID or 0 for one that is created.
+//
+// A VLAN has no name that identifies it: its key is its VID within its group
+// (NetBox keeps that unique), or within its site for a VLAN without a group.
+// So a VLAN in a group is found at whatever site it is now, and one without a
+// group stays bound to its site. rename_from holds the previous VID, in the
+// same scope. Two managed VLANs of one key stop the run. A VLAN no managed
+// one matches is looked up as it always was: in its group by VID, then at
+// its site by VID. One found there is adopted (a VLAN that gains a group is
+// found at its site this way), unless it is the managed VLAN another
+// declaration's key names.
+//
+// A VLAN whose site does not resolve is skipped and has no key.
+func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanPlacement) ([]int, error) {
+	managed, err := nr.managedVLANs()
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[*models.VLAN]int, len(vlans))
+	keys := make(map[string]bool, len(vlans))
+	for i, vlan := range vlans {
+		index[vlan] = i
+		if k := placements[i].key(strconv.Itoa(vlan.VID)); k != "" {
+			keys[k] = true
+		}
+	}
+	key := func(vlan *models.VLAN) string { return placements[index[vlan]].key(strconv.Itoa(vlan.VID)) }
+	previous := func(vlan *models.VLAN) string {
+		if vlan.RenameFrom == "" {
+			return ""
+		}
+		return placements[index[vlan]].key(vlanVID(vlan.RenameFrom))
+	}
+	res, err := matchObjects(matchInput[*models.VLAN]{
+		declared:  vlans,
+		managed:   managed,
+		key:       key,
+		objectKey: vlanObjectKey,
+		previous:  previous,
+		fallback: func(vlan *models.VLAN) (int, error) {
+			return nr.unmanagedVLAN(vlan, placements[index[vlan]], keys)
+		},
+	})
+	if err != nil {
+		return nil, err
+	}
+	if len(res.duplicates) > 0 {
+		return nil, vlanKind.duplicatesError(res.duplicates)
+	}
+	name := func(vlan *models.VLAN) string { return vlan.Name }
+	previousLookup := func(vlan *models.VLAN) map[string]interface{} {
+		prev := vlanVID(vlan.RenameFrom)
+		if prev == "" || prev == strconv.Itoa(vlan.VID) {
+			return nil
+		}
+		return placements[index[vlan]].lookup(prev)
+	}
+	if err := checkUnmanagedPrevious(nr.client, vlanKind, vlans, res, name,
+		func(vlan *models.VLAN) string { return vlan.RenameFrom }, previousLookup); err != nil {
+		return nil, err
+	}
+
+	byKey := make(map[string]bool, len(managed))
+	for _, obj := range managed {
+		byKey[vlanObjectKey(obj)] = true
+	}
+	adopted := make(map[int]bool)
+	for i, vlan := range vlans {
+		id := res.ids[i]
+		if id <= 0 {
+			continue
+		}
+		switch {
+		case res.renamed[i]:
+			nr.logger.Info("  ⟳ Changing the VID of VLAN %s from %s to %d (ID: %d)", vlan.Name, vlan.RenameFrom, vlan.VID, id)
+		case res.adopted[i]:
+			adopted[id] = true
+			nr.logger.Debug("  VLAN %s (ID: %d) is not tagged %s yet, or not under its key; it is adopted", vlan.Name, id, constants.ManagedTagSlug)
+		case previous(vlan) != "" && previous(vlan) != key(vlan) && byKey[previous(vlan)]:
+			nr.logger.Warning("  ⚠ VLAN %s declares rename_from %s, but managed VLANs exist under both VIDs;"+
+				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", vlan.Name, vlan.RenameFrom)
+		}
+	}
+
+	if nr.reportUndeclared {
+		// A managed VLAN the fallback found (one that gains a group) is
+		// declared, under a key it does not have yet.
+		var undeclared []client.Object
+		for _, obj := range res.undeclared {
+			if !adopted[utils.GetIDFromObject(obj)] {
+				undeclared = append(undeclared, obj)
+			}
+		}
+		vlanKind.logUndeclared(nr.logger, undeclared)
+	}
+	return res.ids, nil
+}
+
+// managedVLANs lists every VLAN that carries the managed tag. A NetBox that
+// does not have the tag yet (a first --dry-run) has none.
+func (nr *NetworkReconciler) managedVLANs() ([]client.Object, error) {
+	if nr.client.ManagedTagID() == 0 {
+		return nil, nil
+	}
+	managed, err := nr.client.Filter("ipam", "vlans", map[string]interface{}{"tag": constants.ManagedTagSlug})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the VLANs tagged %s: %w", constants.ManagedTagSlug, err)
+	}
+	return managed, nil
+}
+
+// unmanagedVLAN looks a VLAN that no managed one matched up as it always
+// was: by VID in its group, then by VID at its site. It returns the ID of
+// the one VLAN NetBox holds there, or 0. A managed VLAN whose key another
+// declaration has is that declaration's and is not taken. A skipped VLAN is
+// not looked up, and a site only planned in this --dry-run holds no VLAN.
+func (nr *NetworkReconciler) unmanagedVLAN(vlan *models.VLAN, p vlanPlacement, declared map[string]bool) (int, error) {
+	if !p.hasSite || p.siteID == 0 {
+		return 0, nil
+	}
+	type try struct {
+		filter map[string]interface{}
+		where  string
+	}
+	var tries []try
+	if p.hasGroup && p.groupID != 0 {
+		tries = append(tries, try{map[string]interface{}{"group_id": p.groupID, "vid": vlan.VID}, "in group " + vlan.GroupSlug})
+	}
+	tries = append(tries, try{map[string]interface{}{"site_id": p.siteID, "vid": vlan.VID}, "at site " + vlan.SiteSlug})
+	for _, t := range tries {
+		found, err := nr.client.Filter("ipam", "vlans", t.filter)
+		if err != nil {
+			return 0, fmt.Errorf("failed to look up VLAN %s %s: %w", vlan.Name, t.where, err)
+		}
+		var free []client.Object
+		for _, obj := range found {
+			if nr.client.HasManagedTag(obj) && declared[vlanObjectKey(obj)] {
+				continue
+			}
+			free = append(free, obj)
+		}
+		if len(free) > 0 {
+			return vlanKind.fallbackID(vlan.Name, t.where, free)
+		}
+	}
+	return 0, nil
 }
 
 // ReconcilePrefixes reconciles prefix definitions

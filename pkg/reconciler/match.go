@@ -156,6 +156,19 @@ type matchKind struct {
 	// placement says where a NetBox object of the type is, e.g.
 	// "site berlin-dc" or "cluster prod".
 	placement func(client.Object) string
+	// keyNoun is what the key is called in a sentence; "" for "name".
+	// keyText renders the key of a NetBox object for the operator, e.g.
+	// "VID 100 in group fabric"; nil to show the key as it is.
+	keyNoun string
+	keyText func(client.Object) string
+}
+
+// noun is what the key of the type is called in a sentence.
+func (k matchKind) noun() string {
+	if k.keyNoun == "" {
+		return "name"
+	}
+	return k.keyNoun
 }
 
 // describe renders objects as "name (ID 4, site berlin), ...".
@@ -172,12 +185,16 @@ func (k matchKind) describe(objs []client.Object) string {
 func (k matchKind) duplicatesError(dups []matchDuplicate) error {
 	lines := make([]string, 0, len(dups))
 	for _, d := range dups {
-		lines = append(lines, fmt.Sprintf("  %s: %s", d.key, k.describe(d.objects)))
+		key := d.key
+		if k.keyText != nil {
+			key = k.keyText(d.objects[0])
+		}
+		lines = append(lines, fmt.Sprintf("  %s: %s", key, k.describe(d.objects)))
 	}
-	return fmt.Errorf("%d %s name(s) are held by more than one %s tagged %s, so it is not clear which one"+
+	return fmt.Errorf("%d %s %s(s) are held by more than one %s tagged %s, so it is not clear which one"+
 		" the YAML means; nothing was changed in the %s phase. For each, delete the %ss that are not meant"+
 		" or remove the %s tag from them:\n%s",
-		len(dups), k.label, k.label, constants.ManagedTagSlug, k.label, k.label, constants.ManagedTagSlug, strings.Join(lines, "\n"))
+		len(dups), k.label, k.noun(), k.label, constants.ManagedTagSlug, k.label, k.label, constants.ManagedTagSlug, strings.Join(lines, "\n"))
 }
 
 // fallbackID returns the ID of the one untagged object a fallback lookup
@@ -190,8 +207,8 @@ func (k matchKind) fallbackID(name, where string, found []client.Object) (int, e
 	case 1:
 		return utils.GetIDFromObject(found[0]), nil
 	}
-	return 0, fmt.Errorf("%s %s: %d %ss of that name exist %s and none is tagged %s (%s);"+
-		" delete or rename all but one in NetBox", k.label, name, len(found), k.label, where, constants.ManagedTagSlug, k.describe(found))
+	return 0, fmt.Errorf("%s %s: %d %ss of that %s exist %s and none is tagged %s (%s);"+
+		" delete or rename all but one in NetBox", k.label, name, len(found), k.label, k.noun(), where, constants.ManagedTagSlug, k.describe(found))
 }
 
 // logUndeclared lists the managed objects no declaration matched. They are
@@ -213,15 +230,29 @@ func (k matchKind) logUndeclared(logger *utils.Logger, objs []client.Object) {
 // RenameLookup made it. previous returns "" for an object not to check.
 func checkUnmanagedRenames[T any](c *client.NetBoxClient, k matchKind, declared []T, res matchResult,
 	name, previous func(T) string) error {
+	return checkUnmanagedPrevious(c, k, declared, res, name, previous, func(d T) map[string]interface{} {
+		if prev := previous(d); prev != "" && prev != name(d) {
+			return map[string]interface{}{"name": prev}
+		}
+		return nil
+	})
+}
+
+// checkUnmanagedPrevious is checkUnmanagedRenames for a type whose previous
+// key is not a name alone: lookup returns the filter that finds an object
+// under its previous key, or nil for an object not to check.
+func checkUnmanagedPrevious[T any](c *client.NetBoxClient, k matchKind, declared []T, res matchResult,
+	name, previous func(T) string, lookup func(T) map[string]interface{}) error {
 	var problems []string
 	for i, d := range declared {
-		prev := previous(d)
-		if res.ids[i] != 0 || prev == "" || prev == name(d) {
+		filter := lookup(d)
+		if res.ids[i] != 0 || filter == nil {
 			continue
 		}
-		found, err := c.FindComponent(k.app, k.endpoint, map[string]interface{}{"name": prev})
+		prev := previous(d)
+		found, err := c.FindComponent(k.app, k.endpoint, filter)
 		if err != nil {
-			return fmt.Errorf("failed to look up the previous name %s of %s %s: %w", prev, k.label, name(d), err)
+			return fmt.Errorf("failed to look up the previous %s %s of %s %s: %w", k.noun(), prev, k.label, name(d), err)
 		}
 		var unmanaged []client.Object
 		for _, obj := range found {
@@ -234,8 +265,8 @@ func checkUnmanagedRenames[T any](c *client.NetBoxClient, k matchKind, declared 
 		}
 		problems = append(problems, fmt.Sprintf("%s %s: rename_from %s matches an object that is not managed by this tool"+
 			" (no %q tag: %s), and renaming it could rename something unrelated. Rename it in NetBox by hand, or declare"+
-			" it under its current name first so it is adopted",
-			k.endpoint, name(d), prev, constants.ManagedTagSlug, k.describe(unmanaged)))
+			" it under its current %s first so it is adopted",
+			k.endpoint, name(d), prev, constants.ManagedTagSlug, k.describe(unmanaged), k.noun()))
 	}
 	if len(problems) > 0 {
 		return fmt.Errorf("%s; nothing was changed in the %s phase", strings.Join(problems, "\n"), k.label)

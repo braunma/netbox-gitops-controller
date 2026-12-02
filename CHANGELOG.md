@@ -267,6 +267,21 @@ are about to run before applying a sync with pruning enabled.
   `rename_from` that names only an untagged VM stops it before the VM phase
   writes. A full, unrestricted sync lists the undeclared `gitops`-tagged VMs
   in one info line and deletes nothing.
+- **VLANs are matched the same way, by VID within their group or site,
+  before the first VLAN is written.** A VLAN's key is its group and VID, or
+  its site and VID for a VLAN without a group; `rename_from` still holds the
+  previous VID. The `gitops`-tagged VLANs are listed once per run and each
+  declared VLAN is updated by ID. A VLAN in a group whose site changed is one
+  update, without the special lookup in the group; one without a group stays
+  bound to its site. Two `gitops`-tagged VLANs with one key stop the run
+  with their IDs, groups and sites. A VLAN nothing tagged matches is looked
+  up as before, in its group, then at its site by VID: an untagged one is
+  adopted, and a VLAN that gains a group is found at its site and given the
+  group. A `rename_from` that names only an untagged VLAN stops the run
+  before the VLAN phase writes. A full, unrestricted sync lists the
+  undeclared `gitops`-tagged VLANs in one info line and deletes nothing.
+  The plan names a matched VLAN `name=<vlan name>` instead of
+  `site_id=<id>` or `group_id=<id>`.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more
