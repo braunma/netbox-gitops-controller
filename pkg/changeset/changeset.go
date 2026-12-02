@@ -431,19 +431,8 @@ func compareDevices(base, head *loader.Dataset, changedTypes map[string]map[stri
 	for _, name := range removed {
 		res.Removed = append(res.Removed, "device "+name)
 	}
-	// NetBox identifies a device by its name within a site. A device whose
-	// site changed is therefore created anew, and the one at the old site is
-	// what the next pruning sync removes.
-	fwd := forwardOf(head)
-	was := map[string]*models.DeviceConfig{}
-	for _, d := range base.Devices {
-		was[d.Name] = d
-	}
-	for _, d := range head.Devices {
-		if old, ok := was[d.Name]; ok && fwd.site(old.SiteSlug) != d.SiteSlug {
-			res.Removed = append(res.Removed, fmt.Sprintf("device %s at site %s (it moved to %s, where NetBox gets a new device)", d.Name, old.SiteSlug, d.SiteSlug))
-		}
-	}
+	// A device whose site changed is selected as changed: the sync finds the
+	// managed device at its old site and moves it, so nothing is left behind.
 
 	// Dependencies. A device is built from its device type and its modules'
 	// types, sits in a bay its parent provides, and its cables end on ports
@@ -555,18 +544,8 @@ func compareVMs(base, head *loader.Dataset, changedClusters map[string]bool, res
 	for _, name := range removed {
 		res.Removed = append(res.Removed, "VM "+name)
 	}
-	// A clustered VM is identified by its name within the cluster, so one
-	// that moved into another cluster is created anew as well. (A VM that
-	// left its cluster is looked up by name alone and stays the same VM.)
-	wasVM := map[string]*models.VMConfig{}
-	for _, vm := range base.VMs {
-		wasVM[vm.Name] = vm
-	}
-	for _, vm := range head.VMs {
-		if old, ok := wasVM[vm.Name]; ok && vm.Cluster != "" && forwardOf(head).cluster(old.Cluster) != vm.Cluster {
-			res.Removed = append(res.Removed, fmt.Sprintf("VM %s in %s (it moved to %s, where NetBox gets a new VM)", vm.Name, place(old.Cluster), place(vm.Cluster)))
-		}
-	}
+	// A VM whose cluster changed is selected as changed: the sync finds the
+	// managed VM in its old cluster and moves it, so nothing is left behind.
 	for _, vm := range head.VMs {
 		if !res.VMs[vm.Name] && vm.Cluster != "" && changedClusters[vm.Cluster] {
 			res.VMs[vm.Name] = true
@@ -774,25 +753,17 @@ func missing(was, now []part, owner string) []string {
 	return out
 }
 
-// place names where a VM lives, for the output.
-func place(cluster string) string {
-	if cluster == "" {
-		return "no cluster"
-	}
-	return "cluster " + cluster
-}
-
-// forward maps the names of sites, VRFs and clusters a dataset renamed with
+// forward maps the names of sites and VRFs a dataset renamed with
 // rename_from: previous name -> current name. Identities that are built from
-// such a name (a VLAN in a site, a prefix in a VRF, a VM in a cluster) are
+// such a name (a VLAN in a site, a prefix in a VRF) are
 // read through it on the base side, so a renamed scope does not make
 // everything in it look removed and created again.
 type forward struct {
-	sites, vrfs, clusters map[string]string
+	sites, vrfs map[string]string
 }
 
 func forwardOf(ds *loader.Dataset) forward {
-	f := forward{sites: map[string]string{}, vrfs: map[string]string{}, clusters: map[string]string{}}
+	f := forward{sites: map[string]string{}, vrfs: map[string]string{}}
 	for _, s := range ds.Sites {
 		if s.RenameFrom != "" {
 			f.sites[s.RenameFrom] = s.Slug
@@ -803,17 +774,11 @@ func forwardOf(ds *loader.Dataset) forward {
 			f.vrfs[v.RenameFrom] = v.Name
 		}
 	}
-	for _, c := range ds.Clusters {
-		if c.RenameFrom != "" {
-			f.clusters[c.RenameFrom] = c.Name
-		}
-	}
 	return f
 }
 
-func (f forward) site(slug string) string    { return now(f.sites, slug) }
-func (f forward) vrf(name string) string     { return now(f.vrfs, name) }
-func (f forward) cluster(name string) string { return now(f.clusters, name) }
+func (f forward) site(slug string) string { return now(f.sites, slug) }
+func (f forward) vrf(name string) string  { return now(f.vrfs, name) }
 
 func now(renamed map[string]string, name string) string {
 	if to, ok := renamed[name]; ok {

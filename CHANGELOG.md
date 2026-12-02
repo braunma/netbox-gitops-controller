@@ -97,6 +97,18 @@ are about to run before applying a sync with pruning enabled.
   of that name carrying the `gitops` tag is now updated and moved instead.
   An unmanaged device of the same name is not taken over.
 
+- **A managed VM the YAML moved to another cluster is moved, not created
+  twice.** A clustered VM is looked up by name within its declared cluster,
+  so after its cluster changed the lookup missed it: a second VM was
+  created, moving the primary address over failed with "Cannot reassign IP
+  address while it is designated as the primary IP for the parent object",
+  and prune would have deleted the original with its interfaces, MAC
+  addresses and services. When the declared cluster has no VM of that name,
+  the one VM of that name carrying the `gitops` tag is now updated and moved
+  instead. An unmanaged VM of the same name is not taken over. A
+  change-based plan no longer lists a moved device or VM as no longer
+  declared, since neither is left behind any more.
+
 - **An object with a half assignment can be adopted.** NetBox can hold an IP
   address with an `assigned_object_type` but no `assigned_object_id`, for
   example when its interface is gone. NetBox rejects every change to such an

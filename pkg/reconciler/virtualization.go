@@ -289,6 +289,9 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		lookup := map[string]interface{}{"name": vm.Name}
 		if hasCluster {
 			lookup["cluster_id"] = clusterID
+			if vm.RenameFrom == "" {
+				lookup = vr.vmLookupAcrossClusters(vm.Name, clusterID, lookup)
+			}
 		}
 
 		vmID, err := ensure(vr.client, "virtualization", "virtual-machines", ensureSpec{
@@ -319,6 +322,38 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	}
 
 	return nil
+}
+
+// vmLookupAcrossClusters returns the lookup for a VM that this tool manages
+// in another cluster. A clustered VM is looked up by name within its declared
+// cluster, so after the YAML moved it to another cluster the lookup misses it:
+// a second VM is created, moving its primary address over fails ("Cannot
+// reassign IP address while it is designated as the primary IP"), and prune
+// would delete the original with its interfaces and services. The lint keeps
+// VM names unique across the repository, so a single managed VM of that name
+// elsewhere is the declared one: it is looked up by ID and the update moves
+// it. An unmanaged VM of the same name is left alone, like rename_from does,
+// since it may be something unrelated.
+func (vr *VirtualizationReconciler) vmLookupAcrossClusters(name string, clusterID int, clusterLookup map[string]interface{}) map[string]interface{} {
+	found, err := vr.client.Filter("virtualization", "virtual-machines", map[string]interface{}{"name": name})
+	if err != nil || len(found) == 0 {
+		return clusterLookup
+	}
+	var managed []client.Object
+	for _, vm := range found {
+		if clusterID != 0 && utils.GetIDFromObject(vm["cluster"]) == clusterID {
+			return clusterLookup
+		}
+		if vr.client.HasManagedTag(vm) {
+			managed = append(managed, vm)
+		}
+	}
+	if len(managed) != 1 {
+		return clusterLookup
+	}
+	id := utils.GetIDFromObject(managed[0])
+	vr.logger.Info("  ⟳ Moving VM %s to its declared cluster (ID: %d)", name, id)
+	return map[string]interface{}{"id": id}
 }
 
 // reconcileVMInterfaces reconciles a VM's interfaces, including site-scoped
