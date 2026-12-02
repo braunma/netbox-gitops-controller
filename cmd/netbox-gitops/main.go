@@ -260,8 +260,8 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Skipping phase 2 (network & types): %s", skipped)
 	}
 
-	// The devices whose cluster does not exist yet when they are reconciled
-	// get it in phase 4, after the clusters.
+	// The devices whose cluster does not exist yet when they are reconciled,
+	// or is still at another site, get it in phase 4, after the clusters.
 	var laterClusters []reconciler.DeviceCluster
 
 	// =========================================================================
@@ -295,7 +295,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 	} else {
 		logger.Info("Skipping phase 4 (virtualization): %s", skipped)
 		for _, dc := range laterClusters {
-			logger.Warning("Cluster %s of device %s was not assigned: it did not exist yet, and phase 4 creates the clusters", dc.Cluster, dc.Device)
+			logger.Warning("Cluster %s of device %s was not assigned: it did not exist yet or is still at another site, and phase 4 creates and moves the clusters", dc.Cluster, dc.Device)
 		}
 	}
 
@@ -661,6 +661,7 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 
 	deviceReconciler := reconciler.NewDeviceReconciler(c)
 	deviceReconciler.SetDeviceTypes(ds.DeviceTypes)
+	deviceReconciler.SetClusters(ds.Clusters)
 	if err := deviceReconciler.ReconcileDevices(allDevices); err != nil {
 		logger.Error("Failed to reconcile devices", err)
 		return nil, err
@@ -670,8 +671,8 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 }
 
 // runVirtualization reconciles cluster types, cluster groups and clusters,
-// then assigns the devices whose cluster did not exist yet in the device
-// phase (laterClusters), then the virtual machines.
+// then assigns the devices whose cluster did not exist yet, or was still at
+// another site, in the device phase (laterClusters), then the virtual machines.
 func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, logger *utils.Logger) error {
 	virtReconciler := reconciler.NewVirtualizationReconciler(c)
 

@@ -234,7 +234,16 @@ platform or cluster leaves the one NetBox has alone.
 
 Clusters are reconciled after the devices. A device that names a cluster new
 in the same commit is created first and assigned to it once the cluster
-exists, in the same run.
+exists, in the same run. The same goes for a cluster the commit moves to the
+device's site (its `site` changes to the device's): NetBox refuses a device
+whose cluster is at another site, so the device is assigned once the cluster
+has moved, in the same run.
+
+One move takes two commits: devices that change site together with a cluster
+they already belong to. NetBox moves neither the cluster nor its devices
+while the other is still at the old site. Take the devices out of the
+cluster (drop `cluster` and remove it in NetBox) in the first commit, and
+move both and name the cluster again in the second.
 
 ### Several addresses on one interface
 

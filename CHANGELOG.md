@@ -21,7 +21,8 @@ are about to run before applying a sync with pruning enabled.
   `unknown-cluster` as for VMs, plus `platform-manufacturer` and
   `cluster-site` for the two conditions NetBox puts on them. A device that
   names neither leaves the values NetBox has alone. A cluster new in the
-  same run is assigned in the virtualization phase, once it exists.
+  same run, or one the same run moves to the device's site, is assigned in
+  the virtualization phase, once it is there.
 - **`netbox-gitops drift` finds what was changed in NetBox by hand and
   writes it into the YAML.** It reads NetBox's change log for the entries
   that are not the controller's and reports the fields a person wrote last,
@@ -50,6 +51,19 @@ are about to run before applying a sync with pruning enabled.
   like a name that matches nothing.
 
 ### Fixed
+
+- **A cluster that moves to its devices' site and the devices that join it
+  sync in one run.** Devices are reconciled before clusters, so the device
+  update named a cluster NetBox still held at its old site, NetBox refused it
+  (`The assigned cluster belongs to a different site`) and the whole run
+  stopped; the assignment had to wait for a second sync. A device whose
+  cluster the YAML declares at the device's site, while NetBox still holds it
+  elsewhere, now gets it after the clusters, like a cluster new in the run,
+  and a dry run plans it the same way. That later assignment also kept only
+  the `gitops` tag on the device and dropped the tags the YAML gives it, for
+  clusters new in the run too; it now sends them along. One move still takes
+  two syncs: a device that changes site together with a cluster it already
+  belongs to, since NetBox moves neither while the other is at the old site.
 
 - **An ASN's sites are stored on NetBox 4.2.** That release keeps the
   assignment on the site (`asns`) and drops a `sites` sent to the ASN
