@@ -203,3 +203,33 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.2 %
   a matched object vanished before its write).
 
 ## Review
+
+### Round 1 — commit 89e15e8
+
+Reviewed against the order, D1 and D6. One shared create/record path
+(`prepare`, `createRecorded`); `Apply`, `ApplyByID` and `CreateNew` sit on it.
+An ambiguous lookup is an error that names every ID and writes nothing; no
+existing test relied on `existing[0]`. Gate verified by the architect: lint,
+coverage 75.2 %, ingest, yamlcheck, build; not behind `main`.
+
+**End-to-end against a real NetBox** (v4.6.7, provisioned with
+`tests/e2e/provision-local.sh`): all eight suites of `make e2e` pass on this
+commit (run, rename, changed, repo-data, ipam, tags, power, pdu), as they do on
+the state after step 04. This is the first check of steps 01–05 against
+NetBox's own rules (overlap, uniqueness), which the fake does not enforce.
+
+Open questions, decided:
+
+1. `<start>-<end>` label for ranges: accepted.
+2. `CreateNew`, `ApplyByID`, `ensureSpec` fields: accepted.
+3. One label on the create path: accepted.
+4. **Prefixes and interface addresses without a VRF** search every VRF; an
+   address held both globally and in a VRF now stops the run. Accepted as the
+   safe behaviour for now. Narrowing to `vrf_id=null` changes what existing
+   YAML means, so it is an owner decision, recorded in `ARCHITECTURE.md` under
+   "Open decisions".
+5. Accepted.
+6. Reference resolution (`resolveRef` & co.) taking the first slug/name hit:
+   accepted as out of scope; slugs are unique in NetBox.
+
+**Approved.** Step 05 is done.

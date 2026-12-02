@@ -91,8 +91,8 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | done |
 | 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | done |
 | 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | done |
-| 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | in progress |
-| 6 | Remove the change-based sync (D3) | open |
+| 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | done |
+| 6 | Remove the change-based sync (D3) — needs measurements against a NetBox of production size first | open, waiting for the owner |
 | 7 | Review the peripheral commands (D5) | open |
 
 Each step gets its work order when the previous one is approved, so it can
@@ -103,3 +103,20 @@ stay mergeable into `main` after every step (see the merge gate in
 VMs and VLANs were planned as one step. They are split because a VLAN's key
 cannot be its name alone: the site or VLAN group is part of what a VLAN is,
 whereas a VM's cluster is only where it runs.
+
+## Open decisions (owner)
+
+- **"No VRF" on prefixes and interface addresses.** Their lookup searches
+  every VRF. Since step 05 an address held both globally and in a VRF stops
+  the run instead of updating either. Making "no VRF" mean the global table
+  (`vrf_id=null`, as IP ranges and `definitions/ip_addresses` already do)
+  would be consistent with D6, but a prefix NetBox holds only in a VRF and the
+  YAML declares without one would then be created again in the global table.
+- **Step 6 changes the GitLab pipeline** (`.gitlab-ci.yml`, `drift`). It starts
+  once a full sync has been timed against a NetBox of production size.
+
+## Verification
+
+Besides the merge gate, every approved step from 05 on has passed `make e2e`
+(all eight suites) against a throwaway NetBox provisioned with
+`tests/e2e/provision-local.sh`.

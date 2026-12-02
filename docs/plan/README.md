@@ -11,7 +11,9 @@ Each file here is one step of the plan in [`../ARCHITECTURE.md`](../ARCHITECTURE
 3. The implementer finishes with every item under **Done when** checked, and
    fills in the **Report** section: what changed, which files, test output,
    deviations from the order and why.
-4. The architect reviews against the order and `ARCHITECTURE.md`. Findings go
+4. The architect reviews against the order and `ARCHITECTURE.md`, reruns the
+   merge gate and runs `make e2e` against a throwaway NetBox
+   (`tests/e2e/provision-local.sh`) before approving. Findings go
    into the **Review** section; the implementer fixes them. The step is done
    when the review says so.
 
