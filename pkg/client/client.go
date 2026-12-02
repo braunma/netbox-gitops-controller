@@ -459,6 +459,9 @@ func (c *NetBoxClient) Create(app, endpoint string, data map[string]interface{})
 // create issues the POST without recording; Apply records with a better label.
 func (c *NetBoxClient) create(app, endpoint string, data map[string]interface{}) (Object, error) {
 	path := fmt.Sprintf("/api/%s/%s/", app, endpoint)
+	// Before the request: whether it succeeds, fails or times out, a list
+	// taken earlier can no longer be trusted to hold every object of that name.
+	c.components.created(app, endpoint, data["name"])
 	return c.Request("POST", path, data)
 }
 

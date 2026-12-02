@@ -384,7 +384,7 @@ func (dr *DeviceReconciler) findPDU(device *models.DeviceConfig, name string) (i
 	if id, ok := dr.pduIDs[key]; ok {
 		return id, nil
 	}
-	found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
+	found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": name})
 	if err != nil {
 		return 0, fmt.Errorf("failed to look up PDU %s: %w", name, err)
 	}

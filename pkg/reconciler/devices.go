@@ -14,6 +14,9 @@ import (
 
 // DeviceReconciler handles device reconciliation
 type DeviceReconciler struct {
+	// bayTemplates holds the device bay templates of the device types seen
+	// in this run, by device type ID.
+	bayTemplates    map[int][]client.Object
 	client          *client.NetBoxClient
 	logger          *utils.Logger
 	cableReconciler *CableReconciler
@@ -243,7 +246,7 @@ func (dr *DeviceReconciler) protectSkippedDevice(device *models.DeviceConfig) {
 	}
 	var ids []int
 	for _, name := range names {
-		found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
+		found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": name})
 		if err != nil {
 			dr.logger.Warning("Could not look up skipped device %s to keep it from prune: %v", name, err)
 			for _, endpoint := range []string{"devices", "interfaces", "front-ports", "rear-ports", "modules", "cables"} {
@@ -433,6 +436,30 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 		return err
 	}
 
+	// A run over many devices looks each of them up by name several times
+	// (itself, as a parent, as a cable or power peer) and each interface
+	// address once. List the devices and the routing tables once instead; a
+	// change-based sync with a few devices in scope keeps the single lookups.
+	if len(devices) >= devicePreloadMinimum {
+		defer dr.client.PreloadDevices()()
+	}
+	declared := make(map[string]int)
+	for _, device := range devices {
+		for _, iface := range device.Interfaces {
+			for _, ip := range iface.Addresses() {
+				declared[ip.VRF]++
+			}
+		}
+	}
+	for vrf, count := range declared {
+		if vrf == "" || count < addressPreloadMinimum {
+			continue
+		}
+		if vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", vrf); ok {
+			defer dr.client.PreloadAddresses(vrfID)()
+		}
+	}
+
 	// Phase 1: Reconcile all devices and their ports
 	dr.logger.Debug("═══ Phase 1: Devices and Ports ═══")
 	for i, device := range devices {
@@ -475,6 +502,11 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 
 	return nil
 }
+
+// devicePreloadMinimum is how many devices a run must reconcile before all
+// devices are listed in one go. The listing costs a request per page of every
+// device NetBox holds, so below this the single lookups are cheaper.
+const devicePreloadMinimum = 10
 
 // sortDevicesByDependency returns the devices ordered so that a parent always
 // precedes the children it hosts, at any nesting depth. Devices that are not
@@ -600,7 +632,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 		// Find parent device (live lookup: a parent declared in the same run has
 		// really been created by an earlier iteration on a live apply).
-		parentDevices, err := dr.client.Filter("dcim", "devices", map[string]interface{}{
+		parentDevices, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{
 			"name": device.ParentDevice,
 		})
 		if err != nil {
@@ -1023,7 +1055,7 @@ func declaredInterfaceTags(device *models.DeviceConfig, name string) []string {
 // by ID and the update moves it. An unmanaged device of the same name is left
 // alone, like rename_from does, since it may be something unrelated.
 func (dr *DeviceReconciler) deviceLookupAcrossSites(name string, siteID int, siteLookup map[string]interface{}) map[string]interface{} {
-	found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
+	found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": name})
 	if err != nil || len(found) == 0 {
 		return siteLookup
 	}
@@ -1422,11 +1454,22 @@ func (dr *DeviceReconciler) installDeviceIntoBay(deviceID, deviceBayID int, devi
 // based on the device type templates
 func (dr *DeviceReconciler) reconcileDeviceBays(deviceID, deviceTypeID int) error {
 	// Get device bay templates for this device type
-	templates, err := dr.client.Filter("dcim", "device-bay-templates", map[string]interface{}{
-		"device_type_id": deviceTypeID,
-	})
-	if err != nil {
-		return fmt.Errorf("failed to get device bay templates: %w", err)
+	// The device types are reconciled before the devices and nothing here
+	// changes their templates, so one listing per type serves every device
+	// of that type.
+	templates, known := dr.bayTemplates[deviceTypeID]
+	if !known {
+		var err error
+		templates, err = dr.client.Filter("dcim", "device-bay-templates", map[string]interface{}{
+			"device_type_id": deviceTypeID,
+		})
+		if err != nil {
+			return fmt.Errorf("failed to get device bay templates: %w", err)
+		}
+		if dr.bayTemplates == nil {
+			dr.bayTemplates = make(map[int][]client.Object)
+		}
+		dr.bayTemplates[deviceTypeID] = templates
 	}
 
 	// If no templates, this device type doesn't support bays - skip silently
@@ -1722,7 +1765,7 @@ type portInfo struct {
 func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *portInfo {
 	// Get device ID using LIVE lookup (not cache)
 	// Devices are not loaded into cache, so we must query NetBox directly
-	devices, err := dr.client.Filter("dcim", "devices", map[string]interface{}{
+	devices, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{
 		"name": deviceName,
 	})
 	if err != nil || len(devices) == 0 {

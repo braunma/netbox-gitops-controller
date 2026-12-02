@@ -231,6 +231,15 @@ are about to run before applying a sync with pruning enabled.
 
 ### Changed
 
+- **A full sync asks NetBox less.** Every device was looked up by name
+  several times over (itself, as a parent, as a cable or power peer), one
+  request each, and every interface address once. A run over ten or more
+  devices now lists the devices once and the declared routing tables once,
+  and reads the device bay templates once per device type. On an inventory
+  of 223 devices a full `--dry-run` went from 2210 requests to 1280 and from
+  3m10s to 1m48s, with the same plan. A name stops being answered from the
+  list as soon as the run writes to a device of that name or creates one,
+  and a name the list does not hold is asked of NetBox, as before.
 - **A merge request's pipeline plans once.** `go_validate` ran the full
   `--dry-run` that `go_plan` runs right after it, so every merge request
   waited for the same plan twice. It now runs `validate` only. Two new

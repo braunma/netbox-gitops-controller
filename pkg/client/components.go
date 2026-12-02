@@ -58,6 +58,14 @@ type componentScope struct {
 	// byName holds the objects still safe to answer a lookup with, by their
 	// value of field: those the run has not changed since the snapshot.
 	byName map[string][]Object
+	// global marks a snapshot of every object of the endpoint rather than of
+	// one parent's (see PreloadDevices). It answers a lookup by name alone or
+	// by name and site.
+	global bool
+	// stale holds the names a global snapshot no longer answers for: an
+	// object of that name was written or created by this run, so the list
+	// under that name may be incomplete or out of date.
+	stale map[string]bool
 }
 
 func scopeID(parentKey, parent string) string {
@@ -90,6 +98,16 @@ func (ci *componentIndex) put(app, endpoint, parentKey, parent, field string, ob
 	ci.scopes[key][scopeID(parentKey, parent)] = scope
 }
 
+// putGlobal stores a snapshot of every object of an endpoint.
+func (ci *componentIndex) putGlobal(app, endpoint, field string, objs []Object) {
+	ci.put(app, endpoint, "", "", field, objs)
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	scope := ci.scopes[app+"/"+endpoint][scopeID("", "")]
+	scope.global = true
+	scope.stale = make(map[string]bool)
+}
+
 func (ci *componentIndex) release(app, endpoint, parentKey, parent string) {
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
@@ -104,13 +122,18 @@ func (ci *componentIndex) release(app, endpoint, parentKey, parent string) {
 // ok is false whenever the snapshot cannot answer with certainty; the caller
 // then asks NetBox.
 func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interface{}) ([]Object, bool) {
-	if len(filters) != 2 {
-		return nil, false
-	}
-
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
 	for _, scope := range ci.scopes[app+"/"+endpoint] {
+		if scope.global {
+			if objs, ok := scope.lookupGlobal(filters); ok {
+				return objs, true
+			}
+			continue
+		}
+		if len(filters) != 2 {
+			continue
+		}
 		parent, ok := filters[scope.parentKey]
 		if !ok || fmt.Sprintf("%v", parent) != scope.parent {
 			continue
@@ -131,6 +154,55 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 		return nil, false
 	}
 	return nil, false
+}
+
+// lookupGlobal answers a {"name": X} or {"name": X, "site_id": S} lookup from
+// a snapshot of the whole endpoint. A name the run has touched, a name the
+// snapshot does not hold and any other filter are left to NetBox.
+func (scope *componentScope) lookupGlobal(filters map[string]interface{}) ([]Object, bool) {
+	name, ok := filters[scope.field].(string)
+	if !ok || scope.stale[name] {
+		return nil, false
+	}
+	matches := scope.byName[name]
+	if len(matches) == 0 {
+		return nil, false
+	}
+	switch len(filters) {
+	case 1:
+		return append([]Object(nil), matches...), true
+	case 2:
+		site, ok := filters["site_id"]
+		if !ok {
+			return nil, false
+		}
+		var at []Object
+		for _, obj := range matches {
+			if fmt.Sprintf("%v", utils.GetIDFromObject(obj["site"])) == fmt.Sprintf("%v", site) {
+				at = append(at, obj)
+			}
+		}
+		if len(at) == 1 {
+			return at, true
+		}
+	}
+	return nil, false
+}
+
+// created is called when the run has created an object: a global snapshot
+// taken before does not hold it, so it stops answering for that name.
+func (ci *componentIndex) created(app, endpoint string, name interface{}) {
+	n, ok := name.(string)
+	if !ok {
+		return
+	}
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	for _, scope := range ci.scopes[app+"/"+endpoint] {
+		if scope.global && scope.field == "name" {
+			scope.stale[n] = true
+		}
+	}
 }
 
 // all returns the snapshot of a scope as it was taken.
@@ -155,6 +227,8 @@ func (ci *componentIndex) forget(app, endpoint string, id int) {
 			for _, obj := range objs {
 				if utils.GetIDFromObject(obj) != id {
 					kept = append(kept, obj)
+				} else if scope.global {
+					scope.stale[name] = true
 				}
 			}
 			if len(kept) == 0 {
@@ -231,6 +305,30 @@ func (c *NetBoxClient) PreloadAddresses(vrf interface{}) (release func()) {
 	}
 	c.components.put("ipam", "ip-addresses", "vrf_id", parent, "address", objs)
 	return func() { c.components.release("ipam", "ip-addresses", "vrf_id", parent) }
+}
+
+// PreloadDevices lists every device once and lets Apply and FindComponent
+// answer the device lookups of a run from the result: by name alone, as the
+// cable, parent and power lookups ask, and by name and site, as the device
+// itself is looked up. The returned function drops the snapshot.
+//
+// Without it a full sync looks every device up by name several times over,
+// one request each, which was a third of the time of a run that changes
+// nothing.
+//
+// Unlike the component snapshots this one spans the devices of a whole run,
+// so it is stricter about what it still answers: a name stops being answered
+// as soon as the run writes to a device of that name or creates one, and a
+// name the list does not hold is asked of NetBox. A failed listing loads
+// nothing.
+func (c *NetBoxClient) PreloadDevices() (release func()) {
+	objs, err := c.Filter("dcim", "devices", nil)
+	if err != nil {
+		c.logger.Debug("  → could not preload the devices, looking them up one by one: %v", err)
+		return func() {}
+	}
+	c.components.putGlobal("dcim", "devices", "name", objs)
+	return func() { c.components.release("dcim", "devices", "", "") }
 }
 
 // PreloadedComponents returns the list PreloadComponents fetched for a parent,

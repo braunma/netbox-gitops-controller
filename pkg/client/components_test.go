@@ -303,3 +303,90 @@ func TestPreloadAddressesSkipsAPlannedVRF(t *testing.T) {
 		t.Errorf("a planned VRF was listed (%d requests)", lists)
 	}
 }
+
+func dev(id, site int, name string) Object {
+	return Object{
+		"id": float64(id), "name": name,
+		"site": map[string]interface{}{"id": float64(site)},
+		"tags": []interface{}{map[string]interface{}{"id": float64(1), "slug": "gitops"}},
+	}
+}
+
+func findDevice(t *testing.T, c *NetBoxClient, filters map[string]interface{}) []Object {
+	t.Helper()
+	objs, err := c.FindComponent("dcim", "devices", filters)
+	if err != nil {
+		t.Fatalf("FindComponent(%v) error = %v", filters, err)
+	}
+	return objs
+}
+
+// One listing answers the device lookups of a run: by name alone, every
+// device of that name, and by name and site, the one at that site.
+func TestDeviceSnapshotAnswersByNameAndBySite(t *testing.T) {
+	cs, c := newComponentServer(t,
+		dev(1, 1, "sw1"), dev(2, 1, "sw2"), dev(3, 1, "dup"), dev(4, 2, "dup"))
+	defer c.PreloadDevices()()
+
+	if got := findDevice(t, c, map[string]interface{}{"name": "sw1"}); len(got) != 1 || got[0]["id"] != float64(1) {
+		t.Errorf("name lookup = %v, want device 1", got)
+	}
+	if got := findDevice(t, c, map[string]interface{}{"name": "dup"}); len(got) != 2 {
+		t.Errorf("name lookup of a name held twice = %v, want both devices", got)
+	}
+	if got := findDevice(t, c, map[string]interface{}{"name": "dup", "site_id": 2}); len(got) != 1 || got[0]["id"] != float64(4) {
+		t.Errorf("name and site lookup = %v, want device 4", got)
+	}
+	if lists, _ := cs.counts(); lists != 1 {
+		t.Fatalf("expected the one listing to answer all three lookups, got %d list(s)", lists)
+	}
+}
+
+// What the snapshot cannot answer exactly is NetBox's to answer: a name it
+// does not hold (never "does not exist"), a name that is not at the site
+// asked for, and any other filter.
+func TestDeviceSnapshotLeavesTheRestToNetBox(t *testing.T) {
+	cs, c := newComponentServer(t, dev(1, 1, "sw1"))
+	defer c.PreloadDevices()()
+
+	for i, filters := range []map[string]interface{}{
+		{"name": "unknown"},
+		{"name": "sw1", "site_id": 2},
+		{"serial": "ABC"},
+		{"name": "sw1", "tenant_id": 3},
+	} {
+		findDevice(t, c, filters)
+		if lists, _ := cs.counts(); lists != i+2 {
+			t.Errorf("lookup %v: expected a live request (%d lists), got %d", filters, i+2, lists)
+		}
+	}
+}
+
+// A name stops being answered once the run writes to a device of that name
+// or creates one: the listing may be out of date or incomplete for it.
+func TestDeviceSnapshotStopsAnsweringForNamesTheRunTouched(t *testing.T) {
+	cs, c := newComponentServer(t, dev(1, 1, "sw1"), dev(2, 1, "sw2"), dev(3, 1, "sw3"))
+	release := c.PreloadDevices()
+
+	if err := c.Update("dcim", "devices", 1, map[string]interface{}{"comments": "x"}); err != nil {
+		t.Fatalf("Update error = %v", err)
+	}
+	if _, err := c.Create("dcim", "devices", map[string]interface{}{"name": "sw2", "site": 2}); err != nil {
+		t.Fatalf("Create error = %v", err)
+	}
+	findDevice(t, c, map[string]interface{}{"name": "sw1"})
+	findDevice(t, c, map[string]interface{}{"name": "sw2"})
+	if lists, _ := cs.counts(); lists != 3 {
+		t.Errorf("expected both touched names to be looked up live (3 lists), got %d", lists)
+	}
+	findDevice(t, c, map[string]interface{}{"name": "sw3"})
+	if lists, _ := cs.counts(); lists != 3 {
+		t.Errorf("expected the untouched name to be answered from the listing, got %d lists", lists)
+	}
+
+	release()
+	findDevice(t, c, map[string]interface{}{"name": "sw3"})
+	if lists, _ := cs.counts(); lists != 4 {
+		t.Errorf("expected a live lookup after release (4 lists), got %d", lists)
+	}
+}
