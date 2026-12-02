@@ -231,6 +231,11 @@ are about to run before applying a sync with pruning enabled.
 
 ### Changed
 
+- **A merge request's pipeline plans once.** `go_validate` ran the full
+  `--dry-run` that `go_plan` runs right after it, so every merge request
+  waited for the same plan twice. It now runs `validate` only. Two new
+  opt-outs, `RUN_VALIDATE` and `RUN_PLAN` (exactly `"false"`), skip either job.
+
 - **The addresses of `definitions/ip_addresses` are no longer looked up one by
   one.** A routing table (a VRF, or the global table) that declares ten or more
   addresses is listed once and the lookups are answered from that list, for a

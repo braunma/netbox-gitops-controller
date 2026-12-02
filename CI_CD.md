@@ -31,8 +31,8 @@ is the one that also writes to NetBox directly, as every scan does.
 | test | `e2e` | branches + MRs, only when `RUN_E2E="true"` | auto | `tests/e2e/{run,rename,repo-data}.sh` against a throwaway NetBox started as a CI service. Never talks to the project's NetBox: it exports its own target in the job shell. |
 | build | `go_build` | branches + MRs | auto | Provides the `netbox-gitops` binary (artifact, 1 week): compiles it, or with `REUSE_BUILD="true"` downloads the one an earlier pipeline built from the same source. |
 | validate | `debug_environment` | — | manual | Dumps repo/Go/env info for debugging, with `go_build`'s binary. |
-| validate | `go_validate` | non-default branches + MRs | auto | `./netbox-gitops validate` (choice values and references against the live instance), then `./netbox-gitops --dry-run`. |
-| plan | `go_plan` | MRs only | auto | `--dry-run --prune`, change-based → `plan-output.txt`: what this merge request changes, every picked object with the reason, and what is no longer declared. Does not show drift. |
+| validate | `go_validate` | non-default branches + MRs, unless `RUN_VALIDATE="false"` | auto | `./netbox-gitops validate`: choice values and references against the live instance. The plan is `go_plan`'s. |
+| plan | `go_plan` | MRs only, unless `RUN_PLAN="false"` | auto | `--dry-run --prune`, change-based → `plan-output.txt`: what this merge request changes, every picked object with the reason, and what is no longer declared. Does not show drift. |
 | plan | `go_plan_full` | MRs + default branch: **manual**; scheduled pipeline: auto | — | `--dry-run --full --prune --detailed-exitcode` → `plan-full-output.txt`: every difference between the YAML and NetBox, hand edits and pending deletions included. Exit 2 (differences found) fails the scheduled job unless `NETBOX_SCHEDULED_APPLY="true"`. |
 | apply | `go_apply` | default branch, not in scheduled pipelines | **manual** | `./netbox-gitops --prune`, change-based: applies what changed since the last sync and records the commit in NetBox. Deletes nothing. |
 | apply | `go_apply_full` | default branch: **manual**; scheduled pipeline: auto when `NETBOX_SCHEDULED_APPLY="true"` | — | `./netbox-gitops --full --prune`: reconciles everything, reverts hand edits, deletes gitops-tagged objects removed from the YAML. |
@@ -57,6 +57,8 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `NETBOX_TOKEN` | — | **Required.** v1 (40 hex chars) or v2 (`nbt_<key>.<secret>`). Mark it masked. |
 | `RUN_TESTS` | `true` | Exactly `"false"` skips `go_test`; any other value runs it. |
 | `RUN_QUALITY_CHECKS` | `true` | Exactly `"false"` skips `go_lint`, `yaml_check` and `ingest_check`. |
+| `RUN_VALIDATE` | `true` | Exactly `"false"` skips `go_validate`. |
+| `RUN_PLAN` | `true` | Exactly `"false"` skips `go_plan`. A merge request then shows no preview of what `go_apply` will do; `go_plan_full` stays a button. |
 | `REUSE_BUILD` | `false` | Exactly `"true"` makes `go_build` store the binary in the project's package registry and reuse it in later pipelines with the same Go source. See [Building once](#building-once). |
 | `RUN_E2E` | `false` | Exactly `"true"` enables `e2e`. Needs a Docker-executor runner. |
 | `NETBOX_PRUNE` | `true` | Exactly `"false"` drops `--prune` from the sync jobs, so objects removed from the YAML stay in NetBox. Any other value prunes: a `gitops`-tagged object no longer declared is deleted by `go_apply_full` (only a full sync deletes). Untagged objects are never touched. |
@@ -92,8 +94,8 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `REDIS_IMAGE` | `valkey/valkey:8-alpine` | Its cache service. |
 
 The `RUN_*` comparisons are literal string matches: `"False"` does not skip
-anything and `"True"` does not enable anything. The two opt-outs (`RUN_TESTS`,
-`RUN_QUALITY_CHECKS`) need exactly `"false"` to skip; the opt-in (`RUN_E2E`)
+anything and `"True"` does not enable anything. The opt-outs (`RUN_TESTS`,
+`RUN_QUALITY_CHECKS`, `RUN_VALIDATE`, `RUN_PLAN`) need exactly `"false"` to skip; the opt-in (`RUN_E2E`)
 needs exactly `"true"` to run.
 
 > **Precedence.** A variable set in the UI — project, group or instance level —
@@ -192,7 +194,7 @@ corrected until somebody clicks `go_apply_full`.
 
 ### Validating branches that add new objects
 
-`go_validate`/`go_plan` run `--dry-run` against live NetBox, so references are
+`go_plan` runs `--dry-run` against live NetBox, so references are
 resolved against what NetBox already contains. Objects a branch *declares* but
 has not applied yet (the site/role/device-type for a brand-new device, etc.)
 do not exist in NetBox during validation. The controller resolves such

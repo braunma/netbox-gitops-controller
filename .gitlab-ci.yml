@@ -148,6 +148,12 @@
 #                              Any other value runs them. Default: "true"
 #   RUN_TESTS                  "false" skips go_test. Any other value runs it.
 #                              Default: "true"
+#   RUN_VALIDATE               "false" skips go_validate (choice values and
+#                              references checked against the live NetBox).
+#                              Any other value runs it. Default: "true"
+#   RUN_PLAN                   "false" skips go_plan, the change-based preview
+#                              in a merge request. Any other value runs it.
+#                              Default: "true". go_plan_full stays a button.
 #   RUN_E2E                    "true" — and only "true" — enables the e2e job.
 #                              Default: "false". Needs a Docker-executor runner
 #                              that can pull the three images above.
@@ -247,6 +253,16 @@ variables:
   # Set to "false" to skip tests (faster pipeline)
   # Default: "true" - runs all tests
   RUN_TESTS: "true"
+
+  # RUN_VALIDATE: Controls go_validate (checks against the live NetBox)
+  # Set to "false" to skip it in merge requests and branch pipelines
+  # Default: "true"
+  RUN_VALIDATE: "true"
+
+  # RUN_PLAN: Controls go_plan (the change-based preview of a merge request)
+  # Set to "false" to skip it; go_plan_full stays available as a button
+  # Default: "true"
+  RUN_PLAN: "true"
 
   # NETBOX_PRUNE: Controls deletion of objects removed from the YAML
   # go_plan previews and go_apply performs `--prune`: a gitops-tagged object
@@ -551,20 +567,17 @@ go_validate:
   stage: validate
   dependencies:
     - go_build
-  variables:
-    # The plan compares against the commit NetBox was last synced to, which a
-    # shallow clone may not hold (it then falls back to a full plan).
-    GIT_DEPTH: "0"
   script:
-    # Ask the target instance what it accepts before planning against it: a
-    # choice value or a reference this NetBox rejects would otherwise surface
-    # as a 400 partway through the apply job, with earlier objects written.
+    # Ask the target instance what it accepts: a choice value or a reference
+    # this NetBox rejects would otherwise surface as a 400 partway through the
+    # apply job, with earlier objects written. The plan itself is go_plan's;
+    # computing it here as well doubled the time a merge request waits.
     - echo "🔍 Validating against the live NetBox..."
     - ./netbox-gitops validate
-    - echo "🔍 Planning with Go implementation..."
-    - ./netbox-gitops --dry-run
     - echo "✅ Validation passed!"
   rules:
+    - if: $RUN_VALIDATE == "false"
+      when: never
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
     - if: $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH
 
@@ -594,6 +607,8 @@ go_plan:
       - plan-output.txt
     expire_in: 1 week
   rules:
+    - if: $RUN_PLAN == "false"
+      when: never
     - if: $CI_PIPELINE_SOURCE == 'merge_request_event'
 
 # Plan everything (drift and deletions included)
