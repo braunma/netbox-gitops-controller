@@ -18,9 +18,10 @@ Each file here is one step of the plan in [`../ARCHITECTURE.md`](../ARCHITECTURE
 ## Rules for implementers
 
 - Stay inside the order's scope. "Not in this step" is binding.
-- **Merge gate**: `make check` and `make build` must pass before the report.
-  `make check` is what CI runs: gofmt, vet, SPDX headers, tests with `-race`,
-  the coverage gate, the ingest path and yamlcheck. New Go files need the
+- **Merge gate**: `make check`, `make coverage` and `make build` must pass
+  before the report. Together they are what CI runs: gofmt, vet, SPDX headers,
+  tests with `-race`, the coverage gate (`make check` alone does not enforce
+  it), the ingest path and yamlcheck. New Go files need the
   `// SPDX-License-Identifier: Apache-2.0` header.
 - The branch must not fall behind `main`. The architect merges `main` into it
   before each step; if `main` moved during a step, report it instead of

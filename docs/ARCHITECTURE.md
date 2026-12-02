@@ -75,8 +75,8 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | Step | Content | Status |
 |---|---|---|
 | 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | done |
-| 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | in progress |
-| 3 | VLANs on `match.go`: key includes site or group (VID 100 at two sites is two VLANs); remove the patch from #111 | open |
+| 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | done |
+| 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | in progress |
 | 4 | IP ranges, prefixes, IP addresses: decide the key (name has none) | open |
 | 5 | Every other type: duplicate check, no more `existing[0]` | open |
 | 6 | Remove the change-based sync (D3) | open |

@@ -185,3 +185,29 @@ Branch not behind `origin/main` (0 commits).
 None from the order. No existing test changed.
 
 ## Review
+
+### Round 1 — commit c6718fb
+
+Reviewed against the order and D1. `matchObjects` is reused unchanged; the
+type-neutral messages moved into a small `matchKind` value with no interface
+or registry, and the device messages stayed word for word the same, which is
+the evidence D1 asked for: a second type needed no new special case.
+`vmLookupAcrossClusters` is gone. Gate verified by the architect, CI-equivalent:
+`make lint`, `make coverage` (74.9 %, bar 65 %), ingest path, yamlcheck,
+`make build`; not behind `main`.
+
+Open questions, decided:
+
+1. Placement warnings before the match: accepted; nothing is written before
+   them.
+2. A skipped VM still matched, counted for duplicates, no fallback: accepted.
+3. A VM without a cluster adopts an untagged VM of its name anywhere: accepted
+   for now, it is today's behaviour. Revisit with D5/step 5.
+4. Dry-run with a planned cluster treats the VM as new: accepted.
+5. No change to `ensureSpec`: accepted, smallest change.
+6. `matchKind`: accepted.
+7. One `tag=` listing per VM phase: accepted; a VM snapshot is not needed for
+   correctness. Step 6 (full sync only) decides about preloading.
+8. Drift passes `false`: accepted.
+
+**Approved.** Step 02 is done.
