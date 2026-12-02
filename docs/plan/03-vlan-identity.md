@@ -197,3 +197,26 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.1 %
 - No existing test changed.
 
 ## Review
+
+### Round 1 — commit e90cfc6
+
+Reviewed against the order, D1 and D6. The composite key works on
+`matchObjects` unchanged; `matchKind` grew two optional fields and the device
+and VM messages are unchanged. `vlanLookupInGroup` is gone. Gate verified by
+the architect: lint, coverage 75.0 % (bar 65 %), ingest, yamlcheck, build; not
+behind `main`.
+
+Deviation accepted: the fallback asks `group_id + vid` before `site_id + vid`
+for a grouped VLAN. The #111 test requires it, and it is still the fallback
+hook, not a special case in the apply path.
+
+Open questions, decided: 1, 2, 3, 5, 6, 7, 8, 9, 10 accepted as written.
+
+4 is accepted for this step but names a defect that is not VLAN-specific:
+a declared object the match classifies as **new** still goes through
+`Apply`'s own lookup, which can land on an object another declaration owns
+(`existing[0]`). The match has already run the fallback, so that second
+lookup has no job left. This becomes part of step 5: after the match, "new"
+means create, with no second lookup.
+
+**Approved.** Step 03 is done.

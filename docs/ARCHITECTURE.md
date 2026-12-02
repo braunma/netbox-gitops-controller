@@ -44,6 +44,19 @@ the old filter, so untagged objects (made by hand) are adopted as before.
 Matching lives in one place, `pkg/reconciler/match.go`. A type contributes only
 its key function and its fallback filter.
 
+### D6 — Natural keys, no `gitops_id`
+
+Every type keeps its natural key: name for devices and VMs; group or site plus
+VID for VLANs; VRF plus addresses for IP ranges; VRF plus prefix or address
+for prefixes and IP addresses. No custom field is added to NetBox. A key may
+contain a field only if NetBox itself treats it as part of the object's
+identity (a VLAN's group, a range's VRF), never a field that places it (a
+device's site, a VM's cluster).
+
+When a natural key changes (a range's addresses), the predecessor is found
+through the type's fallback in `matchObjects`, not through a special case in
+the apply path.
+
 ### D2 — Rollout one type at a time
 
 Each type is a separate step with its own merge request, so a failure stays
@@ -76,9 +89,9 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 |---|---|---|
 | 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | done |
 | 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | done |
-| 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | in progress |
-| 4 | IP ranges, prefixes, IP addresses: decide the key (name has none) | open |
-| 5 | Every other type: duplicate check, no more `existing[0]` | open |
+| 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | done |
+| 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | in progress |
+| 5 | Every other type (prefixes, IP addresses, the `ensure` types): duplicate check; after the match "new" means create, no second lookup in `Apply` | open |
 | 6 | Remove the change-based sync (D3) | open |
 | 7 | Review the peripheral commands (D5) | open |
 
