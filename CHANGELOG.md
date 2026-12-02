@@ -52,6 +52,14 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **An IP range whose start or end address changed is moved, not created a
+  second time.** NetBox refuses a range that overlaps another one in the same
+  VRF (`Defined addresses overlap with range …`), and the old range was only
+  pruned at the end, so the run stopped at the new one. A managed range that
+  overlaps the declared one and no other declaration keeps is now updated to
+  the new addresses in place, keeping its ID; the change-based plan no longer
+  lists it as no longer declared.
+
 - **A cluster that moves to its devices' site and the devices that join it
   sync in one run.** Devices are reconciled before clusters, so the device
   update named a cluster NetBox still held at its old site, NetBox refused it
