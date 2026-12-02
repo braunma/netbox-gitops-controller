@@ -165,7 +165,8 @@ func (vr *VirtualizationReconciler) ReconcileClusters(clusters []*models.Cluster
 }
 
 // AssignDeviceClusters assigns the devices the device phase could not give
-// their cluster because it did not exist yet (DeviceReconciler.LaterClusters).
+// their cluster because it did not exist yet or was still at another site
+// (DeviceReconciler.LaterClusters).
 // Run it after ReconcileClusters. A cluster still missing is left off with a
 // warning, and a device or cluster only planned in --dry-run is reported, not
 // written.
@@ -181,9 +182,14 @@ func (vr *VirtualizationReconciler) AssignDeviceClusters(later []DeviceCluster) 
 			vr.logger.Info("Cluster %s for device %s is only planned in this run; the apply assigns it", dc.Cluster, dc.Device)
 			continue
 		}
+		// The device's own tags go along: the client adds the managed tag to
+		// the update, and a `tags` field of that tag alone would replace them.
+		payload := map[string]interface{}{"cluster": id}
+		if dc.Tags != nil {
+			payload["tags"] = dc.Tags
+		}
 		if _, err := vr.client.Apply("dcim", "devices",
-			map[string]interface{}{"id": dc.DeviceID},
-			map[string]interface{}{"cluster": id}); err != nil {
+			map[string]interface{}{"id": dc.DeviceID}, payload); err != nil {
 			return fmt.Errorf("failed to assign device %s to cluster %s: %w", dc.Device, dc.Cluster, err)
 		}
 	}

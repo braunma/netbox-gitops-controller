@@ -209,6 +209,17 @@ func lookupClusterID(c *client.NetBoxClient, name string) (int, bool) {
 	return id, id != 0
 }
 
+// lookupClusterSiteID returns the site NetBox holds a cluster at, or 0 for a
+// cluster without a site or one NetBox does not have. The reference cache
+// knows a cluster's ID only, so this always asks NetBox.
+func lookupClusterSiteID(c *client.NetBoxClient, name string) int {
+	objs, err := c.Filter("virtualization", "clusters", map[string]interface{}{"name": name})
+	if err != nil || len(objs) == 0 {
+		return 0
+	}
+	return siteIDFromScope(objs[0])
+}
+
 // resolveTenant looks a tenant up in the run's reference cache, then live by
 // slug and by name. ok is true for a tenant only planned in this --dry-run,
 // with ID 0.

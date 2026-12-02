@@ -62,24 +62,45 @@ type DeviceReconciler struct {
 	// when a declared port of a template leaves it out.
 	deviceTypes map[string]*models.DeviceType
 	// laterClusters are the devices whose cluster does not exist yet when
-	// they are reconciled: clusters come in the virtualization phase, after
-	// the devices, so a cluster new in this run is assigned there.
+	// they are reconciled, or is still at another site: clusters come in the
+	// virtualization phase, after the devices, so a cluster new in this run,
+	// or one this run moves to the device's site, is assigned there.
 	laterClusters []DeviceCluster
+	// clusterSites names, by cluster name, the site the YAML declares each
+	// cluster at; clusterLiveSites caches the site ID NetBox holds for it.
+	clusterSites     map[string]string
+	clusterLiveSites map[string]int
 }
 
 // DeviceCluster is a device whose cluster the virtualization phase assigns,
 // once the clusters of the run exist. DeviceID is 0 for a device that a
 // --dry-run only plans.
+//
+// Tags are the device's declared tag IDs. A later update sends them along,
+// or the managed tag the client adds to every update would replace them.
 type DeviceCluster struct {
 	DeviceID int
 	Device   string
 	Cluster  string
+	Tags     []int
 }
 
-// LaterClusters returns the devices whose cluster did not exist yet when
-// they were reconciled; see VirtualizationReconciler.AssignDeviceClusters.
+// LaterClusters returns the devices whose cluster did not exist yet, or was
+// still at another site, when they were reconciled; see
+// VirtualizationReconciler.AssignDeviceClusters.
 func (dr *DeviceReconciler) LaterClusters() []DeviceCluster {
 	return dr.laterClusters
+}
+
+// SetClusters hands the reconciler the clusters the YAML declares, so it
+// recognises a cluster this run moves to a device's site: NetBox refuses the
+// device until the cluster is there, so the device is assigned after the
+// clusters (see setCluster).
+func (dr *DeviceReconciler) SetClusters(clusters []*models.Cluster) {
+	dr.clusterSites = make(map[string]string, len(clusters))
+	for _, cl := range clusters {
+		dr.clusterSites[cl.Name] = cl.SiteSlug
+	}
 }
 
 // SetDeviceTypes hands the reconciler the device types of the run.
@@ -684,7 +705,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 	setTenant(dr.client, payload, device.Tenant, "device", device.Name)
 	setPlatform(dr.client, payload, device.Platform, "device", device.Name)
-	laterCluster := dr.setCluster(payload, device)
+	laterCluster := dr.setCluster(payload, device, siteID)
 
 	// Only the custom fields the YAML declares are sent. NetBox returns every
 	// defined field on an object, and the client compares the declared subset
@@ -709,6 +730,8 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	setTags(dr.client, payload, device.Tags, "device", device.Name)
+	tags, _ := payload["tags"].([]int)
+	tags = append([]int(nil), tags...)
 	deviceObj, err := dr.client.Apply("dcim", "devices", lookup, payload)
 	if err != nil {
 		return fmt.Errorf("failed to apply device: %w", err)
@@ -716,7 +739,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 	deviceID := utils.GetIDFromObject(deviceObj)
 	if laterCluster {
-		dr.laterClusters = append(dr.laterClusters, DeviceCluster{DeviceID: deviceID, Device: device.Name, Cluster: device.Cluster})
+		dr.laterClusters = append(dr.laterClusters, DeviceCluster{DeviceID: deviceID, Device: device.Name, Cluster: device.Cluster, Tags: tags})
 	}
 	if deviceID != 0 {
 		dr.reconciled[deviceID] = true
@@ -1026,9 +1049,14 @@ func (dr *DeviceReconciler) deviceLookupAcrossSites(name string, siteID int, sit
 // somebody assigned in the NetBox UI survives a sync, as a tenant does.
 //
 // Clusters are reconciled after the devices. A cluster that does not exist
-// yet is most likely new in this run: later is true, and the virtualization
-// phase assigns it once it exists (AssignDeviceClusters).
-func (dr *DeviceReconciler) setCluster(payload map[string]interface{}, device *models.DeviceConfig) (later bool) {
+// yet is most likely new in this run, and a cluster NetBox holds at another
+// site than the device's, while the YAML declares it at the device's site,
+// is moved there by this run: NetBox refuses a device whose cluster belongs
+// to a different site. In both cases later is true, and the virtualization
+// phase assigns the cluster once it exists where it belongs
+// (AssignDeviceClusters). siteID is the device's site (0 for one only
+// planned in --dry-run).
+func (dr *DeviceReconciler) setCluster(payload map[string]interface{}, device *models.DeviceConfig, siteID int) (later bool) {
 	if device.Cluster == "" {
 		return false
 	}
@@ -1037,8 +1065,30 @@ func (dr *DeviceReconciler) setCluster(payload map[string]interface{}, device *m
 		dr.logger.Info("Cluster %s of device %s does not exist yet; it is assigned after the clusters", device.Cluster, device.Name)
 		return true
 	}
+	if dr.clusterMovesHere(device, siteID) {
+		dr.logger.Info("Cluster %s of device %s moves to site %s in this run; it is assigned after the clusters", device.Cluster, device.Name, device.SiteSlug)
+		return true
+	}
 	payload["cluster"] = id
 	return false
+}
+
+// clusterMovesHere reports whether the device's cluster is declared at the
+// device's site but NetBox still holds it at another one.
+func (dr *DeviceReconciler) clusterMovesHere(device *models.DeviceConfig, siteID int) bool {
+	declared, ok := dr.clusterSites[device.Cluster]
+	if !ok || declared != device.SiteSlug {
+		return false
+	}
+	live, ok := dr.clusterLiveSites[device.Cluster]
+	if !ok {
+		live = lookupClusterSiteID(dr.client, device.Cluster)
+		if dr.clusterLiveSites == nil {
+			dr.clusterLiveSites = make(map[string]int)
+		}
+		dr.clusterLiveSites[device.Cluster] = live
+	}
+	return live != 0 && live != siteID
 }
 
 // lookupDeviceInterface resolves an interface by name on a device.
