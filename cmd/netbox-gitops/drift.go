@@ -313,7 +313,7 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 			return nil, err
 		}
 	}
-	laterClusters, err := runDevices(c, *ds, logger)
+	laterClusters, err := runDevices(c, *ds, false, logger)
 	if err != nil {
 		return nil, err
 	}

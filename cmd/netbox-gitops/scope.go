@@ -62,6 +62,14 @@ func restricted() bool {
 	return len(onlyPhases) > 0 || siteFilter != "" || deviceFilter != "" || vmFilter != ""
 }
 
+// reportsUndeclared reports whether the run reconciles every declared object,
+// so that a managed object none of them matches is undeclared and may be
+// named as such. A change-based sync and one limited by hand leave declared
+// objects out.
+func (sc *syncScope) reportsUndeclared() bool {
+	return sc.Full && !restricted()
+}
+
 func short(commit string) string {
 	if len(commit) > 10 {
 		return commit[:10]

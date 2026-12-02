@@ -272,7 +272,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 3: Devices")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		later, err := runDevices(c, ds, logger)
+		later, err := runDevices(c, ds, scope.reportsUndeclared(), logger)
 		if err != nil {
 			return err
 		}
@@ -625,7 +625,9 @@ func resolveDeviceTypeLibrary() string {
 
 // runDevices loads the device inventory, applies the --site/--device
 // filters, loads the required site caches and reconciles the devices.
-func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
+// reportUndeclared lists the managed devices the YAML does not declare; only
+// a run over every declared device may ask for it.
+func runDevices(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
 	allDevices := ds.Devices
 	logger.Debug("Loaded %d devices from inventory", len(allDevices))
 
@@ -662,6 +664,7 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 	deviceReconciler := reconciler.NewDeviceReconciler(c)
 	deviceReconciler.SetDeviceTypes(ds.DeviceTypes)
 	deviceReconciler.SetClusters(ds.Clusters)
+	deviceReconciler.ReportUndeclared(reportUndeclared)
 	if err := deviceReconciler.ReconcileDevices(allDevices); err != nil {
 		logger.Error("Failed to reconcile devices", err)
 		return nil, err

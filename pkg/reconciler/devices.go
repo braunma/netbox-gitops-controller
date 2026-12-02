@@ -73,6 +73,20 @@ type DeviceReconciler struct {
 	// cluster at; clusterLiveSites caches the site ID NetBox holds for it.
 	clusterSites     map[string]string
 	clusterLiveSites map[string]int
+	// matched holds, per declared device of the run, the ID of the NetBox
+	// device it is, or 0 for one that is created (see matchDevices).
+	matched map[*models.DeviceConfig]int
+	// reportUndeclared says whether the run covers every declared device,
+	// so that a managed device none of them matched is truly undeclared.
+	reportUndeclared bool
+}
+
+// ReportUndeclared turns on the line that lists the managed devices the YAML
+// does not declare. Only a sync that reconciles every declared device may
+// turn it on: a change-based sync, or one limited with --site, --device or
+// --only, leaves most declared devices out and would list them all.
+func (dr *DeviceReconciler) ReportUndeclared(on bool) {
+	dr.reportUndeclared = on
 }
 
 // DeviceCluster is a device whose cluster the virtualization phase assigns,
@@ -460,6 +474,13 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 		}
 	}
 
+	// Every declared device is paired with the NetBox device it is before
+	// the first one is written, so a device that cannot be told apart
+	// stops the run while nothing has changed yet.
+	if err := dr.matchDevices(devices); err != nil {
+		return err
+	}
+
 	// Phase 1: Reconcile all devices and their ports
 	dr.logger.Debug("═══ Phase 1: Devices and Ports ═══")
 	for i, device := range devices {
@@ -747,18 +768,15 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 		payload["custom_fields"] = device.CustomFields
 	}
 
-	// C. Create or update device
+	// C. Create or update device. A device matchDevices paired with one in
+	// NetBox is that one, wherever it is and whatever it was called; any
+	// other is created, under the lookup it always had.
 	lookup := map[string]interface{}{
 		"name":    device.Name,
 		"site_id": siteID,
 	}
-
-	lookup, err := dr.client.RenamedLookup("dcim", "devices", device.Name, lookup, "name", nonEmpty(device.RenameFrom))
-	if err != nil {
-		return err
-	}
-	if device.RenameFrom == "" {
-		lookup = dr.deviceLookupAcrossSites(device.Name, siteID, lookup)
+	if id := dr.matched[device]; id > 0 {
+		lookup = map[string]interface{}{"id": id}
 	}
 
 	setTags(dr.client, payload, device.Tags, "device", device.Name)
@@ -1043,37 +1061,6 @@ func declaredInterfaceTags(device *models.DeviceConfig, name string) []string {
 		}
 	}
 	return nil
-}
-
-// deviceLookupAcrossSites returns the lookup for a device that this tool
-// manages at another site. A device is looked up by name within its declared
-// site, so after the YAML moved it to another site the lookup misses it and
-// the create fails, or with no unique field set, creates a second device
-// while prune deletes the first with its interfaces, addresses and cables.
-// The lint keeps device names unique across the repository, so a single
-// managed device of that name elsewhere is the declared one: it is looked up
-// by ID and the update moves it. An unmanaged device of the same name is left
-// alone, like rename_from does, since it may be something unrelated.
-func (dr *DeviceReconciler) deviceLookupAcrossSites(name string, siteID int, siteLookup map[string]interface{}) map[string]interface{} {
-	found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": name})
-	if err != nil || len(found) == 0 {
-		return siteLookup
-	}
-	var managed []client.Object
-	for _, d := range found {
-		if siteID != 0 && utils.GetIDFromObject(d["site"]) == siteID {
-			return siteLookup
-		}
-		if dr.client.HasManagedTag(d) {
-			managed = append(managed, d)
-		}
-	}
-	if len(managed) != 1 {
-		return siteLookup
-	}
-	id := utils.GetIDFromObject(managed[0])
-	dr.logger.Info("  ⟳ Moving device %s to its declared site (ID: %d)", name, id)
-	return map[string]interface{}{"id": id}
 }
 
 // setCluster resolves the device's declared cluster into its payload. A
@@ -1855,5 +1842,158 @@ func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *p
 	}
 
 	dr.logger.Warning("    ✗ Port not found with any type (interface/frontport/rearport)")
+	return nil
+}
+
+// matchDevices pairs every declared device of the run with the NetBox
+// device it is, before any device is written (see matchObjects).
+//
+// A device is found by its name among the devices that carry the managed
+// tag, at whatever site: the lint keeps device names unique in the
+// repository, and the name holds nothing the YAML moves, so a device moved
+// to another site, or renamed with rename_from and moved in the same run, is
+// updated rather than created a second time. Two managed devices of one name
+// stop the run. A device no managed one matches is looked up as it always
+// was, by name at its declared site: one NetBox holds there without the tag
+// is adopted (the update tags it). An untagged device of that name at
+// another site is not touched; it may be something unrelated.
+func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
+	managed, err := dr.managedDevices()
+	if err != nil {
+		return err
+	}
+	res, err := matchObjects(matchInput[*models.DeviceConfig]{
+		declared:  devices,
+		managed:   managed,
+		key:       func(d *models.DeviceConfig) string { return d.Name },
+		objectKey: deviceName,
+		previous:  func(d *models.DeviceConfig) string { return d.RenameFrom },
+		fallback:  dr.unmanagedDeviceAtSite,
+	})
+	if err != nil {
+		return err
+	}
+	if len(res.duplicates) > 0 {
+		return duplicateDevicesError(res.duplicates)
+	}
+
+	dr.matched = make(map[*models.DeviceConfig]int, len(devices))
+	for i, device := range devices {
+		id := res.ids[i]
+		dr.matched[device] = id
+		if id == 0 {
+			continue
+		}
+		obj := deviceByID(managed, id)
+		switch {
+		case res.renamed[i]:
+			dr.logger.Info("  ⟳ Renaming device %s → %s (ID: %d)", device.RenameFrom, device.Name, id)
+		case res.adopted[i]:
+			dr.logger.Debug("  Device %s (ID: %d) is not tagged %s yet; it is adopted", device.Name, id, constants.ManagedTagSlug)
+		case device.RenameFrom != "" && device.RenameFrom != device.Name && managedDeviceNamed(managed, device.RenameFrom) != nil:
+			dr.logger.Warning("  ⚠ Device %s declares rename_from %s, but managed devices exist under both names;"+
+				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", device.Name, device.RenameFrom)
+		}
+		if obj != nil && device.SiteSlug != "" && objectSiteSlug(obj) != "" && objectSiteSlug(obj) != device.SiteSlug {
+			dr.logger.Info("  ⟳ Moving device %s (ID: %d) from site %s to %s", device.Name, id, objectSiteSlug(obj), device.SiteSlug)
+		}
+	}
+
+	if dr.reportUndeclared && len(res.undeclared) > 0 {
+		dr.logger.Info("%d device(s) tagged %s in NetBox are not declared in the YAML and are left as they are"+
+			" (--prune deletes them): %s", len(res.undeclared), constants.ManagedTagSlug, describeDevices(res.undeclared))
+	}
+	return nil
+}
+
+// managedDevices lists every device that carries the managed tag. A NetBox
+// that does not have the tag yet (a first --dry-run) has none.
+func (dr *DeviceReconciler) managedDevices() ([]client.Object, error) {
+	if dr.client.ManagedTagID() == 0 {
+		return nil, nil
+	}
+	managed, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"tag": constants.ManagedTagSlug})
+	if err != nil {
+		return nil, fmt.Errorf("failed to list the devices tagged %s: %w", constants.ManagedTagSlug, err)
+	}
+	return managed, nil
+}
+
+// unmanagedDeviceAtSite looks a device that no managed one matched up by name
+// at its declared site, and returns the ID of the one NetBox holds there, or
+// 0. A site that does not exist yet holds no device.
+func (dr *DeviceReconciler) unmanagedDeviceAtSite(device *models.DeviceConfig) (int, error) {
+	siteID, ok := dr.client.Cache().GetGlobalID("sites", device.SiteSlug)
+	if !ok || siteID == 0 {
+		return 0, nil
+	}
+	found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": device.Name, "site_id": siteID})
+	if err != nil {
+		return 0, fmt.Errorf("failed to look up device %s at site %s: %w", device.Name, device.SiteSlug, err)
+	}
+	switch len(found) {
+	case 0:
+		return 0, nil
+	case 1:
+		return utils.GetIDFromObject(found[0]), nil
+	}
+	return 0, fmt.Errorf("device %s: %d devices of that name exist at site %s and none is tagged %s (%s);"+
+		" delete or rename all but one in NetBox", device.Name, len(found), device.SiteSlug, constants.ManagedTagSlug, describeDevices(found))
+}
+
+// duplicateDevicesError names every device name that more than one managed
+// device has, with the IDs and sites of each.
+func duplicateDevicesError(dups []matchDuplicate) error {
+	lines := make([]string, 0, len(dups))
+	for _, d := range dups {
+		lines = append(lines, fmt.Sprintf("  %s: %s", d.key, describeDevices(d.objects)))
+	}
+	return fmt.Errorf("%d device name(s) are held by more than one device tagged %s, so it is not clear which one"+
+		" the YAML means; nothing was changed in the device phase. For each, delete the devices that are not meant"+
+		" or remove the %s tag from them:\n%s",
+		len(dups), constants.ManagedTagSlug, constants.ManagedTagSlug, strings.Join(lines, "\n"))
+}
+
+// describeDevices renders devices as "name (ID 4, site berlin), ...".
+func describeDevices(objs []client.Object) string {
+	parts := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		site := objectSiteSlug(obj)
+		if site == "" {
+			site = fmt.Sprintf("%d", utils.GetIDFromObject(obj["site"]))
+		}
+		parts = append(parts, fmt.Sprintf("%s (ID %d, site %s)", deviceName(obj), utils.GetIDFromObject(obj), site))
+	}
+	return strings.Join(parts, ", ")
+}
+
+func deviceName(obj client.Object) string {
+	name, _ := obj["name"].(string)
+	return name
+}
+
+// objectSiteSlug returns the slug of an object's site as NetBox nests it;
+// "" when the response holds only the site's ID.
+func objectSiteSlug(obj client.Object) string {
+	site, _ := obj["site"].(map[string]interface{})
+	slug, _ := site["slug"].(string)
+	return slug
+}
+
+func deviceByID(objs []client.Object, id int) client.Object {
+	for _, obj := range objs {
+		if utils.GetIDFromObject(obj) == id {
+			return obj
+		}
+	}
+	return nil
+}
+
+func managedDeviceNamed(objs []client.Object, name string) client.Object {
+	for _, obj := range objs {
+		if deviceName(obj) == name {
+			return obj
+		}
+	}
 	return nil
 }

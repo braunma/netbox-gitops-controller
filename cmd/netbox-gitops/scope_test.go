@@ -634,3 +634,35 @@ func TestDerivedForKeepsTheLinesOfWhatWasPicked(t *testing.T) {
 		t.Errorf("with the network group picked: %q", got)
 	}
 }
+
+// Only a run over every declared device may name the managed devices none
+// of them matched as undeclared.
+func TestScopeReportsUndeclaredOnlyForAFullUnrestrictedSync(t *testing.T) {
+	t.Run("full", func(t *testing.T) {
+		f := newScopeFixture(t)
+		if sc := f.wantFull("no record"); !sc.reportsUndeclared() {
+			t.Error("a full sync does not report undeclared objects")
+		}
+	})
+	t.Run("change-based", func(t *testing.T) {
+		f := newScopeFixture(t)
+		f.recorded(f.git("rev-parse", "HEAD"))
+		if sc, _, _ := f.decide(); sc.Full || sc.reportsUndeclared() {
+			t.Errorf("change-based sync (full:%v) reports undeclared objects", sc.Full)
+		}
+	})
+	for name, set := range map[string]func(){
+		"--device": func() { deviceFilter = "srv-01" },
+		"--site":   func() { siteFilter = "berlin" },
+		"--vm":     func() { vmFilter = "vm-01" },
+		"--only":   func() { onlyPhases = []string{"devices"} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newScopeFixture(t)
+			set()
+			if sc := f.wantFull("--only, --site, --device or --vm"); sc.reportsUndeclared() {
+				t.Error("a restricted sync reports undeclared objects")
+			}
+		})
+	}
+}
