@@ -573,3 +573,26 @@ func TestChangedStandaloneIPAddressSelectsTheNetworkGroup(t *testing.T) {
 		t.Errorf("removed = %v, want the dropped address listed", gone.Removed)
 	}
 }
+
+// A range whose start or end changed is moved by the sync (NetBox refuses an
+// overlapping second range), so the old addresses are not a pending removal.
+// A range that nothing overlaps any more still is.
+func TestMovedIPRangeIsNotARemoval(t *testing.T) {
+	base, head := dataset(), dataset()
+	base.IPRanges = []*models.IPRange{
+		{StartAddress: "10.0.0.87/24", EndAddress: "10.0.0.140/24", VRF: "prod"},
+		{StartAddress: "10.0.1.10/24", EndAddress: "10.0.1.20/24", VRF: "prod"},
+	}
+	head.IPRanges = []*models.IPRange{
+		{StartAddress: "10.0.0.21/24", EndAddress: "10.0.0.140/24", VRF: "prod"},
+		{StartAddress: "10.0.1.10/24", EndAddress: "10.0.1.20/24", VRF: "other"},
+	}
+	res := Compare(base, head, nil)
+	joined := strings.Join(res.Removed, "\n")
+	if strings.Contains(joined, "10.0.0.87") {
+		t.Errorf("removed = %q, the moved range must not be listed", joined)
+	}
+	if !strings.Contains(joined, "10.0.1.10/24-10.0.1.20/24") {
+		t.Errorf("removed = %q, want the range of VRF prod that moved to another VRF", joined)
+	}
+}

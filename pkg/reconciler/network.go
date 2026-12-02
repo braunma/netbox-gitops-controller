@@ -4,6 +4,7 @@ package reconciler
 
 import (
 	"fmt"
+	"net/netip"
 	"sort"
 	"strconv"
 
@@ -712,6 +713,10 @@ func sortedIDs(set map[int]bool) []int {
 // within their VRF.
 func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 	nr.logger.Info("Reconciling %d IP ranges...", len(ranges))
+	declared := map[string]bool{}
+	for _, r := range ranges {
+		declared[r.VRF+"|"+r.StartAddress+"-"+r.EndAddress] = true
+	}
 	for _, r := range ranges {
 		name := r.StartAddress + "-" + r.EndAddress
 		payload := map[string]interface{}{
@@ -735,6 +740,7 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 			payload["description"] = r.Description
 		}
 		setTenant(nr.client, payload, r.Tenant, "IP range", name)
+		lookup = nr.rangeLookupByOverlap(r, lookup, declared)
 		if _, err := ensure(nr.client, "ipam", "ip-ranges", ensureSpec{
 			subject: r,
 			kind:    "IP range", name: name, lookup: lookup, payload: payload, tags: r.Tags,
@@ -743,4 +749,46 @@ func (nr *NetworkReconciler) ReconcileIPRanges(ranges []*models.IPRange) error {
 		}
 	}
 	return nil
+}
+
+// rangeLookupByOverlap finds the range a declared range replaces when its
+// start or end address changed. NetBox refuses a range that overlaps another
+// one in the same VRF, so creating the new range first and pruning the old
+// one later fails the whole sync. When no range has the declared addresses
+// but exactly one managed range of the same VRF overlaps them, and no other
+// declaration keeps that range, it is moved to the declared addresses in
+// place. Otherwise the lookup by addresses stands.
+func (nr *NetworkReconciler) rangeLookupByOverlap(r *models.IPRange, lookup map[string]interface{}, declared map[string]bool) map[string]interface{} {
+	start, errS := netip.ParsePrefix(r.StartAddress)
+	end, errE := netip.ParsePrefix(r.EndAddress)
+	if errS != nil || errE != nil {
+		return lookup
+	}
+	found, err := nr.client.Filter("ipam", "ip-ranges", map[string]interface{}{"vrf_id": lookup["vrf_id"]})
+	if err != nil {
+		return lookup
+	}
+	var candidates []client.Object
+	for _, existing := range found {
+		s, _ := existing["start_address"].(string)
+		e, _ := existing["end_address"].(string)
+		if s == r.StartAddress && e == r.EndAddress {
+			return lookup
+		}
+		es, err1 := netip.ParsePrefix(s)
+		ee, err2 := netip.ParsePrefix(e)
+		if err1 != nil || err2 != nil || declared[r.VRF+"|"+s+"-"+e] || !nr.client.HasManagedTag(existing) {
+			continue
+		}
+		if es.Addr().Compare(end.Addr()) <= 0 && start.Addr().Compare(ee.Addr()) <= 0 {
+			candidates = append(candidates, existing)
+		}
+	}
+	if len(candidates) != 1 {
+		return lookup
+	}
+	id := utils.GetIDFromObject(candidates[0])
+	nr.logger.Info("  ⟳ Moving IP range %v-%v to %s-%s (ID: %d)",
+		candidates[0]["start_address"], candidates[0]["end_address"], r.StartAddress, r.EndAddress, id)
+	return map[string]interface{}{"id": id}
 }

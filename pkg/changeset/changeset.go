@@ -12,6 +12,7 @@ package changeset
 
 import (
 	"fmt"
+	"net/netip"
 	"reflect"
 	"sort"
 	"strconv"
@@ -248,6 +249,56 @@ func moduleTypeKey(m *models.ModuleType) string {
 	return m.Model
 }
 
+// withoutMovedRanges drops from removed the ranges that a new range of the
+// same VRF overlaps: the sync moves such a range to its new addresses (NetBox
+// refuses overlapping ranges), so it is not deleted.
+func withoutMovedRanges(base []object, changed []change, removed []string) []string {
+	type span struct {
+		scope      string
+		start, end netip.Addr
+	}
+	spanOf := func(key string, r *models.IPRange) (span, bool) {
+		s, err1 := netip.ParsePrefix(r.StartAddress)
+		e, err2 := netip.ParsePrefix(r.EndAddress)
+		if err1 != nil || err2 != nil {
+			return span{}, false
+		}
+		return span{strings.TrimSuffix(key, r.StartAddress+"-"+r.EndAddress), s.Addr(), e.Addr()}, true
+	}
+	var added []span
+	for _, c := range changed {
+		if r, ok := c.value.(*models.IPRange); ok && c.why == "new" {
+			if sp, ok := spanOf(c.key, r); ok {
+				added = append(added, sp)
+			}
+		}
+	}
+	baseByKey := map[string]*models.IPRange{}
+	for _, o := range base {
+		if r, ok := o.value.(*models.IPRange); ok {
+			baseByKey[o.key] = r
+		}
+	}
+	var out []string
+	for _, key := range removed {
+		moved := false
+		if r := baseByKey[key]; r != nil {
+			if old, ok := spanOf(key, r); ok {
+				for _, a := range added {
+					if a.scope == old.scope && a.start.Compare(old.end) <= 0 && old.start.Compare(a.end) <= 0 {
+						moved = true
+						break
+					}
+				}
+			}
+		}
+		if !moved {
+			out = append(out, key)
+		}
+	}
+	return out
+}
+
 // Compare returns what head adds to or changes in base. touched holds the
 // files (as the loader names them in Dataset.Origins) that differ between the
 // two; it only refines the explanations and may be nil.
@@ -275,6 +326,9 @@ func Compare(base, head *loader.Dataset, touched map[string]bool) Result {
 	changedTypes := map[string]map[string]bool{}
 	for _, k := range definitionKinds {
 		changed, removed := diffKind(k, base, head)
+		if k.label == "IP range" {
+			removed = withoutMovedRanges(k.objects(base, forwardOf(head)), changed, removed)
+		}
 		for _, c := range changed {
 			res.Groups[k.group] = true
 			add(k.label, c.name, c.why, c.value)
