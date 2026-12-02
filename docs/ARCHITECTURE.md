@@ -74,7 +74,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 
 | Step | Content | Status |
 |---|---|---|
-| 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | in progress |
+| 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | review round 1: changes requested |
 | 2 | VMs and VLANs on `match.go`; remove the patches from #111 and #121 | open |
 | 3 | IP ranges, prefixes, IP addresses: decide the key (name has none) | open |
 | 4 | Every other type: duplicate check, no more `existing[0]` | open |

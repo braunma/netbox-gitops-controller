@@ -120,4 +120,41 @@ _(implementer)_
 
 ## Review
 
-_(architect)_
+### Round 1 — commit 6837160
+
+The implementation came from a session outside this process, built from the
+first draft of this order, so the Report section above is empty. It was
+reviewed against the order as it stands.
+
+Build, vet and `go test ./...` pass. The three existing device tests are
+unchanged. `match.go` has the intended shape (key, previous key, fallback;
+duplicates and undeclared as results), `deviceLookupAcrossSites` is gone, and
+the undeclared report is limited to `scope.Full && !restricted()`.
+
+Findings, to be fixed in this order:
+
+- **R1 (must) — `rename_from` onto an untagged device creates a duplicate.**
+  When the old name exists only untagged, the run now creates the device under
+  its new name and leaves the old one. That is two NetBox objects for one
+  physical box, the exact class of bug this step removes. Before, it was an
+  error (`RenameLookup`: "matches an object that is not managed by this
+  tool"). Restore the error, raised in the match before the first write.
+  Add test 7 of "Done when". Fix the CHANGELOG line that says the opposite.
+- **R2 (should) — one extra device listing per full sync.**
+  `TestMatchLargeConvergedRunListsDevicesOnly` expects 2 listings
+  (all devices, then the tagged ones); before this step it was 1. When
+  `PreloadDevices` has loaded the snapshot, take the managed devices from it
+  (filter by the managed tag client-side, as `hasManagedTag` does) instead of
+  listing again. Only without a snapshot (small run) list with `tag=`. The test
+  then expects 1 listing.
+- **R3 (nit) — console still prints `id=42`.** `Apply` logs
+  "Creating/Updating … : <formatLookup>" for a lookup by ID. Use the same
+  label as the recorder (`recordLabel`) for those log lines.
+- **R4 (nit) — new error not in the CHANGELOG.** The fallback now fails when
+  two untagged devices of the declared name exist at the declared site
+  (possible with different tenants); before, `existing[0]` was taken. The
+  behaviour is right; mention it in the CHANGELOG entry.
+
+Not a finding: duplicates are reported only for names the run needs. In a
+change-based sync, duplicates of names outside the run go unreported. That is
+acceptable for this step; step 4 adds the duplicate check for every type.
