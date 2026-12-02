@@ -114,9 +114,57 @@ changes to `--prune`, changes to the change-based sync.
 
 _(implementer: write anything the order does not settle here)_
 
+- R1: when several devices' `rename_from` name untagged devices, the error
+  lists all of them at once (one line each), like the duplicate error.
+  Chosen as the smallest option consistent with "list all duplicates at
+  once"; the old `RenameLookup` stopped at the first.
+- R1: the check runs only for a device the match left "new" (no managed
+  match under the new or old name, no fallback adoption). It looks the old
+  name up across all sites (`FindComponent` with `{"name": old}`, answered
+  from the snapshot in a large run, one request per such device otherwise).
+  A device whose old name is held by a managed device that another
+  declaration already claims is not an error (only untagged hits count).
+- R3: the "Creating" log line uses `recordLabel` too; the create *record*
+  keeps `formatLookup` as before (unchanged, out of scope; for a create the
+  lookup is by name, so both read the same).
+
 ## Report
 
 _(implementer)_
+
+### Round 1 fixes
+
+- **R1** — `pkg/reconciler/devices.go`: new `checkUnmanagedRenames`, called
+  from `matchDevices` right after the duplicate check, before any write of the
+  device phase. For each device the match left "new" whose `rename_from`
+  differs from its name, it looks up the old name across all sites and fails
+  if an untagged device holds it: "devices <name>: rename_from <old> matches
+  an object that is not managed by this tool (no "gitops" tag: …) … Rename it
+  in NetBox by hand, or declare it under its current name first so it is
+  adopted". `CHANGELOG.md`: the sentence saying the run no longer stops is
+  replaced. Test: `TestMatchRenameFromUnmanagedDeviceStopsTheRun`
+  (`pkg/reconciler/device_match_test.go`, "Done when" item 7): error with the
+  message and the device's ID and site, 0 mutations, still one device. Fails
+  on 6837160.
+- **R2** — `pkg/client/components.go`: new `PreloadedDevices()` returns the
+  global device snapshot `PreloadDevices` took (no new snapshot mechanism).
+  `managedDevices` (`pkg/reconciler/devices.go`) takes the managed devices
+  from it with `HasManagedTag` when loaded, and lists with `tag=` only
+  without a snapshot. Tests: `TestMatchLargeConvergedRunListsDevicesOnly` now
+  expects 1 device listing (fails on 6837160 with 2);
+  `TestMatchSmallRunFindsMovedDevice` unchanged and green.
+- **R3** — `pkg/client/client.go` `Apply`: the "Creating" and "Updating" log
+  lines use `recordLabel(lookup, payload)` instead of `formatLookup(lookup)`.
+  Test: `TestMatchUpdateLogNamesTheDevice` (log has
+  "Updating devices (ID: N): name=sw-01", no "id=N"; fails on 6837160).
+- **R4** — `CHANGELOG.md`: the device entry now says that two untagged
+  devices of the declared name at the declared site stop the run (before,
+  the first one was taken). No code change.
+
+Tests: `go build ./...`, `go vet ./...` clean; `go test ./...` all 19
+packages with tests `ok`. Existing tests unchanged except the expected count
+in `TestMatchLargeConvergedRunListsDevicesOnly` (2 → 1, as R2 asks) and its
+comment.
 
 ## Review
 

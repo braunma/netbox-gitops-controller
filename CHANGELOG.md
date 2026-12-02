@@ -245,8 +245,12 @@ are about to run before applying a sync with pruning enabled.
   - **An untagged device is still adopted** when it has the declared name at
     the declared site: it gets the `gitops` tag, as before. An untagged
     device of that name at another site is left alone and a new device is
-    created. A `rename_from` that names only an untagged device no longer
-    stops the run; the device is created under its new name.
+    created. Two untagged devices of the declared name at the declared site
+    (possible with different tenants) now stop the run; before, the first
+    one NetBox returned was taken. A `rename_from` that names only an
+    untagged device still stops the run, now before the device phase writes:
+    rename it in NetBox by hand, or declare it under its current name first
+    so it is adopted.
   - A full, unrestricted sync lists the `gitops`-tagged devices the YAML no
     longer declares in one info line. It deletes nothing; that is still
     `--prune`'s.

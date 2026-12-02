@@ -354,6 +354,18 @@ func (c *NetBoxClient) PreloadDevices() (release func()) {
 	return func() { c.components.release("dcim", "devices", "", "") }
 }
 
+// PreloadedDevices returns the list PreloadDevices fetched, as NetBox
+// returned it at that time. ok is false when no device snapshot is loaded.
+func (c *NetBoxClient) PreloadedDevices() ([]Object, bool) {
+	c.components.mu.Lock()
+	defer c.components.mu.Unlock()
+	scope, ok := c.components.scopes["dcim/devices"][scopeID("", "")]
+	if !ok || !scope.global {
+		return nil, false
+	}
+	return scope.all, true
+}
+
 // PreloadedComponents returns the list PreloadComponents fetched for a parent,
 // as NetBox returned it at that time. ok is false when it is not loaded.
 func (c *NetBoxClient) PreloadedComponents(app, endpoint, parentKey string, parentID int) ([]Object, bool) {

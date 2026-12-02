@@ -535,7 +535,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 
 	if len(existing) == 0 {
 		// Create new object
-		c.logger.Success("  ✓ Creating %s: %v", endpoint, c.formatLookup(lookup))
+		c.logger.Success("  ✓ Creating %s: %v", endpoint, c.recordLabel(lookup, payload))
 		c.printDiff("CREATE", nil, payload)
 		obj, err := c.create(app, endpoint, payload)
 		if err != nil {
@@ -572,7 +572,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 	if len(changes) > 0 {
 		c.clearHalfAssignments(endpoint, objID, obj, payload, changes)
 		c.fitModeToVLANs(endpoint, objID, obj, payload, changes)
-		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, c.formatLookup(lookup))
+		c.logger.Info("  ⟳ Updating %s (ID: %d): %v", endpoint, objID, c.recordLabel(lookup, payload))
 		c.printDiff("UPDATE", obj, changes)
 		if err := c.update(app, endpoint, objID, changes); err != nil {
 			return nil, fmt.Errorf("failed to update object: %w", err)

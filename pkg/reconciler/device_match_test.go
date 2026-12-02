@@ -200,6 +200,34 @@ func TestMatchRenameFromWithBothNamesManaged(t *testing.T) {
 	}
 }
 
+// Done when, item 7: rename_from naming a device NetBox holds only without the managed tag:
+// renaming it could take something unrelated, and creating the device under
+// its new name would leave two objects for one device. The run stops before
+// the device phase writes.
+func TestMatchRenameFromUnmanagedDeviceStopsTheRun(t *testing.T) {
+	m := newMatchFixture(t)
+	id := m.seedDevice("sw-old", m.oldID, false)
+
+	dev := testDevice("sw-01")
+	dev.RenameFrom = "sw-old"
+	err := m.reconcile(t, testDevice("sw-02"), dev)
+	if err == nil {
+		t.Fatal("expected an error for a rename_from onto an unmanaged device")
+	}
+	m.f.requireMutationCount(t, 0)
+	for _, want := range []string{
+		"rename_from sw-old matches an object that is not managed by this tool",
+		fmt.Sprintf("sw-old (ID %d, site old)", id),
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error does not contain %q:\n%v", want, err)
+		}
+	}
+	if got := len(m.f.objects("dcim", "devices")); got != 1 {
+		t.Errorf("expected only the untagged device, got %d devices", got)
+	}
+}
+
 // 7. A second run over what the first one made changes nothing.
 func TestMatchSecondRunRecordsNoChanges(t *testing.T) {
 	m := newMatchFixture(t)
@@ -266,9 +294,9 @@ func TestMatchLargeConvergedRunListsDevicesOnly(t *testing.T) {
 		t.Fatalf("second ReconcileDevices() error = %v", err)
 	}
 	m.f.requireMutationCount(t, 0)
-	// Every device, then the managed ones.
-	if got := m.f.listCount("/api/dcim/devices/"); got != 2 {
-		t.Errorf("device list requests = %d, want 2", got)
+	// Every device, once: the managed ones are taken from that listing.
+	if got := m.f.listCount("/api/dcim/devices/"); got != 1 {
+		t.Errorf("device list requests = %d, want 1", got)
 	}
 }
 
@@ -321,5 +349,21 @@ func TestMatchDryRunPlansTheRename(t *testing.T) {
 	}
 	if len(changes) != 1 || changes[0].Action != client.ActionUpdate || changes[0].ID != id || changes[0].Object != "name=sw-01" {
 		t.Fatalf("plan = %+v, want one update of device %d", changes, id)
+	}
+}
+
+// The console names a device matched by ID by its name, as the plan does.
+func TestMatchUpdateLogNamesTheDevice(t *testing.T) {
+	m := newMatchFixture(t)
+	id := m.seedDevice("sw-01", m.oldID, true)
+
+	if err := m.reconcile(t, testDevice("sw-01")); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+	if want := fmt.Sprintf("Updating devices (ID: %d): name=sw-01", id); !strings.Contains(m.log.String(), want) {
+		t.Errorf("log does not contain %q:\n%s", want, m.log.String())
+	}
+	if strings.Contains(m.log.String(), fmt.Sprintf("id=%d", id)) {
+		t.Errorf("log names the device by its ID:\n%s", m.log.String())
 	}
 }

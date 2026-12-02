@@ -1876,6 +1876,9 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 	if len(res.duplicates) > 0 {
 		return duplicateDevicesError(res.duplicates)
 	}
+	if err := dr.checkUnmanagedRenames(devices, res); err != nil {
+		return err
+	}
 
 	dr.matched = make(map[*models.DeviceConfig]int, len(devices))
 	for i, device := range devices {
@@ -1907,16 +1910,63 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 }
 
 // managedDevices lists every device that carries the managed tag. A NetBox
-// that does not have the tag yet (a first --dry-run) has none.
+// that does not have the tag yet (a first --dry-run) has none. When every
+// device is preloaded (PreloadDevices), the managed ones are taken from that
+// list instead of being listed a second time.
 func (dr *DeviceReconciler) managedDevices() ([]client.Object, error) {
 	if dr.client.ManagedTagID() == 0 {
 		return nil, nil
+	}
+	if all, ok := dr.client.PreloadedDevices(); ok {
+		var managed []client.Object
+		for _, obj := range all {
+			if dr.client.HasManagedTag(obj) {
+				managed = append(managed, obj)
+			}
+		}
+		return managed, nil
 	}
 	managed, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"tag": constants.ManagedTagSlug})
 	if err != nil {
 		return nil, fmt.Errorf("failed to list the devices tagged %s: %w", constants.ManagedTagSlug, err)
 	}
 	return managed, nil
+}
+
+// checkUnmanagedRenames stops the run for a device that matched nothing
+// while its rename_from names a device NetBox holds without the managed tag.
+// Creating it under the new name would leave the old one as a second object
+// for the same device, and renaming it would act on the operator's claim
+// about an object this tool does not manage, which a typo could point at
+// something unrelated. So it is an error, as RenameLookup made it.
+func (dr *DeviceReconciler) checkUnmanagedRenames(devices []*models.DeviceConfig, res matchResult) error {
+	var problems []string
+	for i, device := range devices {
+		if res.ids[i] != 0 || device.RenameFrom == "" || device.RenameFrom == device.Name {
+			continue
+		}
+		found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": device.RenameFrom})
+		if err != nil {
+			return fmt.Errorf("failed to look up the previous name %s of device %s: %w", device.RenameFrom, device.Name, err)
+		}
+		var unmanaged []client.Object
+		for _, obj := range found {
+			if !dr.client.HasManagedTag(obj) {
+				unmanaged = append(unmanaged, obj)
+			}
+		}
+		if len(unmanaged) == 0 {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("devices %s: rename_from %s matches an object that is not managed by this tool"+
+			" (no %q tag: %s), and renaming it could rename something unrelated. Rename it in NetBox by hand, or declare"+
+			" it under its current name first so it is adopted",
+			device.Name, device.RenameFrom, constants.ManagedTagSlug, describeDevices(unmanaged)))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s; nothing was changed in the device phase", strings.Join(problems, "\n"))
+	}
+	return nil
 }
 
 // unmanagedDeviceAtSite looks a device that no managed one matched up by name
