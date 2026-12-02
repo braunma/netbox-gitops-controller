@@ -402,9 +402,10 @@ func TestVLANIsIdentifiedByItsVID(t *testing.T) {
 	}
 }
 
-// NetBox finds a device by name and site and a VM by name and cluster. Moving
-// one leaves the old object behind for a prune, which the plan has to say.
-func TestMoveToAnotherSiteOrClusterIsAnnouncedAsRemoval(t *testing.T) {
+// A device that moved to another site and a VM that moved to another cluster
+// are selected as changed; the sync moves the managed object, so the plan
+// lists nothing as removed.
+func TestMoveToAnotherSiteOrClusterIsNotARemoval(t *testing.T) {
 	base, head := dataset(), dataset()
 	device(head, "srv-01").SiteSlug = "munich"
 	base.VMs = []*models.VMConfig{{Name: "vm-1", Cluster: "c1"}, {Name: "vm-2"}}
@@ -414,14 +415,8 @@ func TestMoveToAnotherSiteOrClusterIsAnnouncedAsRemoval(t *testing.T) {
 	if !res.Devices["srv-01"] || !res.VMs["vm-1"] || res.VMs["vm-2"] {
 		t.Errorf("selected devices %v, VMs %v", names(res.Devices), names(res.VMs))
 	}
-	joined := strings.Join(res.Removed, "\n")
-	for _, want := range []string{"device srv-01 at site berlin", "VM vm-1 in cluster c1"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("removed lacks %q:\n%s", want, joined)
-		}
-	}
-	if strings.Contains(joined, "vm-2") {
-		t.Errorf("an unmoved VM is listed as removed:\n%s", joined)
+	if len(res.Removed) != 0 {
+		t.Errorf("removed = %v, want nothing for a move", res.Removed)
 	}
 }
 
@@ -536,17 +531,19 @@ func TestRenamedScopesDoNotMakeTheirContentsLookRemoved(t *testing.T) {
 		t.Errorf("rack rename: removed %v, entries %+v", res.Removed, res.Entries)
 	}
 
-	// Without rename_from the same edits are real moves.
+	// Without rename_from the same edits are real moves: the device and the
+	// VM are selected, and the sync moves them rather than removing them.
 	base, head = build(), build()
 	head.Sites = append(head.Sites, &models.Site{Name: "Munich", Slug: "munich"})
 	device(head, "srv-02").SiteSlug = "munich"
 	head.Clusters = append(head.Clusters, &models.Cluster{Name: "other"})
 	head.VMs[0].Cluster = "other"
-	joined := strings.Join(Compare(base, head, nil).Removed, "\n")
-	for _, want := range []string{"device srv-02 at site berlin", "VM vm-1 in cluster prod"} {
-		if !strings.Contains(joined, want) {
-			t.Errorf("a real move is not listed, want %q in:\n%s", want, joined)
-		}
+	res = Compare(base, head, nil)
+	if !res.Devices["srv-02"] || !res.VMs["vm-1"] {
+		t.Errorf("a real move is not selected: devices %v, VMs %v", names(res.Devices), names(res.VMs))
+	}
+	if len(res.Removed) != 0 {
+		t.Errorf("a real move is listed as removed: %v", res.Removed)
 	}
 }
 
