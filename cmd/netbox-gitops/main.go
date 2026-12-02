@@ -289,7 +289,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 4: Virtualization")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runVirtualization(c, ds, laterClusters, logger); err != nil {
+		if err := runVirtualization(c, ds, laterClusters, scope.reportsUndeclared(), logger); err != nil {
 			return err
 		}
 	} else {
@@ -676,8 +676,11 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool
 // runVirtualization reconciles cluster types, cluster groups and clusters,
 // then assigns the devices whose cluster did not exist yet, or was still at
 // another site, in the device phase (laterClusters), then the virtual machines.
-func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, logger *utils.Logger) error {
+// reportUndeclared lists the managed VMs the YAML does not declare; only a run
+// over every declared VM may set it.
+func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, reportUndeclared bool, logger *utils.Logger) error {
 	virtReconciler := reconciler.NewVirtualizationReconciler(c)
+	virtReconciler.ReportUndeclared(reportUndeclared)
 
 	if err := virtReconciler.ReconcileClusterTypes(ds.ClusterTypes); err != nil {
 		logger.Error("Failed to reconcile cluster types", err)

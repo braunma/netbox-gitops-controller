@@ -3,6 +3,10 @@
 package reconciler
 
 import (
+	"fmt"
+	"strings"
+
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
@@ -141,4 +145,140 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 		}
 	}
 	return res, nil
+}
+
+// matchKind names a matched type in what the match tells the operator.
+type matchKind struct {
+	// label is the type in a sentence ("device", "VM"); app and endpoint
+	// are where NetBox holds it.
+	label         string
+	app, endpoint string
+	// placement says where a NetBox object of the type is, e.g.
+	// "site berlin-dc" or "cluster prod".
+	placement func(client.Object) string
+}
+
+// describe renders objects as "name (ID 4, site berlin), ...".
+func (k matchKind) describe(objs []client.Object) string {
+	parts := make([]string, 0, len(objs))
+	for _, obj := range objs {
+		parts = append(parts, fmt.Sprintf("%s (ID %d, %s)", objectName(obj), utils.GetIDFromObject(obj), k.placement(obj)))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// duplicatesError names every key that more than one managed object has,
+// with the IDs and placements of each.
+func (k matchKind) duplicatesError(dups []matchDuplicate) error {
+	lines := make([]string, 0, len(dups))
+	for _, d := range dups {
+		lines = append(lines, fmt.Sprintf("  %s: %s", d.key, k.describe(d.objects)))
+	}
+	return fmt.Errorf("%d %s name(s) are held by more than one %s tagged %s, so it is not clear which one"+
+		" the YAML means; nothing was changed in the %s phase. For each, delete the %ss that are not meant"+
+		" or remove the %s tag from them:\n%s",
+		len(dups), k.label, k.label, constants.ManagedTagSlug, k.label, k.label, constants.ManagedTagSlug, strings.Join(lines, "\n"))
+}
+
+// fallbackID returns the ID of the one untagged object a fallback lookup
+// found for name at where, 0 for none, and an error for several: the match
+// cannot tell which of them is meant.
+func (k matchKind) fallbackID(name, where string, found []client.Object) (int, error) {
+	switch len(found) {
+	case 0:
+		return 0, nil
+	case 1:
+		return utils.GetIDFromObject(found[0]), nil
+	}
+	return 0, fmt.Errorf("%s %s: %d %ss of that name exist %s and none is tagged %s (%s);"+
+		" delete or rename all but one in NetBox", k.label, name, len(found), k.label, where, constants.ManagedTagSlug, k.describe(found))
+}
+
+// logUndeclared lists the managed objects no declaration matched. They are
+// never deleted here; that stays with --prune.
+func (k matchKind) logUndeclared(logger *utils.Logger, objs []client.Object) {
+	if len(objs) == 0 {
+		return
+	}
+	logger.Info("%d %s(s) tagged %s in NetBox are not declared in the YAML and are left as they are"+
+		" (--prune deletes them): %s", len(objs), k.label, constants.ManagedTagSlug, k.describe(objs))
+}
+
+// checkUnmanagedRenames stops the run for a declared object that matched
+// nothing while its previous name (rename_from) names an object NetBox holds
+// without the managed tag. Creating it under the new name would leave the
+// old one as a second object for the same thing, and renaming it would act
+// on the operator's claim about an object this tool does not manage, which
+// a typo could point at something unrelated. So it is an error, as
+// RenameLookup made it. previous returns "" for an object not to check.
+func checkUnmanagedRenames[T any](c *client.NetBoxClient, k matchKind, declared []T, res matchResult,
+	name, previous func(T) string) error {
+	var problems []string
+	for i, d := range declared {
+		prev := previous(d)
+		if res.ids[i] != 0 || prev == "" || prev == name(d) {
+			continue
+		}
+		found, err := c.FindComponent(k.app, k.endpoint, map[string]interface{}{"name": prev})
+		if err != nil {
+			return fmt.Errorf("failed to look up the previous name %s of %s %s: %w", prev, k.label, name(d), err)
+		}
+		var unmanaged []client.Object
+		for _, obj := range found {
+			if !c.HasManagedTag(obj) {
+				unmanaged = append(unmanaged, obj)
+			}
+		}
+		if len(unmanaged) == 0 {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s %s: rename_from %s matches an object that is not managed by this tool"+
+			" (no %q tag: %s), and renaming it could rename something unrelated. Rename it in NetBox by hand, or declare"+
+			" it under its current name first so it is adopted",
+			k.endpoint, name(d), prev, constants.ManagedTagSlug, k.describe(unmanaged)))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s; nothing was changed in the %s phase", strings.Join(problems, "\n"), k.label)
+	}
+	return nil
+}
+
+func objectName(obj client.Object) string {
+	name, _ := obj["name"].(string)
+	return name
+}
+
+// objectByID returns the object of objs with that ID, or nil.
+func objectByID(objs []client.Object, id int) client.Object {
+	for _, obj := range objs {
+		if utils.GetIDFromObject(obj) == id {
+			return obj
+		}
+	}
+	return nil
+}
+
+// objectNamed returns the object of objs with that name, or nil.
+func objectNamed(objs []client.Object, name string) client.Object {
+	for _, obj := range objs {
+		if objectName(obj) == name {
+			return obj
+		}
+	}
+	return nil
+}
+
+// nestedRef renders a reference NetBox nests in an object (a site, a
+// cluster) by the given field of the nested object, or by its ID when the
+// response holds only that; "" when there is none.
+func nestedRef(obj client.Object, ref, field string) string {
+	if nested, ok := obj[ref].(map[string]interface{}); ok {
+		if s, _ := nested[field].(string); s != "" {
+			return s
+		}
+	}
+	if id := utils.GetIDFromObject(obj[ref]); id != 0 {
+		return fmt.Sprintf("%d", id)
+	}
+	return ""
 }

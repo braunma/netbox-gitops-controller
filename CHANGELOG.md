@@ -254,6 +254,19 @@ are about to run before applying a sync with pruning enabled.
   - A full, unrestricted sync lists the `gitops`-tagged devices the YAML no
     longer declares in one info line. It deletes nothing; that is still
     `--prune`'s.
+- **VMs are matched the same way, by name before the first VM is written.**
+  The `gitops`-tagged VMs are listed once per run and each declared VM is
+  paired with the one of its name in any cluster (or under its
+  `rename_from`), then updated by ID. A VM moved to another cluster, or
+  renamed and moved in the same run, is one update; the special lookup across
+  clusters is gone. Two `gitops`-tagged VMs of one name stop the run with
+  their IDs and clusters. An untagged VM is adopted when it has the declared
+  name in the declared cluster (by name alone for a VM without a cluster);
+  one in another cluster is left alone. Two untagged VMs of the declared name
+  there now stop the run instead of the first being taken, and a
+  `rename_from` that names only an untagged VM stops it before the VM phase
+  writes. A full, unrestricted sync lists the undeclared `gitops`-tagged VMs
+  in one info line and deletes nothing.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more

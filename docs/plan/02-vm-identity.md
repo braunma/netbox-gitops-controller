@@ -67,9 +67,9 @@ preloading VMs for speed, `--prune`, the change-based sync.
 
 ## Done when
 
-- [ ] Merge gate: `make check` and `make build` pass; the branch is not behind `main`
-- [ ] `vm_cluster_move_test.go` and `virtualization_reconcile_test.go` pass **unchanged**
-- [ ] New tests (fake NetBox):
+- [x] Merge gate: `make check` and `make build` pass; the branch is not behind `main`
+- [x] `vm_cluster_move_test.go` and `virtualization_reconcile_test.go` pass **unchanged**
+- [x] New tests (fake NetBox):
   1. two managed VMs with one name → error, no VM write, message has both IDs
   2. untagged VM in the declared cluster → adopted, not created twice
   3. untagged VM of the same name in another cluster → untouched, new VM created
@@ -80,11 +80,108 @@ preloading VMs for speed, `--prune`, the change-based sync.
   8. second run → 0 changes in the recorder
   9. restricted / change-based run → no undeclared report; full run → report, no DELETE
   10. plan shows `name=<vm>` for a matched VM
-- [ ] `CHANGELOG.md`: short note under the entry of 01
-- [ ] Report section filled in
+- [x] `CHANGELOG.md`: short note under the entry of 01
+- [x] Report section filled in
 
 ## Open questions
 
+_(implementer)_
+
+- **Placement before the match.** The fallback needs the VM's cluster ID, so
+  `ReconcileVMs` now resolves every VM's cluster and site first
+  (`resolvePlacement`, reads only), then matches, then applies. The "Cluster
+  / Site not found" warnings therefore come before the match, not next to
+  each VM's write. Smallest way to give the fallback today's filter.
+- **Skipped VMs in the match.** A VM whose cluster and site do not resolve
+  is matched by key and `rename_from` (so its managed counterpart is not
+  undeclared), but gets no fallback lookup and no untagged-`rename_from`
+  check: it is not written, and before this step it never stopped the run.
+  It still counts for the duplicate check: two managed VMs of its name stop
+  the run. Chosen because `matchObjects` reports duplicates for every key it
+  needs, and the duplicate is a NetBox problem either way.
+- **Fallback for a VM without a cluster** filters by `name` alone, as
+  today's lookup did, so an untagged VM of that name in any cluster is
+  adopted (unchanged behaviour). Its "two untagged" error says "exist in
+  NetBox".
+- **Fallback for a cluster only planned in `--dry-run`** (cluster ID 0) does
+  no lookup and returns "new", as `Apply` treats a `cluster_id=0` lookup.
+- **No change to `ensureSpec`.** VMs pass no `renameField` / `renameFrom`;
+  `RenamedLookup` then returns the lookup unchanged without a request. The
+  match has already settled `rename_from`, so that is the "lookup that is
+  already resolved" without a new field.
+- **Shared helpers.** Moved into `match.go` as a small `matchKind` value
+  (label, app/endpoint, placement func) with methods `describe`,
+  `duplicatesError`, `fallbackID`, `logUndeclared`, plus generic
+  `checkUnmanagedRenames` and the helpers `objectName`, `objectByID`,
+  `objectNamed`, `nestedRef`. No interface. The device messages are
+  unchanged word for word (device tests unchanged and green).
+- **Managed VMs are listed with `tag=`** on every run (no VM snapshot exists;
+  preloading VMs is out of scope). This adds one VM list request per VM
+  phase; `vmLookupAcrossClusters` made one `name=` request per clustered VM,
+  which is gone.
+- `drift` calls `runVirtualization` with `reportUndeclared=false`, as it
+  does for devices.
+
 ## Report
+
+_(implementer)_
+
+### What changed
+
+- `pkg/reconciler/match.go`: new `matchKind` (label, app, endpoint,
+  placement) with `describe`, `duplicatesError`, `fallbackID`,
+  `logUndeclared`; generic `checkUnmanagedRenames`; helpers `objectName`,
+  `objectByID`, `objectNamed`, `nestedRef`. `matchObjects` unchanged.
+- `pkg/reconciler/devices.go`: `matchDevices`, `unmanagedDeviceAtSite` use
+  `deviceKind`; removed `checkUnmanagedRenames` (method),
+  `duplicateDevicesError`, `describeDevices`, `deviceName`, `deviceByID`,
+  `managedDeviceNamed` (moved, type-neutral, into `match.go`). Messages
+  unchanged.
+- `pkg/reconciler/virtualization.go`: `VirtualizationReconciler` gets
+  `reportUndeclared` / `ReportUndeclared`. `ReconcileVMs` is now: resolve
+  placements → `matchVMs` → apply, by ID for matched VMs, by
+  `name (+ cluster_id)` for new ones, with no `rename_from` passed to
+  `ensure`. New `vmPlacement` (`skipped`, `lookup`), `resolvePlacement`,
+  `vmKind`, `matchVMs`, `managedVMs`, `unmanagedVM`. Removed
+  `vmLookupAcrossClusters`. Interfaces, MACs, IPs, primary IP and services
+  untouched.
+- `cmd/netbox-gitops/main.go`: `runVirtualization` takes
+  `reportUndeclared` and passes `scope.reportsUndeclared()`;
+  `cmd/netbox-gitops/drift.go` passes `false`.
+- `CHANGELOG.md`: VM entry under the device entry of 01.
+- New `pkg/reconciler/vm_match_test.go`.
+
+### Done when → tests (`pkg/reconciler/vm_match_test.go`)
+
+1. `TestVMMatchTwoManagedVMsOfOneNameStopTheRun` (both IDs and clusters,
+   0 mutations)
+2. `TestVMMatchAdoptsUntaggedVMInDeclaredCluster`; also
+   `TestVMMatchTwoUntaggedVMsInDeclaredClusterStopTheRun` ("Two untagged
+   matches → error")
+3. `TestVMMatchLeavesUntaggedVMInOtherCluster`
+4. `TestVMMatchMovesManagedVMWithOneUpdate` (one PATCH, move log line)
+5. `TestVMMatchRenameFrom` (subtests `move=false`, `move=true`; one PATCH each)
+6. `TestVMMatchRenameFromWithBothNamesManaged`
+7. `TestVMMatchRenameFromUnmanagedVMStopsTheRun`
+8. `TestVMMatchSecondRunRecordsNoChanges` (rename, adoption, create, move;
+   second run: 0 mutations, only `unchanged` records)
+9. `TestVMMatchReportsUndeclaredVMsOnlyWhenAsked` (report=false/true, no
+   DELETE; a skipped VM's managed counterpart is not reported)
+10. `TestVMMatchPlanNamesTheVM` (dry-run plan: one update, `name=web-01`,
+    no `id=N` in the log)
+
+`vm_cluster_move_test.go` and `virtualization_reconcile_test.go` pass
+unchanged; so do all device tests (`device_match_test.go` etc.).
+
+### Gate
+
+`make check` exit 0: gofmt, vet, SPDX, schemagen check, `go test ./... -race`
+all packages `ok` (total coverage 74.9%, gate 65%), ingest e2e ("everything
+asserted holds"), yamlcheck ("Model validation passed"). `make build` exit 0.
+Branch not behind `origin/main` (0 commits).
+
+### Deviations
+
+None from the order. No existing test changed.
 
 ## Review

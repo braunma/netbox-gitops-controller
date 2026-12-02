@@ -317,7 +317,7 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 	if err != nil {
 		return nil, err
 	}
-	if err := runVirtualization(c, *ds, laterClusters, logger); err != nil {
+	if err := runVirtualization(c, *ds, laterClusters, false, logger); err != nil {
 		return nil, err
 	}
 	if err := c.Prune(pruneTargets(phases)); err != nil {
