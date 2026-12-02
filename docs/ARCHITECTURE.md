@@ -90,8 +90,8 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | done |
 | 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | done |
 | 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | done |
-| 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | in progress |
-| 5 | Every other type (prefixes, IP addresses, the `ensure` types): duplicate check; after the match "new" means create, no second lookup in `Apply` | open |
+| 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | done |
+| 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | in progress |
 | 6 | Remove the change-based sync (D3) | open |
 | 7 | Review the peripheral commands (D5) | open |
 

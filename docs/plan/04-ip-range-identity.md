@@ -273,3 +273,12 @@ Open questions, decided:
 7. Accepted.
 
 **Changes requested:** R1 = decision 1 above. Nothing else.
+
+### Round 2 — commit abd75c0
+
+R1 done as decided. Only the authorised expectation of
+`TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates` changed (plus a
+`wantErr` field that stays false for the other subtests). Gate verified by the
+architect: lint, coverage 75.1 %, ingest, yamlcheck, build; not behind `main`.
+
+**Approved.** Step 04 is done.
