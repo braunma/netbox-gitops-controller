@@ -461,7 +461,7 @@ func (c *NetBoxClient) create(app, endpoint string, data map[string]interface{})
 	path := fmt.Sprintf("/api/%s/%s/", app, endpoint)
 	// Before the request: whether it succeeds, fails or times out, a list
 	// taken earlier can no longer be trusted to hold every object of that name.
-	c.components.created(app, endpoint, data["name"])
+	c.components.wrote(app, endpoint, data)
 	return c.Request("POST", path, data)
 }
 
@@ -480,6 +480,8 @@ func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]inte
 // update issues the PATCH without recording; Apply records with a better label.
 func (c *NetBoxClient) update(app, endpoint string, id int, data map[string]interface{}) error {
 	path := fmt.Sprintf("/api/%s/%s/%d/", app, endpoint, id)
+	// A rename gives the object a name a snapshot may hold for another.
+	c.components.wrote(app, endpoint, data)
 	_, err := c.Request("PATCH", path, data)
 	return err
 }

@@ -238,8 +238,9 @@ are about to run before applying a sync with pruning enabled.
   and reads the device bay templates once per device type. On an inventory
   of 223 devices a full `--dry-run` went from 2210 requests to 1280 and from
   3m10s to 1m48s, with the same plan. A name stops being answered from the
-  list as soon as the run writes to a device of that name or creates one,
-  and a name the list does not hold is asked of NetBox, as before.
+  list as soon as the run writes to a device of that name, creates one or
+  renames one to it, and a name the list does not hold is asked of NetBox,
+  as before. The same now holds for an address in a listed routing table.
 - **A merge request's pipeline plans once.** `go_validate` ran the full
   `--dry-run` that `go_plan` runs right after it, so every merge request
   waited for the same plan twice. It now runs `validate` only. Two new

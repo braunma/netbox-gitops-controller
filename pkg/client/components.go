@@ -32,7 +32,8 @@ import (
 //   - Any change this client makes to an object (PATCH, PUT, DELETE) removes
 //     that object from every snapshot, so a later lookup of it is live again
 //     and never diffs against a value the run itself has already changed.
-//     Objects this run creates are not added: the next lookup of one is live.
+//     Its name is not answered again either, nor is a name the run creates
+//     an object with or renames one to: the next lookup of it is live.
 //
 // Snapshots are scoped to the reconciliation of one parent and released when
 // it is done; they are not a cache across the run.
@@ -62,9 +63,10 @@ type componentScope struct {
 	// one parent's (see PreloadDevices). It answers a lookup by name alone or
 	// by name and site.
 	global bool
-	// stale holds the names a global snapshot no longer answers for: an
-	// object of that name was written or created by this run, so the list
-	// under that name may be incomplete or out of date.
+	// stale holds the values of field the snapshot no longer answers for: an
+	// object of that name was written or created by this run, or an object
+	// was given that name, so the list under it may be incomplete or out of
+	// date.
 	stale map[string]bool
 }
 
@@ -79,6 +81,7 @@ func (ci *componentIndex) put(app, endpoint, parentKey, parent, field string, ob
 		field:     field,
 		all:       objs,
 		byName:    make(map[string][]Object, len(objs)),
+		stale:     make(map[string]bool),
 	}
 	for _, obj := range objs {
 		if name, ok := obj[field].(string); ok {
@@ -103,9 +106,7 @@ func (ci *componentIndex) putGlobal(app, endpoint, field string, objs []Object) 
 	ci.put(app, endpoint, "", "", field, objs)
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
-	scope := ci.scopes[app+"/"+endpoint][scopeID("", "")]
-	scope.global = true
-	scope.stale = make(map[string]bool)
+	ci.scopes[app+"/"+endpoint][scopeID("", "")].global = true
 }
 
 func (ci *componentIndex) release(app, endpoint, parentKey, parent string) {
@@ -146,6 +147,9 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 		// part alone, whatever the mask; only one with a mask is an exact
 		// match the snapshot can reproduce.
 		if scope.field == "address" && !strings.Contains(name, "/") {
+			return nil, false
+		}
+		if scope.stale[name] {
 			return nil, false
 		}
 		if matches := scope.byName[name]; len(matches) == 1 {
@@ -189,18 +193,17 @@ func (scope *componentScope) lookupGlobal(filters map[string]interface{}) ([]Obj
 	return nil, false
 }
 
-// created is called when the run has created an object: a global snapshot
-// taken before does not hold it, so it stops answering for that name.
-func (ci *componentIndex) created(app, endpoint string, name interface{}) {
-	n, ok := name.(string)
-	if !ok {
-		return
-	}
+// wrote is called with the payload of every create and update the run sends.
+// An object is about to take the name (or address) in it: one this run
+// creates, or one it renames. A snapshot taken before does not hold the
+// object under that name, so it stops answering for the name, and a lookup
+// that would have found two objects in NetBox is never answered with one.
+func (ci *componentIndex) wrote(app, endpoint string, payload map[string]interface{}) {
 	ci.mu.Lock()
 	defer ci.mu.Unlock()
 	for _, scope := range ci.scopes[app+"/"+endpoint] {
-		if scope.global && scope.field == "name" {
-			scope.stale[n] = true
+		if name, ok := payload[scope.field].(string); ok {
+			scope.stale[name] = true
 		}
 	}
 }
@@ -227,7 +230,10 @@ func (ci *componentIndex) forget(app, endpoint string, id int) {
 			for _, obj := range objs {
 				if utils.GetIDFromObject(obj) != id {
 					kept = append(kept, obj)
-				} else if scope.global {
+				} else {
+					// Not only this object: if another one shares the
+					// name, answering with the survivor alone would not be
+					// what NetBox answers.
 					scope.stale[name] = true
 				}
 			}
