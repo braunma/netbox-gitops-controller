@@ -77,3 +77,39 @@ func TestMatchObjectsReportsEveryDuplicateWithoutFallback(t *testing.T) {
 		t.Errorf("duplicates = %+v, want a and old", res.duplicates)
 	}
 }
+
+// fallbackUnclaimed gets the managed objects no key claimed, the same list
+// for every call, and a managed object it returns counts as matched.
+func TestMatchObjectsFallbackUnclaimed(t *testing.T) {
+	managed := []client.Object{{"id": 1, "name": "a"}, {"id": 2, "name": "old"}, {"id": 3, "name": "gone"}}
+	var seen [][]int
+	res, err := matchObjects(matchInput[matchDecl]{
+		declared:  []matchDecl{{name: "a"}, {name: "new"}, {name: "other"}},
+		managed:   managed,
+		key:       func(d matchDecl) string { return d.name },
+		objectKey: func(o client.Object) string { s, _ := o["name"].(string); return s },
+		fallbackUnclaimed: func(d matchDecl, unclaimed []client.Object) (int, error) {
+			var ids []int
+			for _, o := range unclaimed {
+				ids = append(ids, o["id"].(int))
+			}
+			seen = append(seen, ids)
+			if d.name == "new" {
+				return 2, nil
+			}
+			return 0, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("matchObjects() error = %v", err)
+	}
+	if want := [][]int{{2, 3}, {2, 3}}; !reflect.DeepEqual(seen, want) {
+		t.Errorf("unclaimed = %v, want %v", seen, want)
+	}
+	if want := []int{1, 2, 0}; !reflect.DeepEqual(res.ids, want) {
+		t.Errorf("ids = %v, want %v", res.ids, want)
+	}
+	if len(res.undeclared) != 1 || res.undeclared[0]["id"] != 3 {
+		t.Errorf("undeclared = %v, want object 3", res.undeclared)
+	}
+}

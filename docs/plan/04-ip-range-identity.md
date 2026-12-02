@@ -64,9 +64,10 @@ the change-based sync, `--prune`.
 
 ## Done when
 
-- [ ] Merge gate: `make check`, `make coverage` and `make build` pass; the branch is not behind `main`
-- [ ] Existing IP range tests (from #122, in `ipam_reconcile_test.go` or wherever they live) pass **unchanged**
-- [ ] New tests (fake NetBox):
+- [x] Merge gate: `make check`, `make coverage` and `make build` pass; the branch is not behind `main`
+- [x] Existing IP range tests (from #122, in `ipam_reconcile_test.go` or wherever they live) pass **unchanged**
+- [ ] New tests (fake NetBox): all except 4, which conflicts with an
+      existing test (see Report, Deviations)
   1. range whose end address changed → one update, no create
   2. same addresses in two VRFs → two ranges, both matched
   3. two declared ranges overlapping one unmatched managed range → error, no write
@@ -77,11 +78,144 @@ the change-based sync, `--prune`.
   7. second run → 0 changes
   8. a full sync with N ranges lists the ranges once (not N times)
   9. restricted / change-based run → no undeclared report
-- [ ] `CHANGELOG.md`: short note
-- [ ] Report section filled in
+- [x] `CHANGELOG.md`: short note
+- [x] Report section filled in
 
 ## Open questions
 
+_(implementer)_
+
+- **One declared range overlapping two unmatched managed ranges (item 4,
+  Flow 2a "More than one → error").** Not implemented as an error: the
+  existing #122 test `TestReconcileIPRangesDoesNotMoveOtherRanges/two
+  candidates` (`ip_range_move_test.go`) declares exactly this case and
+  expects no error and a third range created. It must pass unchanged, so
+  the behaviour stays as #122 left it: nothing is moved, the range is looked
+  up by its addresses (fallback b) and, finding nothing, created; real
+  NetBox refuses that create. Needs the architect's decision (see
+  Deviations); the change is small: in `matchIPRanges`' fallback, return an
+  error when `len(hits) > 1` instead of falling through to the lookup.
+- **Untagged overlapping range (item 6): not moved, no error before the
+  write.** The order prefers an error before any write; that is not
+  possible either: `TestReconcileIPRangesDoesNotMoveOtherRanges/unmanaged`
+  declares a range overlapping an untagged one and expects no error and two
+  ranges. So the untagged range is left alone and the declared range is
+  created, which real NetBox refuses ("Defined addresses overlap"), the
+  same as before this step. Detecting it before the write would also cost a
+  listing of every range of the VRF (untagged ones are not in the `tag=`
+  listing), which item 3 of the required details rules out per range.
+- **`matchObjects` change.** A new optional field `fallbackUnclaimed func(T,
+  []client.Object) (int, error)`, used instead of `fallback` when set. It
+  gets the managed objects no current or previous key claimed (computed
+  once, the same list for every call), and an ID it returns is marked
+  claimed, so a moved range is not reported undeclared. The `fallback`
+  signature is unchanged because `match_test.go` passes a
+  `func(matchDecl) (int, error)` to it; devices, VMs and VLANs do not set
+  the new field and take the unchanged path.
+- **"Claimed only once" is checked in the range fallback**, not in
+  `matchObjects`: the fallback remembers, per unclaimed managed range, the
+  first declared range that overlaps it; a second one is the error of
+  rule 1 (both declared ranges and the managed one named). It counts every
+  overlap, also of a declared range that overlaps several and moves none.
+- **Key normalisation.** The key is `global` or `vrf:<id>`, then
+  `<start>-<end>` as addresses without the mask, written by `netip` (so the
+  case of an IPv6 address does not matter); a value that does not parse is
+  used as written. A changed mask with the same addresses therefore matches
+  by key and is an update.
+- **`matchKind.name`** (optional, nil = the name field): ranges have no
+  name, so the operator texts (duplicates, undeclared, rule 1 error) render
+  `<start>-<end>`. Device, VM and VLAN texts are unchanged.
+- **Plan label.** A matched range is applied by `{"id": N}`, and
+  `recordLabel` falls back to `name` in the payload, which a range has not:
+  the plan names it `id=<N>` instead of `end_address=<end>`. A moved range
+  was already named so since #122. Not changed: it needs a change to
+  `pkg/client` for one type; noted in the CHANGELOG.
+- **Listing count (item 8).** The ranges are listed once (`tag=`); `Apply`
+  still reads each matched range by `id=` (as for VMs and VLANs), so a
+  converged run makes 1 + N range requests instead of 2N. The test counts
+  listings and by-ID reads apart; for that the fake records each list
+  query (`listQueries`, new helper in `fakenetbox_test.go`).
+- **Resolution before the match**, as for VMs and VLANs: the VRF of every
+  range is resolved first (warnings come before the match). A range whose
+  VRF does not resolve is skipped and has no key, so its managed
+  counterpart can appear in the undeclared info line of a full run; nothing
+  is deleted. The role is still resolved in the apply loop.
+- **Fallback b for a range with no single overlap** asks
+  `start_address + end_address + vrf_id` as today; two untagged ranges
+  there are an error (`fallbackID`), as for the other types.
+
 ## Report
+
+_(implementer)_
+
+### What changed
+
+- `pkg/reconciler/match.go`: `matchInput.fallbackUnclaimed` (see Open
+  questions) and its branch in `matchObjects`; `matchKind.name`, used by
+  `describe`. Nothing else in `matchObjects` changed.
+- `pkg/reconciler/network.go`: `ReconcileIPRanges` is now resolve VRFs →
+  `matchIPRanges` → apply, by ID for matched ranges, by
+  `start + end + vrf_id` for new ones. New `rangePlacement` (`vrfKey`,
+  `planned`), `rangeName`, `rangeKey`, `rangeAddr`, `rangeObjectVRF`,
+  `rangeObjectKey`, `rangeObjectName`, `rangesOverlap`, `rangeKind`,
+  `matchIPRanges`, `managedIPRanges`. Removed `rangeLookupByOverlap` and
+  its `declared` map.
+- `pkg/reconciler/fakenetbox_test.go`: records the query of each list
+  request (`listQueries`); nothing existing changed.
+- `pkg/reconciler/match_test.go`: new `TestMatchObjectsFallbackUnclaimed`
+  (existing tests untouched).
+- New `pkg/reconciler/ip_range_match_test.go`.
+- `CHANGELOG.md`: IP range entry under the VLAN entry.
+- No change in `cmd/`: ranges run on the `NetworkReconciler`, whose
+  `ReportUndeclared` is already set from `scope.reportsUndeclared()`
+  (`false` in `drift`) since step 03.
+
+### Done when → tests (`pkg/reconciler/ip_range_match_test.go`)
+
+1. `TestIPRangeMatchEndAddressChangedIsOneUpdate` (one PATCH of the range,
+   move line in the log)
+2. `TestIPRangeMatchSameAddressesInTwoVRFs` (no POST, each description on
+   its own range); also `TestIPRangeMatchOverlapStaysInItsVRF`
+3. `TestIPRangeMatchTwoDeclaredRangesOverlappingOneStopTheRun` (0
+   mutations, both declared ranges and the managed ID named)
+4. **Not done**, see Deviations. The behaviour kept is the one
+   `TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates` pins.
+5. `TestIPRangeMatchAdoptsUntaggedRangeWithDeclaredAddresses`
+6. `TestIPRangeMatchDoesNotMoveUntaggedOverlappingRange` (the create is
+   sent, the untagged range untouched; see Open questions)
+7. `TestIPRangeMatchSecondRunRecordsNoChanges` (move, adoption, same
+   addresses in another VRF, create; second run 0 mutations, only
+   `unchanged` records)
+8. `TestIPRangeMatchListsTheRangesOnce` (5 ranges: 1 listing, 5 reads by ID)
+9. `TestIPRangeMatchReportsUndeclaredRangesOnlyWhenAsked` (report=false/true,
+   no DELETE); also `TestIPRangeMatchMovedRangeIsNotUndeclared`
+
+Rules: duplicates → `TestIPRangeMatchTwoManagedRangesWithOneKeyStopTheRun`;
+`--dry-run` with a planned VRF → `TestIPRangeMatchPlannedVRFIsNew` (one
+create planned, only the listing requested).
+
+Existing tests pass unchanged: `ip_range_move_test.go` (both #122 tests,
+all subtests), `ipam_reconcile_test.go`, `export_roundtrip_test.go`, and all
+device, VM, VLAN and `match_test.go` tests.
+
+### Gate
+
+`make check` exit 0 (gofmt, vet, SPDX, tests with `-race`, ingest path,
+yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.1 %
+(minimum 65 %). `make build` exit 0. Branch not behind `origin/main`
+(0 commits).
+
+### Deviations
+
+- **Done-when item 4 and Flow 2a ("More than one → error") are not
+  implemented.** They contradict the existing test
+  `TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates`, which the
+  order requires to pass unchanged and which expects that case to succeed
+  without moving anything. I kept the existing test green and the #122
+  behaviour; the architect decides whether that subtest is to change (then
+  the error is a three-line change in the fallback of `matchIPRanges`).
+- Item 6 is the "create fails as NetBox would" option, forced by the
+  `unmanaged` subtest of the same existing test.
+- No existing test changed.
 
 ## Review

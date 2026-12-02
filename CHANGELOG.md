@@ -282,6 +282,19 @@ are about to run before applying a sync with pruning enabled.
   undeclared `gitops`-tagged VLANs in one info line and deletes nothing.
   The plan names a matched VLAN `name=<vlan name>` instead of
   `site_id=<id>` or `group_id=<id>`.
+- **IP ranges are matched the same way, by VRF and addresses, before the
+  first range is written.** The `gitops`-tagged ranges are listed once per
+  run instead of once per declared range, and each declared range is updated
+  by ID. The same addresses in two VRFs are two ranges. A range whose
+  addresses changed is still moved in place: among the tagged ranges of its
+  VRF that no declaration has under its addresses, the one it overlaps is
+  the range it was. Two declared ranges overlapping one such range now stop
+  the run before a range is written, as do two tagged ranges with the same
+  VRF and addresses. An untagged range with the declared addresses is
+  adopted; an untagged range that only overlaps is left alone (the create
+  is refused by NetBox, as before). A full, unrestricted sync lists the
+  undeclared `gitops`-tagged ranges in one info line and deletes nothing.
+  The plan names a matched range `id=<id>`, as it named a moved one before.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more

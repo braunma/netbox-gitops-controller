@@ -28,6 +28,12 @@ type matchInput[T any] struct {
 	// it, for an object NetBox holds without the managed tag. It returns the
 	// object's ID, or 0 when there is none. Nil for no fallback.
 	fallback func(T) (int, error)
+	// fallbackUnclaimed is fallback for a type whose previous object is found
+	// among the managed ones (an IP range whose addresses changed): it is
+	// also given the managed objects that no current or previous key
+	// claimed, the same list for every call. A managed object it returns
+	// counts as matched. Used instead of fallback when set.
+	fallbackUnclaimed func(T, []client.Object) (int, error)
 }
 
 // matchDuplicate is a key that more than one managed object has.
@@ -125,17 +131,34 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 	if len(res.duplicates) > 0 {
 		return res, nil
 	}
+	var unclaimed []client.Object
+	if in.fallbackUnclaimed != nil {
+		for _, obj := range in.managed {
+			if !claimed[utils.GetIDFromObject(obj)] {
+				unclaimed = append(unclaimed, obj)
+			}
+		}
+	}
 	for i, d := range in.declared {
-		if res.ids[i] != 0 || in.fallback == nil {
+		if res.ids[i] != 0 || (in.fallback == nil && in.fallbackUnclaimed == nil) {
 			continue
 		}
-		id, err := in.fallback(d)
+		var id int
+		var err error
+		if in.fallbackUnclaimed != nil {
+			id, err = in.fallbackUnclaimed(d, unclaimed)
+		} else {
+			id, err = in.fallback(d)
+		}
 		if err != nil {
 			return res, err
 		}
 		if id != 0 {
 			res.ids[i] = id
 			res.adopted[i] = true
+			if in.fallbackUnclaimed != nil {
+				claimed[id] = true
+			}
 		}
 	}
 
@@ -161,6 +184,9 @@ type matchKind struct {
 	// "VID 100 in group fabric"; nil to show the key as it is.
 	keyNoun string
 	keyText func(client.Object) string
+	// name names a NetBox object of the type for the operator; nil for its
+	// name field. A type without a name (an IP range) renders its key.
+	name func(client.Object) string
 }
 
 // noun is what the key of the type is called in a sentence.
@@ -175,7 +201,11 @@ func (k matchKind) noun() string {
 func (k matchKind) describe(objs []client.Object) string {
 	parts := make([]string, 0, len(objs))
 	for _, obj := range objs {
-		parts = append(parts, fmt.Sprintf("%s (ID %d, %s)", objectName(obj), utils.GetIDFromObject(obj), k.placement(obj)))
+		name := objectName(obj)
+		if k.name != nil {
+			name = k.name(obj)
+		}
+		parts = append(parts, fmt.Sprintf("%s (ID %d, %s)", name, utils.GetIDFromObject(obj), k.placement(obj)))
 	}
 	return strings.Join(parts, ", ")
 }

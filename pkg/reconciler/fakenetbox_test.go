@@ -34,7 +34,10 @@ type fakeNetBox struct {
 	// lists counts the GET list requests per path, for tests that pin how
 	// many lookups a reconciler needs.
 	lists map[string]int
-	srv   *httptest.Server
+	// queries holds the query of each GET list request per path, for tests
+	// that tell a listing from a lookup.
+	queries map[string][]string
+	srv     *httptest.Server
 }
 
 type recordedRequest struct {
@@ -100,6 +103,10 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 			f.lists = make(map[string]int)
 		}
 		f.lists[r.URL.Path]++
+		if f.queries == nil {
+			f.queries = make(map[string][]string)
+		}
+		f.queries[r.URL.Path] = append(f.queries[r.URL.Path], r.URL.RawQuery)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -451,6 +458,7 @@ func (f *fakeNetBox) resetMutations() {
 	defer f.mu.Unlock()
 	f.mutations = nil
 	f.lists = nil
+	f.queries = nil
 }
 
 // listCount returns how many GET list requests hit a path since the last
@@ -459,6 +467,14 @@ func (f *fakeNetBox) listCount(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lists[path]
+}
+
+// listQueries returns the query of every GET list request that hit a path
+// since the last resetMutations, in order.
+func (f *fakeNetBox) listQueries(path string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.queries[path]...)
 }
 
 // requireMutationCount fails the test unless exactly n mutating requests
