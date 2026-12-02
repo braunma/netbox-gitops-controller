@@ -219,3 +219,34 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.1 %
 - No existing test changed.
 
 ## Review
+
+### Round 1 — commit 5fc3aff
+
+Reviewed against the order, D1 and D6. The fallback hook got one optional
+field (`fallbackUnclaimed`) instead of a range special case in the apply path,
+which is what D6 asks for; devices, VMs and VLANs do not set it. The ranges are
+listed once per run. `rangeLookupByOverlap` is gone.
+
+Open questions, decided:
+
+1. **Changed: two overlap candidates are an error.** The #122 subtest
+   `TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates` records a
+   behaviour that only passes because the fake NetBox does not enforce
+   NetBox's overlap rule; against a real NetBox the create fails in the middle
+   of the run. An error before the first range write is strictly better. The
+   architect authorises changing **only that subtest's expectation**: the run
+   returns an error naming the declared range and both candidate IDs, and
+   nothing is written. The error tells the operator to delete or shrink the
+   ranges that are not meant. Implement the `len(hits) > 1` error and tick
+   Done-when item 4.
+2. Accepted: an untagged overlapping range stays as today (NetBox refuses the
+   create). Detecting it would cost a listing of all ranges per VRF; not worth
+   it for a case that already fails loudly.
+3. Accepted.
+4. Accepted: a changed mask with the same addresses is an update.
+5. Deferred to step 5: the plan label for objects without a `name` is fixed
+   centrally in `pkg/client`, together with the create path.
+6. Accepted.
+7. Accepted.
+
+**Changes requested:** R1 = decision 1 above. Nothing else.
