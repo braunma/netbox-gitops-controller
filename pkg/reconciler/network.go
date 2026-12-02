@@ -1141,7 +1141,8 @@ var rangeKind = matchKind{
 // under its key, the one that overlaps the declared range. NetBox refuses
 // two overlapping ranges in one VRF, so that range can only be the declared
 // one at its old addresses, and it is moved in place. Two declared ranges
-// overlapping one such range stop the run. A range for which no managed one
+// overlapping one such range, or one declared range overlapping several,
+// stop the run. A range for which no managed one
 // is found this way is looked up as it always was, by its addresses in its
 // VRF: an untagged one there is adopted.
 func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements []rangePlacement) ([]int, error) {
@@ -1186,13 +1187,18 @@ func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements 
 			overlappedBy[id] = r
 			hits = append(hits, obj)
 		}
-		if len(hits) == 1 {
+		switch {
+		case len(hits) == 1:
 			id := utils.GetIDFromObject(hits[0])
 			moved[id] = hits[0]
 			return id, nil
+		case len(hits) > 1:
+			return 0, fmt.Errorf("IP range %s overlaps %d IP ranges tagged %s that no declaration has under their"+
+				" addresses (%s), so it is not clear which of them it is, and NetBox refuses it next to the others;"+
+				" nothing was changed in the IP range phase. Delete or shrink in NetBox the ranges that are not meant",
+				rangeName(r), len(hits), constants.ManagedTagSlug, rangeKind.describe(hits))
 		}
-		// None, or several the range would replace at once: the range is
-		// looked up by its addresses, as it always was.
+		// None: the range is looked up by its addresses, as it always was.
 		found, err := nr.client.Filter("ipam", "ip-ranges", p.lookup)
 		if err != nil {
 			return 0, fmt.Errorf("failed to look up IP range %s: %w", rangeName(r), err)

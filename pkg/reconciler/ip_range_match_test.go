@@ -183,6 +183,34 @@ func TestIPRangeMatchTwoDeclaredRangesOverlappingOneStopTheRun(t *testing.T) {
 	}
 }
 
+// 4. One declared range overlapping two managed ranges that no declaration
+// has under its key: it is not clear which one it was, and NetBox would
+// refuse it next to the other, so nothing is written.
+func TestIPRangeMatchOneDeclaredRangeOverlappingTwoStopsTheRun(t *testing.T) {
+	m := newRangeMatchFixture(t)
+	a := m.seedRange("10.0.0.10/24", "10.0.0.20/24", m.prod, true)
+	b := m.seedRange("10.0.0.30/24", "10.0.0.40/24", m.prod, true)
+
+	err := m.reconcile(
+		testRange("10.0.0.15/24", "10.0.0.35/24", "Prod"),
+		testRange("10.0.9.10/24", "10.0.9.50/24", "Prod"), // would be created
+	)
+	if err == nil {
+		t.Fatal("ReconcileIPRanges() succeeded, want an error")
+	}
+	m.f.requireMutationCount(t, 0)
+	for _, want := range []string{
+		"IP range 10.0.0.15/24-10.0.0.35/24",
+		fmt.Sprintf("(ID %d, VRF Prod)", a),
+		fmt.Sprintf("(ID %d, VRF Prod)", b),
+		"Delete or shrink",
+	} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not contain %q", err, want)
+		}
+	}
+}
+
 // An overlapping managed range in another VRF is no predecessor: NetBox
 // lets the two coexist.
 func TestIPRangeMatchOverlapStaysInItsVRF(t *testing.T) {

@@ -66,8 +66,7 @@ the change-based sync, `--prune`.
 
 - [x] Merge gate: `make check`, `make coverage` and `make build` pass; the branch is not behind `main`
 - [x] Existing IP range tests (from #122, in `ipam_reconcile_test.go` or wherever they live) pass **unchanged**
-- [ ] New tests (fake NetBox): all except 4, which conflicts with an
-      existing test (see Report, Deviations)
+- [x] New tests (fake NetBox)
   1. range whose end address changed → one update, no create
   2. same addresses in two VRFs → two ranges, both matched
   3. two declared ranges overlapping one unmatched managed range → error, no write
@@ -178,8 +177,8 @@ _(implementer)_
    its own range); also `TestIPRangeMatchOverlapStaysInItsVRF`
 3. `TestIPRangeMatchTwoDeclaredRangesOverlappingOneStopTheRun` (0
    mutations, both declared ranges and the managed ID named)
-4. **Not done**, see Deviations. The behaviour kept is the one
-   `TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates` pins.
+4. `TestIPRangeMatchOneDeclaredRangeOverlappingTwoStopsTheRun` (added in
+   round 1; see Round 1 fixes)
 5. `TestIPRangeMatchAdoptsUntaggedRangeWithDeclaredAddresses`
 6. `TestIPRangeMatchDoesNotMoveUntaggedOverlappingRange` (the create is
    sent, the untagged range untouched; see Open questions)
@@ -214,9 +213,33 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.1 %
   without moving anything. I kept the existing test green and the #122
   behaviour; the architect decides whether that subtest is to change (then
   the error is a three-line change in the fallback of `matchIPRanges`).
+  *Resolved in round 1: implemented, see Round 1 fixes.*
 - Item 6 is the "create fails as NetBox would" option, forced by the
   `unmanaged` subtest of the same existing test.
-- No existing test changed.
+- No existing test changed in round 0; in round 1 only the authorised
+  `two candidates` expectation.
+
+### Round 1 fixes
+
+- **R1** — `pkg/reconciler/network.go`, fallback in `matchIPRanges`: a
+  declared range that overlaps more than one unclaimed managed range of its
+  VRF is now an error, returned from the match before the first range write.
+  It names the declared range and every candidate (addresses, ID, VRF) and
+  says "Delete or shrink in NetBox the ranges that are not meant". The doc
+  comment of `matchIPRanges` says so.
+- Test, Done-when item 4: new
+  `TestIPRangeMatchOneDeclaredRangeOverlappingTwoStopsTheRun` (two
+  candidates in VRF Prod plus a second declared range that would be
+  created: error with both IDs, 0 mutations).
+- `TestReconcileIPRangesDoesNotMoveOtherRanges/two candidates`
+  (`ip_range_move_test.go`), as authorised: its expectation is now the error
+  (both candidate IDs named) with 0 mutations and the 2 seeded ranges left.
+  For that the table got a `wantErr` field (false for the other two
+  subtests, whose expectations are unchanged) and the loop checks it; the
+  test's doc comment is updated to match.
+- `CHANGELOG.md`: the IP range entry names the new error.
+- Gate: `make check` exit 0, `make coverage` exit 0 (total 75.1 %, minimum
+  65 %), `make build` exit 0; branch not behind `origin/main`.
 
 ## Review
 

@@ -289,8 +289,10 @@ are about to run before applying a sync with pruning enabled.
   addresses changed is still moved in place: among the tagged ranges of its
   VRF that no declaration has under its addresses, the one it overlaps is
   the range it was. Two declared ranges overlapping one such range now stop
-  the run before a range is written, as do two tagged ranges with the same
-  VRF and addresses. An untagged range with the declared addresses is
+  the run before a range is written, as do one declared range overlapping
+  several such ranges (delete or shrink the ones not meant; before, the
+  range was created and NetBox refused it mid-run) and two tagged ranges
+  with the same VRF and addresses. An untagged range with the declared addresses is
   adopted; an untagged range that only overlaps is left alone (the create
   is refused by NetBox, as before). A full, unrestricted sync lists the
   undeclared `gitops`-tagged ranges in one info line and deletes nothing.
