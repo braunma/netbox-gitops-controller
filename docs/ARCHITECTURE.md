@@ -74,12 +74,19 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 
 | Step | Content | Status |
 |---|---|---|
-| 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | review round 1: changes requested |
-| 2 | VMs and VLANs on `match.go`; remove the patches from #111 and #121 | open |
-| 3 | IP ranges, prefixes, IP addresses: decide the key (name has none) | open |
-| 4 | Every other type: duplicate check, no more `existing[0]` | open |
-| 5 | Remove the change-based sync (D3) | open |
-| 6 | Review the peripheral commands (D5) | open |
+| 1 | [Devices: fixed key, `match.go`](plan/01-device-identity.md) | done |
+| 2 | [VMs on `match.go`; remove the patch from #121](plan/02-vm-identity.md) | in progress |
+| 3 | VLANs on `match.go`: key includes site or group (VID 100 at two sites is two VLANs); remove the patch from #111 | open |
+| 4 | IP ranges, prefixes, IP addresses: decide the key (name has none) | open |
+| 5 | Every other type: duplicate check, no more `existing[0]` | open |
+| 6 | Remove the change-based sync (D3) | open |
+| 7 | Review the peripheral commands (D5) | open |
 
-Steps 2 to 6 get their work order when the previous step is merged, so each
-one can use what the previous step showed.
+Each step gets its work order when the previous one is approved, so it can
+use what the previous step showed. All steps land on one branch, which must
+stay mergeable into `main` after every step (see the merge gate in
+[`plan/README.md`](plan/README.md)).
+
+VMs and VLANs were planned as one step. They are split because a VLAN's key
+cannot be its name alone: the site or VLAN group is part of what a VLAN is,
+whereas a VM's cluster is only where it runs.

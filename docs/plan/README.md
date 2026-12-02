@@ -18,7 +18,13 @@ Each file here is one step of the plan in [`../ARCHITECTURE.md`](../ARCHITECTURE
 ## Rules for implementers
 
 - Stay inside the order's scope. "Not in this step" is binding.
-- `go build ./...`, `go vet ./...` and `go test ./...` must pass before the report.
+- **Merge gate**: `make check` and `make build` must pass before the report.
+  `make check` is what CI runs: gofmt, vet, SPDX headers, tests with `-race`,
+  the coverage gate, the ingest path and yamlcheck. New Go files need the
+  `// SPDX-License-Identifier: Apache-2.0` header.
+- The branch must not fall behind `main`. The architect merges `main` into it
+  before each step; if `main` moved during a step, report it instead of
+  merging yourself.
 - Do not change existing tests to make them pass, unless the order says so;
   report it instead.
 - Commit on the branch the order names. Do not push, do not open a PR.

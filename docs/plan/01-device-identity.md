@@ -206,3 +206,22 @@ Findings, to be fixed in this order:
 Not a finding: duplicates are reported only for names the run needs. In a
 change-based sync, duplicates of names outside the run go unreported. That is
 acceptable for this step; step 4 adds the duplicate check for every type.
+
+### Round 2 — commit e98723e
+
+R1 to R4 are fixed as asked. Each new or changed test fails on 6837160 and
+passes now. Merge gate verified by the architect: `make check` (gofmt, vet,
+SPDX headers, tests with `-race`, coverage gate, ingest path, yamlcheck) and
+`make build` pass; the branch is not behind `main`.
+
+Open questions, decided:
+
+- Listing every untagged `rename_from` hit at once: accepted, consistent with
+  the duplicate error.
+- Only untagged hits count for R1: accepted. A managed device under the old
+  name that another declaration claims by its own name is that declaration's
+  device; renaming it away would be wrong.
+- Create record keeps `formatLookup`: accepted; a create is always looked up
+  by name, so the label is the same.
+
+**Approved.** Step 01 is done.
