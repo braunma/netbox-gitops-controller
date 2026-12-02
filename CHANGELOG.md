@@ -231,6 +231,25 @@ are about to run before applying a sync with pruning enabled.
 
 ### Changed
 
+- **Devices are matched by name before the device phase writes anything.**
+  Every device tagged `gitops` is listed once per run, whatever its size, and
+  each declared device is paired with the one of its name at any site (or
+  with the one under its `rename_from`), then updated by ID. A device moved
+  to another site, or renamed and moved in the same run, is updated in one
+  write instead of being created a second time; the special lookup across
+  sites is gone. `--dry-run` plans with the same match.
+  - **Two `gitops`-tagged devices of one name stop the run** before the
+    device phase writes. The error names every such name with the IDs and
+    sites of its devices; delete the ones not meant, or remove the `gitops`
+    tag from them.
+  - **An untagged device is still adopted** when it has the declared name at
+    the declared site: it gets the `gitops` tag, as before. An untagged
+    device of that name at another site is left alone and a new device is
+    created. A `rename_from` that names only an untagged device no longer
+    stops the run; the device is created under its new name.
+  - A full, unrestricted sync lists the `gitops`-tagged devices the YAML no
+    longer declares in one info line. It deletes nothing; that is still
+    `--prune`'s.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more

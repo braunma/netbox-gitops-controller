@@ -161,9 +161,25 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 }
 
 // lookupGlobal answers a {"name": X} or {"name": X, "site_id": S} lookup from
-// a snapshot of the whole endpoint. A name the run has touched, a name the
-// snapshot does not hold and any other filter are left to NetBox.
+// a snapshot of the whole endpoint, and an {"id": N} lookup of an object the
+// run has not written to. A name the run has touched, a name the snapshot does
+// not hold and any other filter are left to NetBox.
 func (scope *componentScope) lookupGlobal(filters map[string]interface{}) ([]Object, bool) {
+	if id, ok := filters["id"]; ok {
+		if len(filters) != 1 {
+			return nil, false
+		}
+		// forget drops an object this run wrote to, so what is still here
+		// is what NetBox holds.
+		for _, objs := range scope.byName {
+			for _, obj := range objs {
+				if fmt.Sprintf("%v", utils.GetIDFromObject(obj)) == fmt.Sprintf("%v", id) {
+					return []Object{obj}, true
+				}
+			}
+		}
+		return nil, false
+	}
 	name, ok := filters[scope.field].(string)
 	if !ok || scope.stale[name] {
 		return nil, false
@@ -315,8 +331,9 @@ func (c *NetBoxClient) PreloadAddresses(vrf interface{}) (release func()) {
 
 // PreloadDevices lists every device once and lets Apply and FindComponent
 // answer the device lookups of a run from the result: by name alone, as the
-// cable, parent and power lookups ask, and by name and site, as the device
-// itself is looked up. The returned function drops the snapshot.
+// cable, parent and power lookups ask, by name and site, as a device not
+// managed yet is looked up, and by ID, as a matched device is applied. The
+// returned function drops the snapshot.
 //
 // Without it a full sync looks every device up by name several times over,
 // one request each, which was a third of the time of a run that changes

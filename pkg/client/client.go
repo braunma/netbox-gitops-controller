@@ -579,7 +579,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		}
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUpdate, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup), Fields: changes,
+			Object: c.recordLabel(lookup, payload), Fields: changes,
 			ID: objID, Lookup: lookup, Before: valuesOf(obj, changes),
 		})
 		c.logger.Success("  ✓ Update complete")
@@ -587,7 +587,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 		c.logger.Debug("  = No changes for %s (ID: %d)", endpoint, objID)
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionUnchanged, App: app, Endpoint: endpoint,
-			Object: c.formatLookup(lookup), ID: objID, Lookup: lookup,
+			Object: c.recordLabel(lookup, payload), ID: objID, Lookup: lookup,
 		})
 	}
 
@@ -836,6 +836,18 @@ func (c *NetBoxClient) formatLookup(lookup map[string]interface{}) string {
 	}
 	sort.Strings(keys)
 	return fmt.Sprintf("%s=%v", keys[0], lookup[keys[0]])
+}
+
+// recordLabel names an applied object in the plan. An object found by its ID
+// is named by the name the payload gives it, so the plan reads as it did
+// when the object was looked up by name.
+func (c *NetBoxClient) recordLabel(lookup, payload map[string]interface{}) string {
+	if _, byID := lookup["id"]; byID && len(lookup) == 1 {
+		if name, ok := payload["name"].(string); ok && name != "" {
+			return "name=" + name
+		}
+	}
+	return c.formatLookup(lookup)
 }
 
 // printDiff prints a visual diff for pipeline console visibility

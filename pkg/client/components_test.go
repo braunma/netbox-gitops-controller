@@ -533,3 +533,26 @@ func TestAddressSnapshotStopsAnsweringForAnAddressTheRunTouched(t *testing.T) {
 		t.Errorf("expected both lookups to be live (3 lists), got %d", lists)
 	}
 }
+
+// A device matched by ID is answered from the listing until the run writes
+// to it; after that NetBox answers.
+func TestDeviceSnapshotAnswersByIDUntilWritten(t *testing.T) {
+	cs, c := newComponentServer(t, dev(1, 1, "sw1"), dev(2, 1, "sw2"))
+	defer c.PreloadDevices()()
+
+	if got := findDevice(t, c, map[string]interface{}{"id": 2}); len(got) != 1 || got[0]["id"] != float64(2) {
+		t.Errorf("id lookup = %v, want device 2", got)
+	}
+	if lists, _ := cs.counts(); lists != 1 {
+		t.Fatalf("expected the listing to answer the id lookup, got %d list(s)", lists)
+	}
+	if err := c.Update("dcim", "devices", 2, map[string]interface{}{"comments": "x"}); err != nil {
+		t.Fatalf("Update error = %v", err)
+	}
+	findDevice(t, c, map[string]interface{}{"id": 2})
+	findDevice(t, c, map[string]interface{}{"id": 9})
+	findDevice(t, c, map[string]interface{}{"id": 1, "site_id": 1})
+	if lists, _ := cs.counts(); lists != 4 {
+		t.Errorf("expected a written, an unknown and a filtered id lookup to be live (4 lists), got %d", lists)
+	}
+}
