@@ -274,6 +274,17 @@ Besides the merge gate, every approved step from 05 on has passed `make e2e`
 `tests/e2e/provision-local.sh`. From step 9 on, `tests/e2e/drift.sh` is part
 of that check (D12).
 
+**Size budget.** The goal is a tool that is more reliable *and* simpler.
+After step 14 the production code (`pkg`, `cmd`, without tests) is 45,200
+lines against 41,649 on `main` (+8.5 %): reliability went up, simplicity
+went down. From now on every order states a line budget, and the branch must
+end at or below `main`'s size. Step 15 is first of all a consolidation: one
+write path in the client instead of `Apply`/`ApplyByID`/`CreateNew`/
+`ApplyWith`, one snapshot helper instead of `KeepAddresses`/`KeepObjects`,
+the per-kind match code reduced to key and fallback functions as D1 intended.
+Step 16 removes the change-based sync (about 1,400 lines). Measured with
+`git ls-tree` over `pkg` and `cmd`, non-test `.go` files.
+
 **Hold point.** Steps 09–14 were implemented while the local NetBox was busy
 with the benchmark, so they have passed only the merge gate. No order after
 14 (including 14b) is issued until 09–14 have each passed `make e2e`, `tests/e2e/drift.sh`

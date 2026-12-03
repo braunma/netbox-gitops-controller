@@ -24,6 +24,12 @@ the wrong object, or finds none?** If the answer is "data is lost" (deleted,
 overwritten, recreated with its links dropped), "rare" is not enough: the
 case must stop with an error or become a proposal a person reviews (D13).
 
+## The size question
+
+Every order states a line budget for production code, and every report gives
+the lines added and removed (`git diff --stat`, non-test). Code that a new
+mechanism replaces is deleted in the same step, not left for later.
+
 ## Rules for implementers
 
 - Stay inside the order's scope. "Not in this step" is binding.
