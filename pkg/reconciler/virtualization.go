@@ -45,6 +45,10 @@ func NewVirtualizationReconciler(c *client.NetBoxClient) *VirtualizationReconcil
 func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.ClusterType) error {
 	vr.logger.Info("Reconciling %d cluster types...", len(types))
 
+	declared := declaredKeys{}
+	for _, ct := range types {
+		declared.add(ct.Name, ct.Slug, renamedSlug(ct.RenameFrom))
+	}
 	for _, ct := range types {
 		payload := map[string]interface{}{
 			"name": ct.Name,
@@ -61,6 +65,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 			lookup:      map[string]interface{}{"slug": ct.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(ct.RenameFrom),
+			secondary:   byName(ct.Name, ct.Slug, declared),
 			payload:     payload,
 			tags:        ct.Tags,
 			// Register so a cluster can resolve a type created in this same
@@ -80,6 +85,10 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.ClusterGroup) error {
 	vr.logger.Info("Reconciling %d cluster groups...", len(groups))
 
+	declared := declaredKeys{}
+	for _, cg := range groups {
+		declared.add(cg.Name, cg.Slug, renamedSlug(cg.RenameFrom))
+	}
 	for _, cg := range groups {
 		payload := map[string]interface{}{
 			"name": cg.Name,
@@ -96,6 +105,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.Clus
 			lookup:      map[string]interface{}{"slug": cg.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(cg.RenameFrom),
+			secondary:   byName(cg.Name, cg.Slug, declared),
 			payload:     payload,
 			tags:        cg.Tags,
 			register: func(id int) {

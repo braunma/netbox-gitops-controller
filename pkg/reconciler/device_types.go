@@ -290,6 +290,10 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 
 	// Everything recorded for a type (its templates) is recorded for it.
 	defer dtr.client.Recorder().SetSubject(nil)
+	declared := declaredKeys{}
+	for _, dt := range deviceTypes {
+		declared.add(dt.Model, dt.Slug, renamedSlug(dt.RenameFrom))
+	}
 	for _, dt := range deviceTypes {
 		dtr.client.Recorder().SetSubject(dt)
 		mfgID, err := ensureManufacturer(dtr.client, dt.Manufacturer)
@@ -339,8 +343,14 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 			lookup:      map[string]interface{}{"slug": dt.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(dt.RenameFrom),
-			payload:     payload,
-			tags:        dt.Tags,
+			// NetBox keeps manufacturer + model unique as well.
+			secondary: &secondaryKey{
+				lookup:    map[string]interface{}{"manufacturer_id": mfgID, "model": dt.Model},
+				what:      fmt.Sprintf("manufacturer and model %q", dt.Model),
+				claimedBy: declared.claimedByOther(dt.Slug, objectSlug),
+			},
+			payload: payload,
+			tags:    dt.Tags,
 			// Register before the dry-run short-circuit below so the device
 			// phase can resolve a device type added in this same run (id is 0
 			// in --dry-run; the key's presence is what lets a dependent device

@@ -99,6 +99,15 @@ func (nr *NetworkReconciler) ReconcileVRFs(vrfs []*models.VRF) error {
 func (nr *NetworkReconciler) ReconcileVLANGroups(groups []*models.VLANGroup) error {
 	nr.logger.Info("Reconciling %d VLAN groups...", len(groups))
 
+	declared := declaredKeys{}
+	for _, group := range groups {
+		if scope, ok := nr.declaredVLANGroupScope(group); ok {
+			declared.add(group.Name, scope+"/"+group.Slug)
+			if previous := renamedSlug(group.RenameFrom); previous != "" {
+				declared.add(group.Name, scope+"/"+previous)
+			}
+		}
+	}
 	for _, group := range groups {
 		payload := map[string]interface{}{
 			"name": group.Name,
@@ -132,6 +141,7 @@ func (nr *NetworkReconciler) ReconcileVLANGroups(groups []*models.VLANGroup) err
 			lookup:      map[string]interface{}{"slug": group.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(group.RenameFrom),
+			secondary:   nr.vlanGroupSecondary(group, declared),
 			payload:     payload,
 			tags:        group.Tags,
 			// Seed the cache so VLANs reconciled later in this phase can
@@ -157,6 +167,53 @@ func (nr *NetworkReconciler) ReconcileVLANGroups(groups []*models.VLANGroup) err
 	}
 
 	return nil
+}
+
+// declaredVLANGroupScope is the scope a VLAN group is declared in, as
+// vlanGroupScope names it: its site, or "global" without one. ok is false for
+// a site that does not resolve; that group is sent without a scope and looked
+// up by its slug alone, as before.
+func (nr *NetworkReconciler) declaredVLANGroupScope(group *models.VLANGroup) (string, bool) {
+	if group.SiteSlug == "" {
+		return "global", true
+	}
+	siteID, ok := nr.client.Cache().GetGlobalID("sites", group.SiteSlug)
+	if !ok {
+		return "", false
+	}
+	return fmt.Sprintf("site:%d", siteID), true
+}
+
+// vlanGroupScope names the scope NetBox holds a VLAN group in: "site:<id>",
+// "<scope type>:<id>" for another kind of scope, or "global".
+func vlanGroupScope(obj client.Object) string {
+	if site := siteIDFromScope(obj); site != 0 {
+		return fmt.Sprintf("site:%d", site)
+	}
+	if scopeType, _ := obj["scope_type"].(string); scopeType != "" {
+		return fmt.Sprintf("%s:%d", scopeType, utils.GetIDFromObject(obj["scope_id"]))
+	}
+	return "global"
+}
+
+// vlanGroupSecondary is a VLAN group's key beyond its slug. NetBox keeps a
+// group's slug and its name unique within its scope, not globally, so the
+// slug lookup is narrowed to the declared scope (two groups with one slug at
+// two sites are two groups), and the name within the scope is the second key.
+// A group whose site does not resolve keeps today's lookup by slug alone.
+func (nr *NetworkReconciler) vlanGroupSecondary(group *models.VLANGroup, declared declaredKeys) *secondaryKey {
+	scope, ok := nr.declaredVLANGroupScope(group)
+	if !ok {
+		return nil
+	}
+	return &secondaryKey{
+		lookup: map[string]interface{}{"name": group.Name},
+		what:   fmt.Sprintf("name %q in its scope", group.Name),
+		claimedBy: declared.claimedByOther(scope+"/"+group.Slug, func(obj client.Object) string {
+			return vlanGroupScope(obj) + "/" + objectSlug(obj)
+		}),
+		inScope: func(obj client.Object) bool { return vlanGroupScope(obj) == scope },
+	}
 }
 
 // ReconcileVLANs reconciles VLAN definitions
@@ -710,6 +767,10 @@ func (nr *NetworkReconciler) scopeToVRF(vrf string, payload, lookup map[string]i
 // the network phase: aggregates and ASNs are allocated from one.
 func (nr *NetworkReconciler) ReconcileRIRs(rirs []*models.RIR) error {
 	nr.logger.Info("Reconciling %d RIRs...", len(rirs))
+	declared := declaredKeys{}
+	for _, rir := range rirs {
+		declared.add(rir.Slug, rir.Slug, renamedSlug(rir.RenameFrom))
+	}
 	for _, rir := range rirs {
 		payload := map[string]interface{}{"name": rir.Name, "slug": rir.Slug, "is_private": rir.IsPrivate}
 		if rir.Description != "" {
@@ -720,7 +781,8 @@ func (nr *NetworkReconciler) ReconcileRIRs(rirs []*models.RIR) error {
 			kind:    "RIR", name: rir.Slug,
 			lookup:      map[string]interface{}{"slug": rir.Slug},
 			renameField: "slug", renameFrom: nonEmpty(rir.RenameFrom),
-			payload: payload, tags: rir.Tags,
+			secondary: byName(rir.Name, rir.Slug, declared),
+			payload:   payload, tags: rir.Tags,
 			register: func(id int) { nr.client.Cache().Register("rirs", id, rir.Slug, rir.Name) },
 		}); err != nil {
 			return err

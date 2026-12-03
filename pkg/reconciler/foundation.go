@@ -27,6 +27,10 @@ func NewFoundationReconciler(c *client.NetBoxClient) *FoundationReconciler {
 func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 	fr.logger.Info("Reconciling %d sites...", len(sites))
 
+	declared := declaredKeys{}
+	for _, site := range sites {
+		declared.add(site.Name, site.Slug, renamedSlug(site.RenameFrom))
+	}
 	for _, site := range sites {
 		payload := map[string]interface{}{
 			"name":   site.Name,
@@ -55,6 +59,7 @@ func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 			lookup:      map[string]interface{}{"slug": site.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(site.RenameFrom),
+			secondary:   byName(site.Name, site.Slug, declared),
 			payload:     payload,
 			tags:        site.Tags,
 			// Register so later phases (racks, VLANs, devices) can resolve a
@@ -140,6 +145,10 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 	fr.logger.Info("Reconciling %d roles...", len(roles))
 
+	declared := declaredKeys{}
+	for _, role := range roles {
+		declared.add(role.Name, role.Slug, renamedSlug(role.RenameFrom))
+	}
 	for _, role := range roles {
 		payload := map[string]interface{}{
 			"name":        role.Name,
@@ -156,6 +165,7 @@ func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 			lookup:      map[string]interface{}{"slug": role.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(role.RenameFrom),
+			secondary:   byName(role.Name, role.Slug, declared),
 			payload:     payload,
 			// Register so the device phase can resolve a role created this run
 			// (the cache otherwise reflects only roles that already existed).
@@ -176,6 +186,10 @@ func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform) error {
 	fr.logger.Info("Reconciling %d platforms...", len(platforms))
 
+	declared := declaredKeys{}
+	for _, platform := range platforms {
+		declared.add(platform.Name, platform.Slug, renamedSlug(platform.RenameFrom))
+	}
 	for _, platform := range platforms {
 		payload := map[string]interface{}{
 			"name": platform.Name,
@@ -200,6 +214,7 @@ func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform)
 			lookup:      map[string]interface{}{"slug": platform.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(platform.RenameFrom),
+			secondary:   byName(platform.Name, platform.Slug, declared),
 			payload:     payload,
 			tags:        platform.Tags,
 			// Register so a device or VM can resolve a platform created in
@@ -221,6 +236,10 @@ func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform)
 func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGroup) error {
 	fr.logger.Info("Reconciling %d tenant groups...", len(groups))
 
+	declared := declaredKeys{}
+	for _, group := range groups {
+		declared.add(group.Name, group.Slug, renamedSlug(group.RenameFrom))
+	}
 	for _, group := range groups {
 		payload := map[string]interface{}{
 			"name": group.Name,
@@ -245,6 +264,7 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			lookup:      map[string]interface{}{"slug": group.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(group.RenameFrom),
+			secondary:   byName(group.Name, group.Slug, declared),
 			payload:     payload,
 			tags:        group.Tags,
 		}); err != nil {
@@ -261,6 +281,10 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error {
 	fr.logger.Info("Reconciling %d tenants...", len(tenants))
 
+	declared := declaredKeys{}
+	for _, tenant := range tenants {
+		declared.add(tenant.Name, tenant.Slug, renamedSlug(tenant.RenameFrom))
+	}
 	for _, tenant := range tenants {
 		payload := map[string]interface{}{
 			"name": tenant.Name,
@@ -285,6 +309,7 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 			lookup:      map[string]interface{}{"slug": tenant.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(tenant.RenameFrom),
+			secondary:   byName(tenant.Name, tenant.Slug, declared),
 			payload:     payload,
 			tags:        tenant.Tags,
 			// Register so the sites, racks, VRFs, VLANs, prefixes, devices,
@@ -354,6 +379,10 @@ func (fr *FoundationReconciler) ReconcileCustomFields(fields []*models.CustomFie
 func (fr *FoundationReconciler) ReconcileTags(tags []*models.Tag) error {
 	fr.logger.Info("Reconciling %d tags...", len(tags))
 
+	declared := declaredKeys{}
+	for _, tag := range tags {
+		declared.add(tag.Name, tag.Slug, renamedSlug(tag.RenameFrom))
+	}
 	for _, tag := range tags {
 		if tag.Slug == constants.StateTagSlug {
 			// The controller keeps its sync state in this tag's description;
@@ -375,6 +404,7 @@ func (fr *FoundationReconciler) ReconcileTags(tags []*models.Tag) error {
 			lookup:      map[string]interface{}{"slug": tag.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(tag.RenameFrom),
+			secondary:   byName(tag.Name, tag.Slug, declared),
 			payload:     payload,
 			// Register so objects reconciled later in this run can carry a
 			// tag defined in this same run.

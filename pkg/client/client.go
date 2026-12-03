@@ -503,7 +503,28 @@ func (c *NetBoxClient) Delete(app, endpoint string, id int) error {
 // by lookup: none found is created, one found is updated, and more than one
 // is an error: Apply never guesses which of them is meant.
 func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]interface{}) (Object, error) {
-	return c.apply(app, endpoint, lookup, payload, "")
+	return c.apply(app, endpoint, lookup, payload, "", Fallback{})
+}
+
+// Fallback is what ApplyWith does beyond Apply when the lookup alone does not
+// say which object is meant. Both hooks see only what the one lookup request
+// returned, so an object the lookup finds costs no request more than Apply.
+type Fallback struct {
+	// Select narrows what the lookup found to the objects it means (a VLAN
+	// group's slug within its declared scope); nil keeps every one.
+	Select func(found []Object) []Object
+	// Miss is asked when nothing is left after Select. It returns the one
+	// object to update instead, or nil to create; an error stops the object
+	// before anything is written for it. found is what the lookup returned
+	// before Select. It is not asked for a lookup scoped by a reference that
+	// is only planned in this run: that object is new.
+	Miss func(found []Object) (Object, error)
+}
+
+// ApplyWith is Apply with a fallback for the objects the lookup does not
+// identify by itself (see Fallback). With an empty Fallback it is Apply.
+func (c *NetBoxClient) ApplyWith(app, endpoint string, lookup, payload map[string]interface{}, fallback Fallback) (Object, error) {
+	return c.apply(app, endpoint, lookup, payload, "", fallback)
 }
 
 // ApplyByID updates the object with the given ID, or creates it when NetBox
@@ -511,7 +532,7 @@ func (c *NetBoxClient) Apply(app, endpoint string, lookup, payload map[string]in
 // object in the log and the plan; "" names it by the payload's name, which a
 // type without a name (an IP range) does not have.
 func (c *NetBoxClient) ApplyByID(app, endpoint string, id int, label string, payload map[string]interface{}) (Object, error) {
-	return c.apply(app, endpoint, map[string]interface{}{"id": id}, payload, label)
+	return c.apply(app, endpoint, map[string]interface{}{"id": id}, payload, label, Fallback{})
 }
 
 // CreateNew creates an object the caller already knows to be new (the match
@@ -556,8 +577,8 @@ func (c *NetBoxClient) createRecorded(app, endpoint string, lookup, payload map[
 	return obj, nil
 }
 
-// apply is Apply with an optional label ("" for recordLabel).
-func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]interface{}, label string) (Object, error) {
+// apply is Apply with an optional label ("" for recordLabel) and fallback.
+func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]interface{}, label string, fallback Fallback) (Object, error) {
 	payload = c.prepare(endpoint, lookup, payload)
 	if label == "" {
 		label = c.recordLabel(lookup, payload)
@@ -574,13 +595,28 @@ func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]in
 	var existing []Object
 	if unresolved, ok := unresolvedReference(lookup); ok {
 		c.logger.Debug("  → %s is scoped by %s, which is only planned in this run; treating as new", endpoint, unresolved)
-	} else if preloaded, ok := c.components.lookup(app, endpoint, lookup); ok {
-		existing = preloaded
 	} else {
-		var err error
-		existing, err = c.Filter(app, endpoint, lookup)
-		if err != nil {
-			return nil, fmt.Errorf("failed to filter objects: %w", err)
+		if preloaded, ok := c.components.lookup(app, endpoint, lookup); ok {
+			existing = preloaded
+		} else {
+			var err error
+			existing, err = c.Filter(app, endpoint, lookup)
+			if err != nil {
+				return nil, fmt.Errorf("failed to filter objects: %w", err)
+			}
+		}
+		found := existing
+		if fallback.Select != nil {
+			existing = fallback.Select(found)
+		}
+		if len(existing) == 0 && fallback.Miss != nil {
+			obj, err := fallback.Miss(found)
+			if err != nil {
+				return nil, err
+			}
+			if obj != nil {
+				existing = []Object{obj}
+			}
 		}
 	}
 
