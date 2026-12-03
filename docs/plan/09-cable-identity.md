@@ -149,3 +149,21 @@ Branch: integrate into `claude/gallant-sagan-363p8o` · Decisions: D6, D8, D12 �
   `main` has no commits the branch lacks.
 
 ## Review
+
+Architect, after 4838238:
+
+- Scope and target met: typed ends everywhere, no legacy `termination_a/_b`
+  reads, bulk read by `device_id` in chunks, blocking cable deleted only on a
+  typed match. Fakes changed without changing an assertion. Gate rerun:
+  `make check` ✓, `make coverage` 75.2 % ✓, `make build` ✓.
+- Behaviour changes accepted: a correct cable is now verified, so a GUI edit
+  of type/colour/length is reverted (D12); a failed read is an error (G1).
+- Open questions:
+  1. Multi-end cables: keep the literal key. A hand-made `{if10,if11}↔{if20}`
+     is not the declared cable and is replaced, as any other blocking cable.
+  2. Peer device/port reads per cable: moved to step 15 (G-PERF).
+  3. Accepted (G1).
+  4. `matchesEndpoint` and `TestMatchesEndpoint` are removed in step 15 with
+     the other dead code, not now.
+- Outstanding before "approved": `make e2e` and `tests/e2e/drift.sh` against a
+  real NetBox, together with step 10 once the benchmark has released it.
