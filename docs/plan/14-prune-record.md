@@ -276,3 +276,19 @@ per its rule 3).
   `make build` passed.
 
 ## Review
+
+Architect:
+
+- Round 0 (188e1a6): target met. One record (`record.go`), an explicit
+  reference table (`references.go`) with a completeness test, all seven
+  matches write the record (enforced by a test). Two data-loss paths found
+  and fixed on the keep side (a skipped VM's interfaces, MACs and services;
+  a skipped device's services). Finding R1 (Q3, failure question): raw
+  `Create`/`Update` payloads did not mark their references. Q1, Q2, Q4–Q8
+  accepted; Q1 and Q8 are completed by step 14b (D13).
+- Round 1 (a85bc2e): R1 fixed. Mutation check by the architect: with the two
+  `markReferenced` lines removed, `TestRawCreateAndUpdateKeepWhatTheyReference`
+  fails with exactly the wrong deletes; with them it passes. Gate rerun on the
+  merged branch: `make check` ✓, `make coverage` 76.0 % ✓, `make build` ✓.
+- Outstanding before "approved": `make e2e`, `tests/e2e/drift.sh`, `make bench`
+  against a real NetBox (hold point).
