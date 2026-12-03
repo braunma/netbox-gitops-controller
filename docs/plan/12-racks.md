@@ -260,3 +260,17 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.8 %
   65 %), `make build` exit 0.
 
 ## Review
+
+Architect:
+
+- Round 0 (49cae98): target met; findings R1 (a location set by hand blocks
+  a site move; racks declare no location) and R2 (several managed feeds with
+  one name on one rack became an error: a regression for data the old code
+  created on every panel change). Q2–Q4, Q6–Q8 accepted.
+- Round 1 (c138491): R1 fixed with `client.Clear`, sent only on a site
+  change; R2 fixed, the feed on the declared panel is taken, others left to
+  `--prune`, error only when none or several are on it. Gate rerun:
+  `make check` ✓, `make coverage` 75.9 % ✓, `make build` ✓.
+- Converged-run requests in the unit test: 3 instead of 10.
+- Outstanding before "approved": `make e2e`, `tests/e2e/drift.sh`, `make bench`
+  against a real NetBox, together with 09–11.
