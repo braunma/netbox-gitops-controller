@@ -217,7 +217,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 11 | [G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug](plan/11-global-keys.md) | in progress |
 | 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | in progress |
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | in progress |
-| 14 | G-PRUNE: one record of what is declared (D9) | open |
+| 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | in progress |
 | 15 | G-PERF and caches (D10, D11), ordered by the benchmark | open |
 | 16 | Remove the change-based sync (D3), measured against step 6 | open |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
