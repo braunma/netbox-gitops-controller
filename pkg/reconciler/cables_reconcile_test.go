@@ -66,12 +66,10 @@ func TestReconcileCableCreatesNewCable(t *testing.T) {
 func TestReconcileCableIdempotentWhenCableExists(t *testing.T) {
 	f, c := newFakeNetBox(t)
 	f.seed("dcim", "cables", client.Object{
-		"tags":               managedTags(c),
-		"id":                 5,
-		"termination_a_type": "dcim.interface",
-		"termination_a_id":   10,
-		"termination_b_type": "dcim.interface",
-		"termination_b_id":   20,
+		"tags":           managedTags(c),
+		"id":             5,
+		"a_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 10}},
+		"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 20}},
 	})
 
 	aEnd := ifaceEndpoint("sw-01", "eth0", 10)
@@ -93,14 +91,12 @@ func TestReconcileCableIdempotentWhenCableExists(t *testing.T) {
 func TestReconcileCableUpdatesMismatchedConfig(t *testing.T) {
 	f, c := newFakeNetBox(t)
 	f.seed("dcim", "cables", client.Object{
-		"tags":               managedTags(c),
-		"id":                 5,
-		"termination_a_type": "dcim.interface",
-		"termination_a_id":   10,
-		"termination_b_type": "dcim.interface",
-		"termination_b_id":   20,
-		"type":               "cat5e",
-		"color":              "ff0000",
+		"tags":           managedTags(c),
+		"id":             5,
+		"a_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 10}},
+		"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 20}},
+		"type":           "cat5e",
+		"color":          "ff0000",
 	})
 
 	cr := NewCableReconciler(c)
@@ -269,12 +265,10 @@ func TestReconcileCableNilEndpoints(t *testing.T) {
 func TestReconcileCableAdoptsUntaggedExistingCable(t *testing.T) {
 	f, c := newFakeNetBox(t)
 	f.seed("dcim", "cables", client.Object{
-		"id":                 5,
-		"termination_a_type": "dcim.interface",
-		"termination_a_id":   10,
-		"termination_b_type": "dcim.interface",
-		"termination_b_id":   20,
-		"tags":               []interface{}{},
+		"id":             5,
+		"a_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 10}},
+		"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": 20}},
+		"tags":           []interface{}{},
 	})
 	if err := NewCableReconciler(c).ReconcileCable(ifaceEndpoint("sw-01", "eth0", 10), ifaceEndpoint("sw-02", "eth0", 20), nil); err != nil {
 		t.Fatalf("ReconcileCable() error = %v", err)

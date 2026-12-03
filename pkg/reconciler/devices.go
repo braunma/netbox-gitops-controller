@@ -411,6 +411,7 @@ func (dr *DeviceReconciler) tagComponents(deviceName, endpoint string, objs []cl
 // pendingCable tracks a cable that needs to be created after all devices are processed
 type pendingCable struct {
 	sourceDevice string
+	deviceID     int // the source device's ID, for the bulk cable read
 	sourcePort   string
 	sourceType   string
 	sourceID     int
@@ -987,6 +988,7 @@ func (dr *DeviceReconciler) reconcileInterfaces(deviceID int, device *models.Dev
 			dr.logger.Debug("      Cable: %s → %s[%s]", iface.Name, iface.Link.PeerDevice, iface.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				deviceID:     deviceID,
 				subject:      device,
 				sourcePort:   iface.Name,
 				sourceType:   "dcim.interface",
@@ -1586,6 +1588,7 @@ func (dr *DeviceReconciler) reconcileFrontPorts(deviceID int, device *models.Dev
 			dr.logger.Debug("      Cable: %s → %s[%s]", port.Name, port.Link.PeerDevice, port.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				deviceID:     deviceID,
 				subject:      device,
 				sourcePort:   port.Name,
 				sourceType:   "dcim.frontport",
@@ -1648,6 +1651,7 @@ func (dr *DeviceReconciler) reconcileRearPorts(deviceID int, device *models.Devi
 			dr.logger.Debug("      Cable: %s → %s[%s]", port.Name, port.Link.PeerDevice, port.Link.PeerPort)
 			dr.pendingCables = append(dr.pendingCables, pendingCable{
 				sourceDevice: device.Name,
+				deviceID:     deviceID,
 				subject:      device,
 				sourcePort:   port.Name,
 				sourceType:   "dcim.rearport",
@@ -1677,6 +1681,7 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 		portLookup[key] = portInfo{
 			objectType: pc.sourceType,
 			objectID:   pc.sourceID,
+			deviceID:   pc.deviceID,
 			device:     pc.sourceDevice,
 			port:       pc.sourcePort,
 		}
@@ -1687,7 +1692,16 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 
 	dr.logger.Debug("Port lookup table built with %d entries", len(portLookup))
 
-	// Now reconcile each cable
+	// First resolve both ends of every cable, then read the cables of all
+	// their devices in bulk, then reconcile: a run that changes nothing
+	// reads no cable port by port.
+	type resolvedCable struct {
+		pc         pendingCable
+		aEnd, bEnd *CableEndpoint
+	}
+	var resolved []resolvedCable
+	var deviceIDs []int
+
 	defer dr.client.Recorder().SetSubject(nil)
 	for _, pc := range dr.pendingCables {
 		dr.client.Recorder().SetSubject(pc.subject)
@@ -1720,6 +1734,7 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 			PortName:   source.port,
 			ObjectType: source.objectType,
 			ObjectID:   source.objectID,
+			DeviceID:   source.deviceID,
 		}
 
 		bEnd := &CableEndpoint{
@@ -1727,12 +1742,20 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 			PortName:   peerInfo.port,
 			ObjectType: peerInfo.objectType,
 			ObjectID:   peerInfo.objectID,
+			DeviceID:   peerInfo.deviceID,
 		}
 
-		// Reconcile the cable
-		if err := dr.cableReconciler.ReconcileCable(aEnd, bEnd, pc.link); err != nil {
+		resolved = append(resolved, resolvedCable{pc: pc, aEnd: aEnd, bEnd: bEnd})
+		deviceIDs = append(deviceIDs, aEnd.DeviceID, bEnd.DeviceID)
+	}
+
+	dr.cableReconciler.LoadCables(deviceIDs)
+
+	for _, rc := range resolved {
+		dr.client.Recorder().SetSubject(rc.pc.subject)
+		if err := dr.cableReconciler.ReconcileCable(rc.aEnd, rc.bEnd, rc.pc.link); err != nil {
 			return fmt.Errorf("failed to reconcile cable %s[%s] <-> %s[%s]: %w",
-				source.device, source.port, peerInfo.device, peerInfo.port, err)
+				rc.aEnd.DeviceName, rc.aEnd.PortName, rc.bEnd.DeviceName, rc.bEnd.PortName, err)
 		}
 	}
 
@@ -1743,6 +1766,7 @@ func (dr *DeviceReconciler) reconcilePendingCables() error {
 type portInfo struct {
 	objectType string
 	objectID   int
+	deviceID   int
 	device     string
 	port       string
 }
@@ -1799,6 +1823,7 @@ func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *p
 			return &portInfo{
 				objectType: "dcim.rearport",
 				objectID:   utils.GetIDFromObject(rearPorts[0]),
+				deviceID:   deviceID,
 				device:     deviceName,
 				port:       portName,
 			}
@@ -1816,6 +1841,7 @@ func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *p
 			return &portInfo{
 				objectType: "dcim.frontport",
 				objectID:   utils.GetIDFromObject(frontPorts[0]),
+				deviceID:   deviceID,
 				device:     deviceName,
 				port:       portName,
 			}
@@ -1833,6 +1859,7 @@ func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *p
 			return &portInfo{
 				objectType: "dcim.interface",
 				objectID:   utils.GetIDFromObject(interfaces[0]),
+				deviceID:   deviceID,
 				device:     deviceName,
 				port:       portName,
 			}

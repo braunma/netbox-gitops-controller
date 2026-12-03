@@ -4,6 +4,7 @@ package reconciler
 
 import (
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 
@@ -12,11 +13,24 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// CableReconciler handles cable reconciliation with full idempotency
+// CableReconciler handles cable reconciliation with full idempotency.
+//
+// A cable is known by its two sides, each a set of typed terminations
+// (object type + object ID): an interface and a front port with the same ID
+// are different ends. The cables on the ports of a run are read in bulk, a
+// listing per chunk of devices (LoadCables), and kept in byTerm as the run
+// changes them, so a converged run reads no cable port by port.
 type CableReconciler struct {
 	client         *client.NetBoxClient
 	logger         *utils.Logger
 	processedPairs map[string]bool // Track processed cable pairs to avoid duplicates
+
+	// byTerm holds, for every termination whose cable is known, that cable;
+	// a nil value means the termination is known to carry none. All cables
+	// of a device in devicesLoaded are in it, so a termination of such a
+	// device that is missing carries none either.
+	byTerm        map[cableTerm]client.Object
+	devicesLoaded map[int]bool
 }
 
 // NewCableReconciler creates a new cable reconciler
@@ -25,6 +39,8 @@ func NewCableReconciler(c *client.NetBoxClient) *CableReconciler {
 		client:         c,
 		logger:         c.Logger(),
 		processedPairs: make(map[string]bool),
+		byTerm:         map[cableTerm]client.Object{},
+		devicesLoaded:  map[int]bool{},
 	}
 }
 
@@ -69,6 +85,10 @@ type CableEndpoint struct {
 	PortName   string
 	ObjectType string // "dcim.interface", "dcim.frontport", "dcim.rearport"
 	ObjectID   int
+	// DeviceID is the device the port belongs to. When it is set, the
+	// port's cable is answered from one listing of that device's cables
+	// (LoadCables); 0 reads the port's cable on its own.
+	DeviceID int
 }
 
 // ReconcileCable reconciles a cable between two endpoints (IDEMPOTENT)
@@ -93,10 +113,22 @@ func (cr *CableReconciler) ReconcileCable(aEnd, bEnd *CableEndpoint, link *model
 	// Mark as processed
 	cr.processedPairs[pairID] = true
 
-	// Check if cable already exists
-	existing, err := cr.findExistingCable(aEnd, bEnd)
+	// The cables on both ports, each found by its typed termination.
+	onA, err := cr.cableOn(aEnd)
 	if err != nil {
-		return fmt.Errorf("failed to check existing cable: %w", err)
+		return fmt.Errorf("failed to read the cable on %s[%s]: %w", aEnd.DeviceName, aEnd.PortName, err)
+	}
+	onB, err := cr.cableOn(bEnd)
+	if err != nil {
+		return fmt.Errorf("failed to read the cable on %s[%s]: %w", bEnd.DeviceName, bEnd.PortName, err)
+	}
+
+	var existing client.Object
+	for _, c := range []client.Object{onA, onB} {
+		if c != nil && cableJoins(c, aEnd, bEnd) {
+			existing = c
+			break
+		}
 	}
 
 	if existing != nil {
@@ -117,34 +149,28 @@ func (cr *CableReconciler) ReconcileCable(aEnd, bEnd *CableEndpoint, link *model
 		}
 		cr.logger.Success("│ Result: Cable updated successfully")
 	} else {
-		// No existing cable found between A and B
+		// No cable joins A and B. A cable on either port blocks the
+		// declared one; it was found by the port's typed termination, so it
+		// is replaced.
 		cr.logger.Debug("│ No existing cable found")
-
-		// CRITICAL: Check local port (A-end) for existing cables FIRST
-		cr.logger.Debug("│ Checking local port for existing cables...")
-		skipCreation, err := cr.checkAndCleanLocalPort(aEnd, bEnd)
-		if err != nil {
-			return fmt.Errorf("failed to check local port: %w", err)
+		if onA != nil {
+			cr.logger.Warning("│ Local port has cable to DIFFERENT device")
+			cr.logger.Warning("│ Existing cable ID %d blocks our connection", utils.GetIDFromObject(onA))
+			if err := cr.deleteBlocking(onA, "wrong cable on local port"); err != nil {
+				return fmt.Errorf("failed to delete wrong cable on local port: %w", err)
+			}
 		}
-
-		if skipCreation {
-			// Local port already has correct cable - idempotent
-			cr.logger.Debug("└────────────────────────────────────────────────")
-			return nil
-		}
-
-		// CRITICAL: Check peer port (B-end) for existing cables
-		cr.logger.Debug("│ Checking peer port for existing cables...")
-
-		skipCreation, err = cr.checkAndCleanPeerPort(aEnd, bEnd, link)
-		if err != nil {
-			return fmt.Errorf("failed to check peer port: %w", err)
-		}
-
-		if skipCreation {
-			// Peer already has correct cable - idempotent, no action needed
-			cr.logger.Debug("└────────────────────────────────────────────────")
-			return nil
+		if onB != nil && (onA == nil || utils.GetIDFromObject(onB) != utils.GetIDFromObject(onA)) {
+			cr.logger.Warning("│ Peer port has cable to DIFFERENT device")
+			cr.logger.Warning("│ Existing cable ID %d blocks our connection", utils.GetIDFromObject(onB))
+			what := "blocking cable"
+			if bEnd.ObjectType == "dcim.rearport" {
+				// A patch panel backbone cable to the wrong panel.
+				what = "wrong backbone cable"
+			}
+			if err := cr.deleteBlocking(onB, what); err != nil {
+				return fmt.Errorf("failed to delete blocking cable: %w", err)
+			}
 		}
 
 		// Create new cable
@@ -172,66 +198,167 @@ func (cr *CableReconciler) createPairID(aEnd, bEnd *CableEndpoint) string {
 	return fmt.Sprintf("%s <-> %s", ids[0], ids[1])
 }
 
-// findExistingCable searches for an existing cable between two endpoints
-func (cr *CableReconciler) findExistingCable(aEnd, bEnd *CableEndpoint) (client.Object, error) {
-	cr.logger.Debug("│ Searching for existing cable...")
-
-	// Try both directions since cables are bidirectional
-	cables, err := cr.client.Filter("dcim", "cables", map[string]interface{}{
-		"termination_a_type": aEnd.ObjectType,
-		"termination_a_id":   aEnd.ObjectID,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	for _, cable := range cables {
-		// Check if the B end matches
-		if cr.matchesEndpoint(cable, "b", bEnd) {
-			cr.logger.Debug("│ Found existing cable: ID %v", cable["id"])
-			return cable, nil
-		}
-	}
-
-	// Try reverse direction
-	cables, err = cr.client.Filter("dcim", "cables", map[string]interface{}{
-		"termination_a_type": bEnd.ObjectType,
-		"termination_a_id":   bEnd.ObjectID,
-	})
-	if err != nil {
-		return nil, err
-	}
-
-	for _, cable := range cables {
-		// Check if the B end matches
-		if cr.matchesEndpoint(cable, "b", aEnd) {
-			cr.logger.Debug("│ Found existing cable (reversed): ID %v", cable["id"])
-			return cable, nil
-		}
-	}
-
-	cr.logger.Debug("│ No existing cable found")
-	return nil, nil
+// cableTerm is one typed end of a cable: NetBox's (object_type, object_id).
+type cableTerm struct {
+	objectType string
+	objectID   int
 }
 
-// matchesEndpoint checks if a cable endpoint matches the given endpoint
-func (cr *CableReconciler) matchesEndpoint(cable client.Object, side string, endpoint *CableEndpoint) bool {
-	typeKey := fmt.Sprintf("termination_%s_type", side)
-	idKey := fmt.Sprintf("termination_%s_id", side)
+func (e *CableEndpoint) term() cableTerm {
+	return cableTerm{objectType: e.ObjectType, objectID: e.ObjectID}
+}
 
-	cableType, _ := cable[typeKey].(string)
+// cablePortFilters names, per termination type, the cable filter that
+// selects the cable on one port of that type.
+var cablePortFilters = map[string]string{
+	"dcim.interface": "interface_id",
+	"dcim.frontport": "frontport_id",
+	"dcim.rearport":  "rearport_id",
+}
 
-	// Handle nested ID structure
-	var cableID int
-	if idVal, ok := cable[idKey].(float64); ok {
-		cableID = int(idVal)
-	} else if idMap, ok := cable[idKey].(map[string]interface{}); ok {
-		if id, ok := idMap["id"].(float64); ok {
-			cableID = int(id)
+// LoadCables reads the cables of these devices, a chunk of devices per
+// request, and indexes them by their typed terminations. A chunk whose
+// listing fails stays unloaded; its ports are then read on their own.
+func (cr *CableReconciler) LoadCables(deviceIDs []int) {
+	seen := map[int]bool{}
+	var todo []int
+	for _, id := range deviceIDs {
+		if id > 0 && !cr.devicesLoaded[id] && !seen[id] {
+			seen[id] = true
+			todo = append(todo, id)
 		}
 	}
+	sort.Ints(todo)
+	for start := 0; start < len(todo); start += powerChunk {
+		chunk := todo[start:min(start+powerChunk, len(todo))]
+		cables, err := cr.client.Filter("dcim", "cables", map[string]interface{}{"device_id": chunk})
+		if err != nil {
+			cr.logger.Debug("  → could not list the cables of %d devices at once, reading them port by port: %v", len(chunk), err)
+			continue
+		}
+		for _, cable := range cables {
+			cr.index(cable)
+		}
+		for _, id := range chunk {
+			cr.devicesLoaded[id] = true
+		}
+	}
+}
 
-	return cableType == endpoint.ObjectType && cableID == endpoint.ObjectID
+// index records a cable on each of its typed terminations.
+func (cr *CableReconciler) index(cable client.Object) {
+	for _, side := range []string{"a", "b"} {
+		for _, t := range cableSide(cable, side) {
+			cr.byTerm[t] = cable
+		}
+	}
+}
+
+// forget records that the terminations of a cable the run removed carry no
+// cable any more.
+func (cr *CableReconciler) forget(cable client.Object) {
+	for _, side := range []string{"a", "b"} {
+		for _, t := range cableSide(cable, side) {
+			cr.byTerm[t] = nil
+		}
+	}
+}
+
+// cableOn returns the cable on a port, or nil when it carries none. It is
+// answered from the bulk listing of the port's device; a port whose device
+// is not known (DeviceID 0, or its listing failed) is read on its own, by
+// the cable filter for its kind of port.
+func (cr *CableReconciler) cableOn(e *CableEndpoint) (client.Object, error) {
+	t := e.term()
+	if cable, known := cr.byTerm[t]; known {
+		return cable, nil
+	}
+	if e.DeviceID > 0 && !cr.devicesLoaded[e.DeviceID] {
+		cr.LoadCables([]int{e.DeviceID})
+	}
+	if e.DeviceID > 0 && cr.devicesLoaded[e.DeviceID] {
+		return cr.byTerm[t], nil
+	}
+
+	filter, ok := cablePortFilters[e.ObjectType]
+	if !ok {
+		return nil, fmt.Errorf("unknown endpoint type: %s", e.ObjectType)
+	}
+	cables, err := cr.client.Filter("dcim", "cables", map[string]interface{}{filter: e.ObjectID})
+	if err != nil {
+		return nil, err
+	}
+	cr.byTerm[t] = nil
+	for _, cable := range cables {
+		// Only a cable that names this typed termination is the port's.
+		if cableHasTerm(cable, t) {
+			cr.index(cable)
+		}
+	}
+	return cr.byTerm[t], nil
+}
+
+// cableSide returns the typed terminations of one side ("a" or "b") of a
+// cable, as NetBox 3.3+ returns them in a_terminations / b_terminations.
+func cableSide(cable client.Object, side string) []cableTerm {
+	var raw []interface{}
+	switch v := cable[side+"_terminations"].(type) {
+	case []interface{}:
+		raw = v
+	case []map[string]interface{}:
+		for _, m := range v {
+			raw = append(raw, m)
+		}
+	}
+	var out []cableTerm
+	for _, term := range raw {
+		m, ok := term.(map[string]interface{})
+		if !ok {
+			continue
+		}
+		objectType, _ := m["object_type"].(string)
+		id := utils.GetIDFromObject(m["object_id"])
+		if objectType == "" || id == 0 {
+			continue
+		}
+		out = append(out, cableTerm{objectType: objectType, objectID: id})
+	}
+	return out
+}
+
+// cableHasTerm reports whether a typed termination is on either side of a
+// cable.
+func cableHasTerm(cable client.Object, t cableTerm) bool {
+	return slices.Contains(cableSide(cable, "a"), t) || slices.Contains(cableSide(cable, "b"), t)
+}
+
+// sideIs reports whether a side of a cable is exactly the set holding the
+// one typed termination t.
+func sideIs(terms []cableTerm, t cableTerm) bool {
+	if len(terms) == 0 {
+		return false
+	}
+	for _, have := range terms {
+		if have != t {
+			return false
+		}
+	}
+	return true
+}
+
+// cableJoins reports whether a cable is the declared one. A cable's key is
+// the unordered pair of its sides, each a set of typed terminations; the
+// declared cable's sides are {a} and {b}.
+func cableJoins(cable client.Object, aEnd, bEnd *CableEndpoint) bool {
+	sa, sb := cableSide(cable, "a"), cableSide(cable, "b")
+	a, b := aEnd.term(), bEnd.term()
+	return (sideIs(sa, a) && sideIs(sb, b)) || (sideIs(sa, b) && sideIs(sb, a))
+}
+
+// matchesEndpoint reports whether one side ("a" or "b") of a cable holds the
+// typed termination of an endpoint.
+func (cr *CableReconciler) matchesEndpoint(cable client.Object, side string, endpoint *CableEndpoint) bool {
+	return slices.Contains(cableSide(cable, side), endpoint.term())
 }
 
 // verifyCable checks if an existing cable matches the desired configuration
@@ -334,6 +461,9 @@ func (cr *CableReconciler) createCable(aEnd, bEnd *CableEndpoint, link *models.L
 		return err
 	}
 	cr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
+	// Both ports now carry the new cable, whatever the response holds.
+	cr.byTerm[aEnd.term()] = created
+	cr.byTerm[bEnd.term()] = created
 	return nil
 }
 
@@ -441,217 +571,26 @@ func (cr *CableReconciler) updateCable(cable client.Object, link *models.LinkCon
 	return cr.client.Update("dcim", "cables", cableID, updates)
 }
 
-// checkAndCleanLocalPort checks if the local port (A-end) already has a cable
-// Returns (skipCreation, error) - skipCreation=true means cable already exists correctly
-func (cr *CableReconciler) checkAndCleanLocalPort(aEnd, bEnd *CableEndpoint) (bool, error) {
-	// Determine the endpoint type for A-end
-	var endpoint string
-	switch aEnd.ObjectType {
-	case "dcim.interface":
-		endpoint = "interfaces"
-	case "dcim.frontport":
-		endpoint = "front-ports"
-	case "dcim.rearport":
-		endpoint = "rear-ports"
-	default:
-		return false, fmt.Errorf("unknown endpoint type: %s", aEnd.ObjectType)
-	}
-
-	// Fetch the local port (A-end) to check if it has a cable
-	localPorts, err := cr.client.Filter("dcim", endpoint, map[string]interface{}{
-		"id": aEnd.ObjectID,
-	})
-	if err != nil || len(localPorts) == 0 {
-		cr.logger.Debug("│ Could not fetch local port (may be OK): %v", err)
-		return false, nil
-	}
-
-	localPort := localPorts[0]
-
-	// Check if local port has an existing cable
-	cableRef, hasCable := localPort["cable"]
-	if !hasCable || cableRef == nil {
-		cr.logger.Debug("│ Local port has no existing cable")
-		return false, nil
-	}
-
-	// Extract cable ID from the reference
-	var cableID int
-	switch v := cableRef.(type) {
-	case float64:
-		cableID = int(v)
-	case map[string]interface{}:
-		if id, ok := v["id"].(float64); ok {
-			cableID = int(id)
-		}
-	}
-
+// deleteBlocking deletes a cable that occupies a port of the declared cable
+// (forced, without the managed-tag check: the documented behaviour). It was
+// found by the port's typed termination, never by an object ID alone.
+func (cr *CableReconciler) deleteBlocking(cable client.Object, what string) error {
+	cableID := utils.GetIDFromObject(cable)
 	if cableID == 0 {
-		cr.logger.Debug("│ Local port cable reference is invalid")
-		return false, nil
+		return fmt.Errorf("cable has no ID")
 	}
-
-	// Fetch the existing cable on the local port
-	existingCable, err := cr.client.Get("dcim", "cables", cableID)
-	if err != nil || existingCable == nil {
-		cr.logger.Info("│ Existing cable vanished during fetch (ID: %d) - skipping idempotency check", cableID)
-		return false, nil
-	}
-
-	cr.logger.Debug("│ Local port already has cable ID: %d", cableID)
-
-	// Check if this cable connects to our B-end (correct cable - idempotent case)
-	if cr.cableConnectsTo(existingCable, bEnd.ObjectID) {
-		cr.logger.Info("│ Local port already has correct cable (ID: %d)", cableID)
-		cr.logger.Info("│ Action: No changes needed (idempotent)")
-		cr.claim(existingCable)
-		return true, nil
-	}
-
-	// The local port has a cable to a DIFFERENT device - delete it
-	cr.logger.Warning("│ Local port has cable to DIFFERENT device")
-	cr.logger.Warning("│ Existing cable ID %d blocks our connection", cableID)
-	cr.logger.Info("│ Deleting wrong cable on local port ID %d (forced)", cableID)
-
-	// Delete the cable unconditionally (forced - no managed-tag check)
-	if !cr.client.IsDryRun() {
-		if err := cr.client.Delete("dcim", "cables", cableID); err != nil {
-			return false, fmt.Errorf("failed to delete wrong cable on local port: %w", err)
-		}
-		cr.logger.Success("│ Deleted wrong cable on local port")
-	} else {
-		cr.logger.DryRun("DELETE", "Wrong cable ID %d on local port", cableID)
+	cr.logger.Info("│ Deleting %s ID %d (forced)", what, cableID)
+	if cr.client.IsDryRun() {
+		cr.logger.DryRun("DELETE", "%s ID %d", what, cableID)
 		cr.recordPlannedDelete(cableID)
-	}
-
-	return false, nil
-}
-
-// checkAndCleanPeerPort checks if the peer port (B-end) already has a stray cable
-// Returns (skipCreation, error) - skipCreation=true means cable already exists correctly
-func (cr *CableReconciler) checkAndCleanPeerPort(aEnd, bEnd *CableEndpoint, link *models.LinkConfig) (bool, error) {
-	// Determine the endpoint type to query
-	var endpoint string
-	switch bEnd.ObjectType {
-	case "dcim.interface":
-		endpoint = "interfaces"
-	case "dcim.frontport":
-		endpoint = "front-ports"
-	case "dcim.rearport":
-		endpoint = "rear-ports"
-	default:
-		return false, fmt.Errorf("unknown endpoint type: %s", bEnd.ObjectType)
-	}
-
-	// Fetch the fresh peer port object to check if it has a cable
-	peerPorts, err := cr.client.Filter("dcim", endpoint, map[string]interface{}{
-		"id": bEnd.ObjectID,
-	})
-	if err != nil || len(peerPorts) == 0 {
-		// If we can't find the port, proceed anyway - it might be a timing issue
-		cr.logger.Debug("│ Could not fetch peer port (may be OK): %v", err)
-		return false, nil
-	}
-
-	peerPort := peerPorts[0]
-
-	// Check if peer port has an existing cable
-	cableRef, hasCable := peerPort["cable"]
-	if !hasCable || cableRef == nil {
-		cr.logger.Debug("│ Peer port has no existing cable")
-		return false, nil
-	}
-
-	// Extract cable ID from the reference
-	var cableID int
-	switch v := cableRef.(type) {
-	case float64:
-		cableID = int(v)
-	case map[string]interface{}:
-		if id, ok := v["id"].(float64); ok {
-			cableID = int(id)
-		}
-	}
-
-	if cableID == 0 {
-		cr.logger.Debug("│ Peer port cable reference is invalid")
-		return false, nil
-	}
-
-	// Fetch the existing cable on the peer port
-	existingCable, err := cr.client.Get("dcim", "cables", cableID)
-	if err != nil || existingCable == nil {
-		cr.logger.Debug("│ Could not fetch peer cable ID %d: %v", cableID, err)
-		return false, nil
-	}
-
-	cr.logger.Debug("│ Peer port already has cable ID: %d", cableID)
-
-	// Check if this cable connects to our A-end (correct cable - idempotent case)
-	if cr.cableConnectsTo(existingCable, aEnd.ObjectID) {
-		cr.logger.Info("│ Peer port already has correct cable (ID: %d)", cableID)
-		cr.logger.Info("│ Action: No changes needed (idempotent)")
-		// This is OK - the cable already exists correctly, skip creation
-		cr.claim(existingCable)
-		return true, nil
-	}
-
-	// The peer has a cable to a DIFFERENT device - this is a conflict
-	cr.logger.Warning("│ Peer port has cable to DIFFERENT device")
-	cr.logger.Warning("│ Existing cable ID %d blocks our connection", cableID)
-
-	// Special handling for backbone cables (rearport to rearport between patch panels)
-	// vs. regular blocking cables - but BOTH are force-deleted, skipping the managed check
-
-	// Check if this is a backbone cable scenario (B-end is rearport to patch panel)
-	if bEnd.ObjectType == "dcim.rearport" {
-		// This would be a patch panel backbone cable
-		// If the existing cable doesn't connect to our A-end, it's the wrong backbone
-		cr.logger.Info("│ Deleting wrong backbone cable ID %d (forced)", cableID)
 	} else {
-		// Regular blocking cable on frontport or interface
-		cr.logger.Info("│ Deleting blocking cable ID %d (forced)", cableID)
-	}
-
-	// Delete the cable unconditionally (forced - skips the managed-tag check)
-	if !cr.client.IsDryRun() {
 		if err := cr.client.Delete("dcim", "cables", cableID); err != nil {
-			return false, fmt.Errorf("failed to delete blocking cable: %w", err)
+			return err
 		}
-		cr.logger.Success("│ Deleted blocking cable")
-	} else {
-		cr.logger.DryRun("DELETE", "Blocking cable ID %d", cableID)
-		cr.recordPlannedDelete(cableID)
+		cr.logger.Success("│ Deleted %s", what)
 	}
-
-	return false, nil
-}
-
-// cableConnectsTo checks if a cable has a termination connecting to the specified object ID
-func (cr *CableReconciler) cableConnectsTo(cable client.Object, targetObjectID int) bool {
-	// Check A terminations
-	if aTerms, ok := cable["a_terminations"].([]interface{}); ok {
-		for _, term := range aTerms {
-			if termMap, ok := term.(map[string]interface{}); ok {
-				if objID, ok := termMap["object_id"].(float64); ok && int(objID) == targetObjectID {
-					return true
-				}
-			}
-		}
-	}
-
-	// Check B terminations
-	if bTerms, ok := cable["b_terminations"].([]interface{}); ok {
-		for _, term := range bTerms {
-			if termMap, ok := term.(map[string]interface{}); ok {
-				if objID, ok := termMap["object_id"].(float64); ok && int(objID) == targetObjectID {
-					return true
-				}
-			}
-		}
-	}
-
-	return false
+	cr.forget(cable)
+	return nil
 }
 
 // recordPlannedDelete puts into the plan a cable a dry run would delete.

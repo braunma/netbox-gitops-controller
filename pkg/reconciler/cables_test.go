@@ -123,8 +123,7 @@ func TestMatchesEndpoint(t *testing.T) {
 		{
 			name: "matching interface endpoint",
 			cable: map[string]interface{}{
-				"termination_b_type": "dcim.interface",
-				"termination_b_id":   float64(100),
+				"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": float64(100)}},
 			},
 			side: "b",
 			endpoint: &CableEndpoint{
@@ -136,8 +135,7 @@ func TestMatchesEndpoint(t *testing.T) {
 		{
 			name: "mismatched type",
 			cable: map[string]interface{}{
-				"termination_b_type": "dcim.frontport",
-				"termination_b_id":   float64(100),
+				"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.frontport", "object_id": float64(100)}},
 			},
 			side: "b",
 			endpoint: &CableEndpoint{
@@ -149,8 +147,7 @@ func TestMatchesEndpoint(t *testing.T) {
 		{
 			name: "mismatched ID",
 			cable: map[string]interface{}{
-				"termination_b_type": "dcim.interface",
-				"termination_b_id":   float64(999),
+				"b_terminations": []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": float64(999)}},
 			},
 			side: "b",
 			endpoint: &CableEndpoint{
@@ -162,10 +159,12 @@ func TestMatchesEndpoint(t *testing.T) {
 		{
 			name: "nested ID structure",
 			cable: map[string]interface{}{
-				"termination_a_type": "dcim.interface",
-				"termination_a_id": map[string]interface{}{
-					"id": float64(42),
-				},
+				"a_terminations": []interface{}{map[string]interface{}{
+					"object_type": "dcim.interface",
+					"object_id": map[string]interface{}{
+						"id": float64(42),
+					},
+				}},
 			},
 			side: "a",
 			endpoint: &CableEndpoint{
