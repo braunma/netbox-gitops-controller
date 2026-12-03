@@ -101,6 +101,7 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "GET" {
 		f.mutations = append(f.mutations, recordedRequest{r.Method, r.URL.Path, body})
+		notePayload(key, body)
 	} else if hasID {
 		if f.gets == nil {
 			f.gets = make(map[string]int)

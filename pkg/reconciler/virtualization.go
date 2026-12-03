@@ -221,6 +221,26 @@ func (vr *VirtualizationReconciler) AssignDeviceClusters(later []DeviceCluster) 
 	return nil
 }
 
+// markSkippedVMParts marks not complete the endpoints of the parts a skipped
+// VM declares: its interfaces, their MAC addresses and its services are
+// declarations skipped before they could be matched, so prune must leave
+// those endpoints alone this run (D9). Its addresses need nothing: the
+// address match has recorded them.
+func markSkippedVMParts(c *client.NetBoxClient, vm *models.VMConfig) {
+	if len(vm.Interfaces) > 0 {
+		c.MarkReconcileIncomplete("virtualization", "interfaces")
+	}
+	for _, iface := range vm.Interfaces {
+		if iface.MACAddress != "" {
+			c.MarkReconcileIncomplete("dcim", "mac-addresses")
+			break
+		}
+	}
+	if len(vm.Services) > 0 {
+		c.MarkReconcileIncomplete("ipam", "services")
+	}
+}
+
 // ReconcileVMs reconciles virtual machine definitions, including their
 // interfaces and IP addresses. A VM is attached to its cluster and/or site
 // (at least one is required, per VMConfig.Validate). The optional role,
@@ -256,6 +276,7 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		if p.skipped() {
 			vr.logger.Warning("VM %s has no resolvable cluster or site, skipping", vm.Name)
 			vr.client.MarkReconcileIncomplete("virtualization", "virtual-machines")
+			markSkippedVMParts(vr.client, vm)
 			continue
 		}
 		vr.client.Recorder().SetSubject(vm)
@@ -434,6 +455,8 @@ func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements 
 	name := func(vm *models.VMConfig) string { return vm.Name }
 	secondary := newSecondaryMatch(vmKind)
 	res, err := matchObjects(matchInput[*models.VMConfig]{
+		record:    vr.client,
+		kind:      vmKind,
 		declared:  vms,
 		managed:   managed,
 		key:       name,
@@ -490,7 +513,7 @@ func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements 
 	}
 
 	if vr.reportUndeclared {
-		vmKind.logUndeclared(vr.logger, res.undeclared)
+		vmKind.reportUndeclared(vr.client)
 	}
 	return res.ids, nil
 }

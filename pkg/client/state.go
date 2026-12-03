@@ -144,12 +144,3 @@ func (c *NetBoxClient) writeStateTag(description string) error {
 	c.stateTagID = utils.GetIDFromObject(tag)
 	return nil
 }
-
-// ReconcileIncomplete reports whether any declared object was skipped this
-// run (a missing reference, a parent only planned): NetBox then does not hold
-// everything the YAML declares.
-func (c *NetBoxClient) ReconcileIncomplete() bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return len(c.incomplete) > 0
-}

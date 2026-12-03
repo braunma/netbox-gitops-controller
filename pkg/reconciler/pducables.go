@@ -365,11 +365,10 @@ func (dr *DeviceReconciler) applyPDUCables() error {
 			"status":         "connected",
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
-		created, err := dr.client.Create("dcim", "cables", payload)
+		_, err := dr.client.Create("dcim", "cables", payload)
 		if err != nil {
 			return fmt.Errorf("failed to cable %s %s to PDU %s: %w", plan.device, plan.port, plan.pdu, err)
 		}
-		dr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
 		if !dr.client.IsDryRun() {
 			dr.logger.Success("  + %s %s: cabled to %s outlet %s", plan.device, plan.port, plan.pdu, plan.outlet)
 		}

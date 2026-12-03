@@ -391,7 +391,6 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 		if err != nil {
 			return fmt.Errorf("failed to cable power feed %s: %w", fc.feedName, err)
 		}
-		dr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
 		if !dr.client.IsDryRun() {
 			dr.logger.Success("  + power feed %s: cabled to %d power ports", fc.feedName, len(ports))
 		}

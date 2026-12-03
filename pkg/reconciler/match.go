@@ -35,6 +35,13 @@ type matchInput[T any] struct {
 	// claimed, the same list for every call. A managed object it returns
 	// counts as matched. Used instead of fallback when set.
 	fallbackUnclaimed func(T, []client.Object) (int, error)
+	// record is the client whose run record (D9) the match writes: the
+	// managed objects it was given and the matched ID of every declaration,
+	// under kind's app and endpoint. Every match in the reconcilers sets it
+	// (TestEveryMatchWritesTheRecord); only tests of the match alone leave
+	// it nil.
+	record *client.NetBoxClient
+	kind   matchKind
 }
 
 // matchDuplicate is a key that more than one managed object has.
@@ -56,7 +63,10 @@ type matchResult struct {
 	// object has. The match cannot tell which is meant; with any of them the
 	// result must not be applied.
 	duplicates []matchDuplicate
-	// undeclared are the managed objects no declared object matched.
+	// undeclared are the managed objects no declared object matched in this
+	// match. The undeclared report does not read it: it reads the run record
+	// (matchKind.reportUndeclared), which also holds what other matches and
+	// writes of the kind declared.
 	undeclared []client.Object
 }
 
@@ -130,6 +140,7 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 		}
 	}
 	if len(res.duplicates) > 0 {
+		in.write(res)
 		return res, nil
 	}
 	var unclaimed []client.Object
@@ -168,7 +179,18 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 			res.undeclared = append(res.undeclared, obj)
 		}
 	}
+	in.write(res)
 	return res, nil
+}
+
+// write puts what the match found into the run record: every declaration it
+// paired with an object is declared, whether or not it is written later, so
+// one skipped for an unresolved reference is never taken for an orphan.
+func (in matchInput[T]) write(res matchResult) {
+	if in.record == nil {
+		return
+	}
+	in.record.RecordMatch(in.kind.app, in.kind.endpoint, in.managed, res.ids)
 }
 
 // matchKind names a matched type in what the match tells the operator.
@@ -240,6 +262,13 @@ func (k matchKind) fallbackID(name, where string, found []client.Object) (int, e
 	}
 	return 0, fmt.Errorf("%s %s: %d %ss of that %s exist %s and none is tagged %s (%s);"+
 		" delete or rename all but one in NetBox", k.label, name, len(found), k.label, k.noun(), where, constants.ManagedTagSlug, k.describe(found))
+}
+
+// reportUndeclared lists the managed objects of the kind that the matches
+// were given and the run record does not hold as declared. It reads only the
+// record, so it costs no request.
+func (k matchKind) reportUndeclared(c *client.NetBoxClient) {
+	k.logUndeclared(c.Logger(), c.UndeclaredManaged(k.app, k.endpoint))
 }
 
 // logUndeclared lists the managed objects no declaration matched. They are

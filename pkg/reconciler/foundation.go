@@ -13,6 +13,17 @@ import (
 type FoundationReconciler struct {
 	client *client.NetBoxClient
 	logger *utils.Logger
+	// reportUndeclared says whether the run covers every declared rack, so
+	// a managed rack none of them matches may be named as undeclared.
+	reportUndeclared bool
+}
+
+// ReportUndeclared turns on the line that lists the managed racks the YAML
+// does not declare. Only a run that reconciles every declared rack can say
+// that, so it is off unless the caller knows the run is full and
+// unrestricted.
+func (fr *FoundationReconciler) ReportUndeclared(on bool) {
+	fr.reportUndeclared = on
 }
 
 // NewFoundationReconciler creates a new foundation reconciler
