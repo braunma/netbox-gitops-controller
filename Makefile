@@ -14,7 +14,7 @@ LDFLAGS    := -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.buildD
 COVERAGE_SCOPE     ?= ./...
 COVERAGE_THRESHOLD ?= 65
 
-.PHONY: help build version test coverage lint check ingest-preview e2e e2e-ingest e2e-rename e2e-repo e2e-changed e2e-ipam e2e-tags e2e-export e2e-export-more e2e-scan e2e-drift e2e-local schema clean
+.PHONY: help build version test coverage lint check ingest-preview e2e e2e-ingest e2e-rename e2e-repo e2e-changed e2e-ipam e2e-tags e2e-export e2e-export-more e2e-scan e2e-drift e2e-local bench schema clean
 
 help: ## Show this help
 	@grep -hE '^[a-zA-Z0-9_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
@@ -89,6 +89,9 @@ e2e: ## End-to-end tests (needs NETBOX_URL and NETBOX_TOKEN)
 	./tests/e2e/tags.sh
 	./tests/e2e/power.sh
 	./tests/e2e/pdu.sh
+
+bench: ## Requests and wall time of five sync runs (needs NETBOX_URL and NETBOX_TOKEN; BIN=binary, DATASET=seed[:scale] or a data dir)
+	./tests/e2e/bench.sh
 
 e2e-ipam: ## IPAM lifecycle: create, rename, change-based vs full, drift, prune paths, export (needs NETBOX_URL and NETBOX_TOKEN)
 	./tests/e2e/ipam.sh

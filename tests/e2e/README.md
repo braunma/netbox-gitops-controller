@@ -130,6 +130,26 @@ type library layout under `definitions/device_type_library/Dell/` — so both
 loader paths and their merge run on every seed.
 
 Seeds are deterministic: a failure reproduces with the same `E2E_SEEDS`.
+An optional third argument scales the racks, devices, patch panel ports and
+VMs (`gen.py DIR 1 30` is about 400 devices); without it the output is
+unchanged.
+
+## The benchmark
+
+`bench.sh` is not part of `make e2e`: it asserts nothing about behaviour, it
+measures what a sync costs (decision D11 in `docs/ARCHITECTURE.md`). For one
+binary and one generated dataset it runs an initial sync, a converged `--full`,
+a converged `--dry-run --full`, one device edited in a git commit with a
+change-based run and the same with `--full`, and prints the requests (split
+into list GETs, single GETs and writes when NetBox's request log is readable)
+and wall seconds of each:
+
+```bash
+BIN=./netbox-gitops DATASET=1:30 make bench
+```
+
+It cleans up as `run.sh` does: every `gitops`-tagged object is pruned before and
+after.
 
 ## Running them
 

@@ -7,6 +7,10 @@ Device types are split at random between the project's native format
 community device type library layout (definitions/device_type_library/
 Dell/<model>.yaml, one document per file, hyphenated keys), so both loader
 paths and their merge are exercised on every seed.
+
+Usage: gen.py <dir> <seed> [scale]. scale (default 1) multiplies the racks,
+devices, patch panel ports and VMs, for the benchmark (bench.sh); at the
+default the output is the same as without the argument.
 """
 import json, os, random, re, shutil, sys, yaml
 
@@ -106,7 +110,7 @@ def to_library(dt, kind="device"):
         if dt.get(native): out[hyphen] = dt[native]
     return out
 
-def gen(root, seed):
+def gen(root, seed, scale=1):
     global ROOT
     ROOT = root
     rnd = random.Random(seed)
@@ -129,7 +133,7 @@ def gen(root, seed):
     for s in range(nsites):
         sites.append({"name":rnd.choice([f"Frankfurt DC {s}",f"München Süd {s}",f"Zürich {s}",f"Berlin DC {s}"]),
                       "slug":f"site-{s}","status":"active"})
-        for r in range(rnd.randint(1,3)):
+        for r in range(rnd.randint(1,3)*scale):
             racks.append({"name":f"Rack {s}-{r:02d}","slug":f"rack-{s}-{r}","site_slug":f"site-{s}",
                           "u_height":rnd.choice([42,45,47]),"width":rnd.choice([19,23]),"status":"active"})
     rnd.shuffle(sites); rnd.shuffle(racks)
@@ -187,7 +191,7 @@ def gen(root, seed):
                 "interfaces":[{"name":"iDRAC","type":"1000base-t","mgmt_only":True},
                               {"name":"NIC1","type":"25gbase-x-sfp28"}]})
     pm,pp,pu = DELL_PANEL
-    npp = rnd.randint(4,10)
+    npp = rnd.randint(4,10)*scale
     dts.append({"model":pm,"slug":"dell-"+pp.lower(),"manufacturer":"Dell","part_number":pp,"u_height":pu})
 
     # ---- Dell module types -------------------------------------------------
@@ -260,7 +264,7 @@ def gen(root, seed):
         rl=rack_by_site.get(f"site-{s}",[])
         if not rl: continue
         site_vlans=[v for v in vlans if v["site_slug"]==f"site-{s}"]
-        for _ in range(rnd.randint(2,5)):
+        for _ in range(rnd.randint(2,5)*scale):
             slug=rnd.choice(server_slugs+switch_slugs); dt=by_slug[slug]
             rack=rnd.choice(rl); pos=place(rack["slug"], dt.get("u_height",1))
             if pos is None: continue
@@ -273,7 +277,13 @@ def gen(root, seed):
             ifs=[]
             for j,t in enumerate(dt.get("interfaces",[])[:4]):
                 cfg={"name":t["name"]}
-                if rnd.random()<0.6: cfg["ip"]=f"10.{s}.{rnd.randint(0,3)}.{20+n*4+j}/24"
+                if rnd.random()<0.6:
+                    third=rnd.randint(0,3)
+                    # The default addresses run out of host numbers past ~58
+                    # devices per dataset; a scaled one numbers them through
+                    # their own block instead, so every address stays unique.
+                    cfg["ip"]=(f"10.{s}.{third}.{20+n*4+j}/24" if scale==1 else
+                               f"10.{s}.{100+(n*4+j)//250}.{(n*4+j)%250+1}/24")
                 if rnd.random()<0.4 and site_vlans:
                     cfg["mode"]="access"; cfg["untagged_vlan"]=rnd.choice(site_vlans)["name"]
                 if rnd.random()<0.3: cfg["mtu"]=rnd.choice([1500,9000])
@@ -344,11 +354,13 @@ def gen(root, seed):
               for s in range(min(2,nsites))]
     w(f"{D}/virtualization/clusters/cl.yaml", clusters)
     vms=[]
-    for i in range(rnd.randint(1,4)):
+    for i in range(rnd.randint(1,4)*scale):
         c=rnd.choice(clusters)
         vm={"name":f"vm-{i}","cluster":c["name"],"role_slug":"compute","status":"active",
             "vcpus":rnd.choice([1,2,4,8]),"memory":rnd.choice([1024,2048,4096]),"disk":rnd.choice([20,40,80])}
-        if rnd.random()<0.6: vm["interfaces"]=[{"name":"eth0","ip":f"10.9.9.{10+i}/24"}]
+        if rnd.random()<0.6:
+            vm["interfaces"]=[{"name":"eth0","ip":(f"10.9.9.{10+i}/24" if scale==1 else
+                                                   f"10.9.{10+i//250}.{i%250+1}/24")}]
         vms.append(vm)
     w(f"{I}/virtual/prod/vms.yaml", vms)
 
@@ -359,4 +371,4 @@ def gen(root, seed):
                 vlans=len(vlans),prefixes=len(prefixes),vms=len(vms))
 
 if __name__=="__main__":
-    print(json.dumps(gen(sys.argv[1], int(sys.argv[2]))))
+    print(json.dumps(gen(sys.argv[1], int(sys.argv[2]), int(sys.argv[3]) if len(sys.argv) > 3 else 1)))
