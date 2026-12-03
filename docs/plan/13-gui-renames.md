@@ -150,3 +150,22 @@ ingest, yamlcheck); `make coverage` passes (total 76.0%, minimum 65%);
 **Deviations**: none from the order's scope. `CHANGELOG.md` not touched.
 
 ## Review
+
+Architect, after a21f2db:
+
+- Target met through the existing `fallbackUnclaimed` hooks; `secondaryMatch`
+  reads nothing from NetBox, so a converged run costs no request. Drift
+  needed no change and now has a test for the GUI rename. Gate rerun:
+  `make check` ✓, `make coverage` 76.0 % ✓, `make build` ✓.
+- Open questions:
+  - Q1, Q2 (order and checks per tier): accepted. An asset tag is unique in
+    NetBox; a serial is refused when the asset tags differ; the slot gets the
+    full check.
+  - Q3 (refused slot candidate → create, which NetBox refuses because the
+    slot is occupied): accepted. That is today's behaviour; the warning
+    explains it.
+  - Q4, Q5: accepted as documented limits; `drift` reports such a pair.
+  - Q6: accepted (NetBox and the lint prevent it).
+  - Q7: `make bench` is run by the architect.
+- Outstanding before "approved": `make e2e`, `tests/e2e/drift.sh`, `make bench`
+  against a real NetBox, together with 09–12.
