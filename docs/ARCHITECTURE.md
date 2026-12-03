@@ -174,6 +174,30 @@ edits and take them into the YAML. The rules:
    change to drift. Every step that touches identity is checked with
    `tests/e2e/drift.sh` as well as `make e2e`.
 
+### D13 — Deleted only on a reviewed proposal
+
+`--prune` deletes a managed object only when a person decided it in a merge
+request. There are two ways an object is undeclared, and they are treated
+differently:
+
+1. **Removed by a commit.** The object was declared in the commit the last
+   apply ran from and is not declared now (compared by key, D6). The merge
+   request that removed it showed the delete in its plan; `--prune` deletes
+   it as today. The last applied commit is kept in NetBox (the sync state the
+   change-based sync already writes). Without it (first run, rewritten
+   history) nothing falls into this group, so nothing is deleted.
+2. **Never declared, or no longer found.** Made or renamed in the GUI, or not
+   matched by the tool (a bug). The sync never deletes these. It reports
+   them, and `drift --write` proposes a merge request that adds them to the
+   YAML (rendered as `export` does), with "probably renamed from X" where a
+   pair is likely. The reviewer keeps them (adopted on merge) or moves them
+   to a deletion list in the repository; the next apply deletes exactly what
+   that list names, if it is still managed and undeclared.
+
+So every delete was seen in a merge request, and a matching error costs a
+proposal, not data. D13 keeps the git comparison of the change-based sync for
+deletes only; D3 removes the rest of it.
+
 ### D2 — Rollout one type at a time
 
 Each type is a separate step with its own merge request, so a failure stays
@@ -218,6 +242,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | in progress |
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | in progress |
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | in progress |
+| 14b | D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list | open |
 | 15 | G-PERF and caches (D10, D11), ordered by the benchmark | open |
 | 16 | Remove the change-based sync (D3), measured against step 6 | open |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
@@ -239,7 +264,7 @@ whereas a VM's cluster is only where it runs.
   (`vrf_id=null`, as IP ranges and `definitions/ip_addresses` already do)
   would be consistent with D6, but a prefix NetBox holds only in a VRF and the
   YAML declares without one would then be created again in the global table.
-- **Step 13 changes the GitLab pipeline** (`.gitlab-ci.yml`, `drift`). It starts
+- **Step 16 changes the GitLab pipeline** (`.gitlab-ci.yml`, `drift`). It starts
   once step 6 shows that a full sync is fast enough.
 
 ## Verification
@@ -251,6 +276,6 @@ of that check (D12).
 
 **Hold point.** Steps 09–14 were implemented while the local NetBox was busy
 with the benchmark, so they have passed only the merge gate. No order after
-14 is issued until 09–14 have each passed `make e2e`, `tests/e2e/drift.sh`
+14 (including 14b) is issued until 09–14 have each passed `make e2e`, `tests/e2e/drift.sh`
 and `make bench` against a real NetBox, step by step in order, so that a
 failure points at one step.
