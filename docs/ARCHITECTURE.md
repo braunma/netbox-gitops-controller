@@ -248,3 +248,9 @@ Besides the merge gate, every approved step from 05 on has passed `make e2e`
 (all eight suites) against a throwaway NetBox provisioned with
 `tests/e2e/provision-local.sh`. From step 9 on, `tests/e2e/drift.sh` is part
 of that check (D12).
+
+**Hold point.** Steps 09–14 were implemented while the local NetBox was busy
+with the benchmark, so they have passed only the merge gate. No order after
+14 is issued until 09–14 have each passed `make e2e`, `tests/e2e/drift.sh`
+and `make bench` against a real NetBox, step by step in order, so that a
+failure points at one step.
