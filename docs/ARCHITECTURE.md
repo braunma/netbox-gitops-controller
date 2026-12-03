@@ -57,6 +57,18 @@ When a natural key changes (a range's addresses), the predecessor is found
 through the type's fallback in `matchObjects`, not through a special case in
 the apply path.
 
+**Attributes never enter a key or a lookup.** Tenant, role, status, platform,
+tenant group, description, tags, custom fields, an IP's mask and assignment,
+a device's rack and position are attributes: they change with an ordinary
+update. Placement fields (site, cluster, location, rack) are not part of a
+key either, except where NetBox itself scopes uniqueness by them (a VLAN
+without a group, a rack within its site), and then the kind is Movable or
+Special and says how a change of that field is found.
+
+Renaming a referenced object (a tenant, a role, a site) is done on the object
+itself with `rename_from` (slug or name); the objects that point at it carry
+the new slug in the YAML and resolve it in the same run.
+
 ### D7 — No stored IDs: neither NetBox IDs in the YAML nor a `gitops_id`
 
 Considered and rejected:
