@@ -212,8 +212,8 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 6 | Benchmark: request count and wall time of a full sync on a generated dataset, `main` vs. this branch (D11) | in progress |
 | 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target (summarised in step 8) | done |
 | 8 | [Classify every kind on both axes, YAML and GUI edits (D8, D12)](plan/08-classification.md) | done |
-| 9 | G-CABLE: cables keyed by typed terminations | open |
-| 10 | G-IP + G-PFX: IP addresses Movable (host + VRF), primary released before reassign; unresolved VRF skips | open |
+| 9 | [G-CABLE: cables keyed by typed terminations](plan/09-cable-identity.md) | in progress |
+| 10 | [G-IP + G-PFX: IP addresses Movable, primary released before reassign; unresolved VRF skips](plan/10-ip-identity.md) | in progress |
 | 11 | G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug | open |
 | 12 | G-RACK: racks, power panels and feeds follow a rack's move and rename | open |
 | 13 | G-GUI-1: secondary identities for devices, VMs, VLANs (D12) | open |
