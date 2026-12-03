@@ -285,7 +285,13 @@ end at or below `main`'s size. Step 15 is first of all a consolidation: one
 write path in the client instead of `Apply`/`ApplyByID`/`CreateNew`/
 `ApplyWith`, one snapshot helper instead of `KeepAddresses`/`KeepObjects`,
 the per-kind match code reduced to key and fallback functions as D1 intended.
-Step 16 removes the change-based sync (about 1,400 lines). Measured with
+Step 16 removes the change-based sync (about 1,400 lines). Nothing is
+deferred to a later step any more: a review may not accept "done in step 15"
+as a reason. After the hold point the order is 15a, then 14b, then the
+others. Before 15c gets an order, the requests of a converged full run are
+counted per endpoint, and the order states what bulk reads can save; if
+that is not enough, step 16 is dropped and the change-based sync stays.
+Measured with
 `git ls-tree` over `pkg` and `cmd`, non-test `.go` files.
 
 **Hold point.** Steps 09–14 were implemented while the local NetBox was busy
