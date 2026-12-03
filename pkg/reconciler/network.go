@@ -511,19 +511,30 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 			"status":  defaultStatus(prefix.Status),
 			"is_pool": prefix.IsPool,
 		}
+		lookup := map[string]interface{}{"prefix": prefix.Prefix}
+		// A prefix without a VRF is looked up in every VRF, as it always
+		// was. One whose VRF does not resolve is skipped rather than looked
+		// up in every VRF, where it could find the same prefix in another
+		// one. A VRF only planned in this --dry-run (ID 0) holds nothing
+		// yet: NetBox rejects 0 as a value, and in the lookup it plans the
+		// prefix as new.
+		if prefix.VRFName != "" {
+			vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", prefix.VRFName)
+			if !ok {
+				nr.logger.Warning("VRF %s not found for prefix %s, skipping", prefix.VRFName, prefix.Prefix)
+				nr.client.MarkReconcileIncomplete("ipam", "prefixes")
+				continue
+			}
+			if vrfID != 0 {
+				payload["vrf"] = vrfID
+			}
+			lookup["vrf_id"] = vrfID
+		}
 
 		if prefix.SiteSlug != "" {
 			siteID, ok := nr.client.Cache().GetGlobalID("sites", prefix.SiteSlug)
 			if ok {
 				setSiteScope(payload, siteID)
-			}
-		}
-
-		if prefix.VRFName != "" {
-			// A VRF registered during a --dry-run has id 0 (nothing was
-			// written), and NetBox rejects 0 both as a value and as a filter.
-			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", prefix.VRFName); ok && vrfID != 0 {
-				payload["vrf"] = vrfID
 			}
 		}
 
@@ -562,13 +573,6 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		}
 		setTenant(nr.client, payload, prefix.Tenant, "prefix", prefix.Prefix)
 
-		lookup := map[string]interface{}{"prefix": prefix.Prefix}
-		if prefix.VRFName != "" {
-			if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", prefix.VRFName); ok && vrfID != 0 {
-				lookup["vrf_id"] = vrfID
-			}
-		}
-
 		// A prefix is identified by the prefix itself, so rename_from carries
 		// the previous CIDR — the case where the network was typed wrong.
 		if _, err := ensure(nr.client, "ipam", "prefixes", ensureSpec{
@@ -590,14 +594,15 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 
 // ReconcileIPAddresses reconciles the addresses that sit on no interface
 // (definitions/ip_addresses): VIPs, gateways, reservations. An address is
-// found by its address within its VRF. Its assignment is never touched, so
-// an address NetBox has on an interface keeps it; the lint rejects declaring
+// found by its host address within its VRF, or the global table for one
+// without (see matchIPAddresses). Its assignment is never touched, so an
+// address NetBox has on an interface keeps it; the lint rejects declaring
 // one address both here and on an interface.
 //
 // Finding each address costs a request of its own, which for a thousand
 // addresses is most of a run that changes nothing. So a routing table with
 // addressPreloadMinimum or more declared addresses is listed once up front and
-// the lookups are answered from that list (see client.PreloadAddresses).
+// the match reads it from that list (see client.PreloadAddresses).
 func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
 	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
 
@@ -605,20 +610,44 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 	for _, a := range addresses {
 		declared[a.VRF]++
 	}
-	preloaded := make(map[string]bool)
-
 	for _, a := range addresses {
+		if declared[a.VRF] < addressPreloadMinimum {
+			continue
+		}
+		declared[a.VRF] = 0
+		if a.VRF == "" {
+			defer nr.client.PreloadAddresses("null")()
+		} else if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok {
+			defer nr.client.PreloadAddresses(vrfID)()
+		}
+	}
+
+	// Every declared address is paired with the NetBox address it is before
+	// the first one is written.
+	decls := make([]*ipDecl, len(addresses))
+	for i, a := range addresses {
+		decls[i] = &ipDecl{address: a.Address, vrf: a.VRF, where: "(on no interface)"}
+	}
+	phase, err := matchIPAddresses(nr.client, decls)
+	if err != nil {
+		return err
+	}
+	defer phase.done()
+
+	for i, a := range addresses {
+		m := phase.matches[i]
+		if m.skip {
+			continue
+		}
 		payload := map[string]interface{}{
 			"address": a.Address,
 			"status":  defaultStatus(a.Status),
 		}
-		lookup := map[string]interface{}{"address": a.Address}
-		if !nr.scopeToVRF(a.VRF, payload, lookup, "IP address", a.Address, "ip-addresses") {
-			continue
-		}
-		if !preloaded[a.VRF] && declared[a.VRF] >= addressPreloadMinimum {
-			preloaded[a.VRF] = true
-			defer nr.client.PreloadAddresses(lookup["vrf_id"])()
+		m.setVRF(payload)
+		// A new address is named in the plan by the lookup it always had.
+		lookup := map[string]interface{}{"address": a.Address, "vrf_id": "null"}
+		if m.hasVRF {
+			lookup["vrf_id"] = m.vrfID
 		}
 		if a.Role != "" {
 			payload["role"] = a.Role
@@ -631,14 +660,7 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 		}
 		setTenant(nr.client, payload, a.Tenant, "IP address", a.Address)
 
-		if _, err := ensure(nr.client, "ipam", "ip-addresses", ensureSpec{
-			subject: a,
-			kind:    "IP address",
-			name:    a.Address,
-			lookup:  lookup,
-			payload: payload,
-			tags:    a.Tags,
-		}); err != nil {
+		if _, err := phase.apply(m, a.Address, a, lookup, payload, a.Tags, nil); err != nil {
 			return err
 		}
 	}
@@ -652,7 +674,7 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 // has a handful of addresses in scope.
 const addressPreloadMinimum = 10
 
-// scopeToVRF ties an address or range to the routing table it is declared
+// scopeToVRF ties a range to the routing table it is declared
 // in, in both the payload and the lookup, and reports false when the object
 // must be skipped.
 //

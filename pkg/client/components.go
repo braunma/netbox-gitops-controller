@@ -68,6 +68,10 @@ type componentScope struct {
 	// was given that name, so the list under it may be incomplete or out of
 	// date.
 	stale map[string]bool
+	// byID marks a snapshot that also answers an {"id": N} lookup of an
+	// object it holds and the run has not written to (the IP addresses an
+	// address match read; see PreloadAddresses and KeepAddresses).
+	byID bool
 }
 
 func scopeID(parentKey, parent string) string {
@@ -101,6 +105,15 @@ func (ci *componentIndex) put(app, endpoint, parentKey, parent, field string, ob
 	ci.scopes[key][scopeID(parentKey, parent)] = scope
 }
 
+// answerByID lets a stored snapshot answer {"id": N} lookups as well.
+func (ci *componentIndex) answerByID(app, endpoint, parentKey, parent string) {
+	ci.mu.Lock()
+	defer ci.mu.Unlock()
+	if scope, ok := ci.scopes[app+"/"+endpoint][scopeID(parentKey, parent)]; ok {
+		scope.byID = true
+	}
+}
+
 // putGlobal stores a snapshot of every object of an endpoint.
 func (ci *componentIndex) putGlobal(app, endpoint, field string, objs []Object) {
 	ci.put(app, endpoint, "", "", field, objs)
@@ -131,6 +144,11 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 				return objs, true
 			}
 			continue
+		}
+		if scope.byID {
+			if objs, ok := scope.lookupID(filters); ok {
+				return objs, true
+			}
 		}
 		if len(filters) != 2 {
 			continue
@@ -165,20 +183,8 @@ func (ci *componentIndex) lookup(app, endpoint string, filters map[string]interf
 // run has not written to. A name the run has touched, a name the snapshot does
 // not hold and any other filter are left to NetBox.
 func (scope *componentScope) lookupGlobal(filters map[string]interface{}) ([]Object, bool) {
-	if id, ok := filters["id"]; ok {
-		if len(filters) != 1 {
-			return nil, false
-		}
-		// forget drops an object this run wrote to, so what is still here
-		// is what NetBox holds.
-		for _, objs := range scope.byName {
-			for _, obj := range objs {
-				if fmt.Sprintf("%v", utils.GetIDFromObject(obj)) == fmt.Sprintf("%v", id) {
-					return []Object{obj}, true
-				}
-			}
-		}
-		return nil, false
+	if _, ok := filters["id"]; ok {
+		return scope.lookupID(filters)
 	}
 	name, ok := filters[scope.field].(string)
 	if !ok || scope.stale[name] {
@@ -204,6 +210,25 @@ func (scope *componentScope) lookupGlobal(filters map[string]interface{}) ([]Obj
 		}
 		if len(at) == 1 {
 			return at, true
+		}
+	}
+	return nil, false
+}
+
+// lookupID answers an {"id": N} lookup of an object the snapshot holds and
+// the run has not written to; anything else is left to NetBox.
+func (scope *componentScope) lookupID(filters map[string]interface{}) ([]Object, bool) {
+	id, ok := filters["id"]
+	if !ok || len(filters) != 1 {
+		return nil, false
+	}
+	// forget drops an object this run wrote to, so what is still here is
+	// what NetBox holds.
+	for _, objs := range scope.byName {
+		for _, obj := range objs {
+			if fmt.Sprintf("%v", utils.GetIDFromObject(obj)) == fmt.Sprintf("%v", id) {
+				return []Object{obj}, true
+			}
 		}
 	}
 	return nil, false
@@ -306,9 +331,10 @@ func (c *NetBoxClient) ReleaseComponents(app, endpoint, parentKey string, parent
 
 // PreloadAddresses lists every IP address of one routing table in a single
 // paginated request, and lets Apply answer the {"address": X, "vrf_id": vrf}
-// lookups of that table from the result. vrf is the lookup's own vrf_id: a VRF
-// ID, or "null" for the global table. The returned function drops the
-// snapshot; call it when the addresses are reconciled.
+// lookups of that table from the result, and the {"id": N} lookups of applying
+// an address of it by its ID. vrf is the lookup's own vrf_id: a VRF ID, or
+// "null" for the global table. The returned function drops the snapshot; call
+// it when the addresses are reconciled.
 //
 // It follows the rules of the component snapshots: an address is answered only
 // when exactly one object in the table has that exact address, mask included,
@@ -326,8 +352,37 @@ func (c *NetBoxClient) PreloadAddresses(vrf interface{}) (release func()) {
 		return func() {}
 	}
 	c.components.put("ipam", "ip-addresses", "vrf_id", parent, "address", objs)
+	c.components.answerByID("ipam", "ip-addresses", "vrf_id", parent)
 	return func() { c.components.release("ipam", "ip-addresses", "vrf_id", parent) }
 }
+
+// PreloadedAddresses returns the list PreloadAddresses fetched for a routing
+// table (vrf as given to it: a VRF ID or "null"), as NetBox returned it at
+// that time. ok is false when the table is not loaded.
+func (c *NetBoxClient) PreloadedAddresses(vrf interface{}) ([]Object, bool) {
+	c.components.mu.Lock()
+	defer c.components.mu.Unlock()
+	scope, ok := c.components.scopes["ipam/ip-addresses"][scopeID("vrf_id", fmt.Sprintf("%v", vrf))]
+	if !ok {
+		return nil, false
+	}
+	return scope.all, true
+}
+
+// KeepAddresses lets Apply answer the {"id": N} lookups of IP addresses the
+// caller has just read from NetBox (the addresses an address match found)
+// from those objects, until the run writes to one, so applying a matched
+// address by its ID does not read it a second time. It answers no other
+// lookup. The returned function drops them.
+func (c *NetBoxClient) KeepAddresses(objs []Object) (release func()) {
+	c.components.put("ipam", "ip-addresses", "", keptAddresses, "address", objs)
+	c.components.answerByID("ipam", "ip-addresses", "", keptAddresses)
+	return func() { c.components.release("ipam", "ip-addresses", "", keptAddresses) }
+}
+
+// keptAddresses names the snapshot of KeepAddresses. No lookup carries the
+// empty filter key it is stored under, so it answers by ID only.
+const keptAddresses = "kept"
 
 // PreloadDevices lists every device once and lets Apply and FindComponent
 // answer the device lookups of a run from the result: by name alone, as the
