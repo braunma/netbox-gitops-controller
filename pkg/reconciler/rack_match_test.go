@@ -428,3 +428,137 @@ func TestRackMatchConvergedRunRequests(t *testing.T) {
 		t.Errorf("requests = %d, want 3", got)
 	}
 }
+
+// seedFeed seeds a managed feed of a rack on a panel, as rackAt declares it.
+func (m *rackMatchFixture) seedFeed(name string, panelID, rackID int) int {
+	return utils.GetIDFromObject(m.f.seed("dcim", "power-feeds", client.Object{
+		"name": name, "power_panel": panelID, "rack": rackID,
+		"voltage": 230, "amperage": 65, "max_utilization": 100, "phase": "single-phase", "supply": "ac",
+		"status": "active", "tags": managedTags(m.c),
+	}))
+}
+
+func (m *rackMatchFixture) seedPanel(name string, siteID int) int {
+	return utils.GetIDFromObject(m.f.seed("dcim", "power-panels", client.Object{
+		"name": name, "site": siteID, "tags": managedTags(m.c)}))
+}
+
+// seedRackInLocation seeds a managed rack with a location set by hand.
+func (m *rackMatchFixture) seedRackInLocation(name string, siteID int) int {
+	return utils.GetIDFromObject(m.f.seed("dcim", "racks", client.Object{
+		"name": name, "site": siteID, "status": "active", "tags": managedTags(m.c),
+		"location": map[string]interface{}{"id": float64(7), "name": "Room 1"},
+	}))
+}
+
+// A rack moved to another site loses a location set by hand in the same
+// PATCH (NetBox refuses a location of another site); a rack that stays keeps
+// it, and its payload says nothing about it.
+func TestRackMatchMoveClearsTheLocation(t *testing.T) {
+	m := newRackMatchFixture(t)
+	moved := m.seedRackInLocation("R01", m.berlin)
+	staying := m.seedRackInLocation("R02", m.berlin)
+
+	stay := bareRack("R02", "berlin-dc")
+	stay.Description = "changed"
+	if err := m.reconcile(bareRack("R01", "hamburg"), stay); err != nil {
+		t.Fatalf("ReconcileRacks() error = %v", err)
+	}
+	muts := m.f.requireMutationCount(t, 2)
+	for _, mu := range muts {
+		switch mu.path {
+		case fmt.Sprintf("%s%d/", racksPath, moved):
+			loc, has := mu.body["location"]
+			if utils.GetIDFromObject(mu.body["site"]) != m.hamburg || !has || loc != nil {
+				t.Errorf("PATCH of the moved rack = %v, want site %d and location null", mu.body, m.hamburg)
+			}
+		case fmt.Sprintf("%s%d/", racksPath, staying):
+			if _, has := mu.body["location"]; has {
+				t.Errorf("PATCH of the staying rack = %v, want no location", mu.body)
+			}
+		default:
+			t.Errorf("unexpected mutation %+v", mu)
+		}
+	}
+	if loc := utils.GetIDFromObject(m.object("racks", staying)["location"]); loc != 7 {
+		t.Errorf("staying rack location = %v, want 7", m.object("racks", staying)["location"])
+	}
+
+	m.f.resetMutations()
+	if err := m.reconcile(bareRack("R01", "hamburg"), stay); err != nil {
+		t.Fatalf("second ReconcileRacks() error = %v", err)
+	}
+	m.f.requireMutationCount(t, 0)
+}
+
+// Earlier versions left a second feed of one name on a rack whose panel
+// changed. Of several managed feeds with the declared name on the rack, the
+// one on the declared panel is the feed; the others stay for --prune. Where
+// none or several are on the declared panel, the run stops before any write.
+func TestRackMatchFeedPairsOnOneRack(t *testing.T) {
+	t.Run("one on the declared panel", func(t *testing.T) {
+		m := newRackMatchFixture(t)
+		rackID := m.seedRack("R01", m.berlin, true)
+		main, old := m.seedPanel("main", m.berlin), m.seedPanel("old", m.berlin)
+		stale := m.seedFeed("R01-A", old, rackID)
+		m.seedFeed("R01-A", main, rackID)
+		m.seedFeed("R01-B", main, rackID)
+
+		// A changed voltage shows which feeds the run takes as the declared ones.
+		r := rackAt("R01", "berlin-dc")
+		r.Power.Voltage = 400
+		if err := m.reconcile(r); err != nil {
+			t.Fatalf("ReconcileRacks() error = %v", err)
+		}
+		muts := m.f.mutationLog()
+		if got := mutationsTo(muts, "POST", feedsPath); got != 0 {
+			t.Errorf("feed creates = %d, want 0: %+v", got, muts)
+		}
+		if got := mutationsTo(muts, "PATCH", fmt.Sprintf("%s%d/", feedsPath, stale)); got != 0 {
+			t.Errorf("the stale feed was written: %+v", muts)
+		}
+		if got := mutationsTo(muts, "PATCH", feedsPath); got != 2 {
+			t.Errorf("feed PATCHes = %d, want 2 (the declared A and B): %+v", got, muts)
+		}
+		if p := utils.GetIDFromObject(m.object("power-feeds", stale)["power_panel"]); p != old {
+			t.Errorf("the stale feed moved to panel %d", p)
+		}
+
+		m.f.resetMutations()
+		if err := m.reconcile(r); err != nil {
+			t.Fatalf("second ReconcileRacks() error = %v", err)
+		}
+		m.f.requireMutationCount(t, 0)
+	})
+	for _, tc := range []struct {
+		name   string
+		panels []string
+	}{
+		{"none on the declared panel", []string{"old", "older"}},
+		{"several on the declared panel", []string{"main", "main"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := newRackMatchFixture(t)
+			rackID := m.seedRack("R01", m.berlin, true)
+			panelIDs := map[string]int{"main": m.seedPanel("main", m.berlin)}
+			var ids []int
+			for _, name := range tc.panels {
+				if panelIDs[name] == 0 {
+					panelIDs[name] = m.seedPanel(name, m.berlin)
+				}
+				ids = append(ids, m.seedFeed("R01-A", panelIDs[name], rackID))
+			}
+
+			err := m.reconcile(rackAt("R01", "berlin-dc"))
+			if err == nil {
+				t.Fatal("ReconcileRacks() error = nil, want an error")
+			}
+			for _, id := range ids {
+				if !strings.Contains(err.Error(), fmt.Sprintf("ID %d", id)) {
+					t.Errorf("error %q does not name feed %d", err, id)
+				}
+			}
+			m.f.requireMutationCount(t, 0)
+		})
+	}
+}

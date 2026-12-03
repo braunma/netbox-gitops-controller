@@ -122,6 +122,13 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 			payload["description"] = rack.Description
 		}
 		setTenant(fr.client, payload, rack.Tenant, "rack", rack.Name)
+		if old := objectByID(kept, matched[i]); old != nil && utils.GetIDFromObject(old["site"]) != siteID {
+			// The YAML declares no location and the tool does not manage it,
+			// but NetBox refuses a rack at a site with a location of another
+			// one: a location set by hand is cleared when the rack moves, and
+			// only then.
+			payload["location"] = client.Clear
+		}
 
 		// A rack matchRacks paired with one in NetBox is that one, at
 		// whatever site and under whatever name; any other is created

@@ -221,5 +221,42 @@ yamlcheck "Model validation passed"). `make coverage` exit 0: total 75.8 %
 
 - None from the order's scope. Q2, Q3 and Q5 are behaviours the order does
   not name; Q1 (location) is left as NetBox's error, not decided.
+  *Q1 and Q5 changed in round 1, see below.*
+
+### Round 1 fixes
+
+- **R1 (Q1, location)** — `pkg/reconciler/foundation.go` `ReconcileRacks`:
+  when a matched rack's site in NetBox (from the objects the match read)
+  differs from the declared site, the payload gets `location` =
+  `client.Clear`, so the move's PATCH carries `location: null`. Only on a
+  site change; a rack that stays gets no `location` in its payload.
+  `pkg/client/client.go`: new payload value `client.Clear` (marshals as
+  null). `calculateDiff` sends it as `null` only where NetBox holds a value,
+  and drops it otherwise. A plain `nil` payload value is still never sent:
+  the existing test `TestCalculateDiff/nil value ignored` pins that, so a
+  separate value was needed instead of changing what `nil` means.
+  Test: `TestRackMatchMoveClearsTheLocation`. A moved rack with a location
+  gets one PATCH with site hamburg and `location: null`. A staying rack with
+  a location and a changed description gets a PATCH without `location`,
+  and keeps location 7. The second run makes 0 changes.
+- **R2 (Q5, feed pairs)** — `pkg/reconciler/racks.go`: new
+  `feedsOnDeclaredPanel` and `declaredPanelID`, called in `matchFeeds`
+  before `matchObjects`. A name the rack declares (current or rename_from)
+  can be held by several managed feeds on the rack. Then the declared panel
+  is looked up (`site_id + name`, once per site and panel, only for such a
+  rack). If exactly one of those feeds is on it, the others are left out of
+  the match: they are not written, not renamed and stay for `--prune`.
+  If none or several are on the declared panel, all stay, and
+  `matchObjects` reports the name as a duplicate (error before any write,
+  naming every ID). Cost: one panel lookup per rack that holds such a pair
+  (the apply looks the panel up again, as before). A converged run without
+  pairs is unchanged (`TestRackMatchConvergedRunRequests` still 3).
+  Test: `TestRackMatchFeedPairsOnOneRack`. Its subtests:
+  - one on the declared panel: 2 feed PATCHes (A, B), the stale feed
+    untouched on its panel, 0 POST, second run 0;
+  - none on the declared panel: error, 0 mutations;
+  - several on the declared panel: error, 0 mutations.
+- Gate: `make check` exit 0, `make coverage` exit 0 (total 75.9 %, minimum
+  65 %), `make build` exit 0.
 
 ## Review

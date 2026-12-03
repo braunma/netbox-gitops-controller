@@ -1023,11 +1023,30 @@ func (c *NetBoxClient) formatValue(val interface{}) string {
 }
 
 // calculateDiff compares existing object with desired state
+// clearValue is the type of Clear.
+type clearValue struct{}
+
+// MarshalJSON writes Clear as null, should it reach a request body as it is.
+func (clearValue) MarshalJSON() ([]byte, error) { return []byte("null"), nil }
+
+// Clear, as a payload value, empties the field on update: the field is sent
+// as null where NetBox holds a value, and left out where it holds none. A nil
+// payload value, by contrast, is never sent.
+var Clear interface{} = clearValue{}
+
 func (c *NetBoxClient) calculateDiff(existing Object, desired map[string]interface{}) map[string]interface{} {
 	changes := make(map[string]interface{})
 
 	for key, desiredValue := range desired {
 		if desiredValue == nil {
+			continue
+		}
+		if desiredValue == Clear {
+			// Clear empties a field: a change only where NetBox holds a
+			// value (a moved rack's location, see ReconcileRacks).
+			if existingValue := existing[key]; existingValue != nil {
+				changes[key] = nil
+			}
 			continue
 		}
 

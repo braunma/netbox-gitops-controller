@@ -301,6 +301,7 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 	}
 
 	var dups []matchDuplicate
+	panels := map[string]int{} // declared panel by site and name, see feedsOnDeclaredPanel
 	for i, r := range racks {
 		if !placements[i].ok || rackIDs[i] <= 0 || r.Power == nil || len(r.Power.Feeds) == 0 {
 			continue
@@ -312,6 +313,10 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 			} else {
 				untagged = append(untagged, obj)
 			}
+		}
+		managed, err := fr.feedsOnDeclaredPanel(r, placements[i].siteID, managed, panels)
+		if err != nil {
+			return nil, nil, err
 		}
 		rack := r
 		in := matchInput[string]{
@@ -350,4 +355,86 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		return nil, nil, feedKind.duplicatesError(dups)
 	}
 	return out, all, nil
+}
+
+// feedsOnDeclaredPanel settles the managed feeds of a rack that share a name
+// the rack declares (its feed names, or those rename_from gives them). Earlier
+// versions created a second feed of the name on the rack whenever the rack's
+// panel changed, and looked a feed up by panel and name, so NetBox can hold
+// such pairs. As before, the one on the declared panel is the feed: the
+// others are left out of the match and stay for --prune. Where none or
+// several of them are on the declared panel, all stay, and the match reports
+// the name as held by more than one feed. The declared panel is looked up
+// only for a rack with such a pair, once per site and panel name (panels).
+func (fr *FoundationReconciler) feedsOnDeclaredPanel(r *models.Rack, siteID int, managed []client.Object, panels map[string]int) ([]client.Object, error) {
+	declared := map[string]bool{}
+	for _, feed := range r.Power.Feeds {
+		declared[models.FeedName(r.Name, feed)] = true
+		if r.RenameFrom != "" {
+			declared[models.FeedName(r.RenameFrom, feed)] = true
+		}
+	}
+	byName := map[string][]client.Object{}
+	for _, obj := range managed {
+		byName[objectName(obj)] = append(byName[objectName(obj)], obj)
+	}
+	drop := map[int]bool{}
+	for name, objs := range byName {
+		if len(objs) < 2 || !declared[name] {
+			continue
+		}
+		panelID, err := fr.declaredPanelID(r, siteID, panels)
+		if err != nil {
+			return nil, err
+		}
+		var on []client.Object
+		for _, obj := range objs {
+			if panelID != 0 && utils.GetIDFromObject(obj["power_panel"]) == panelID {
+				on = append(on, obj)
+			}
+		}
+		if len(on) != 1 {
+			continue
+		}
+		keep := utils.GetIDFromObject(on[0])
+		for _, obj := range objs {
+			if id := utils.GetIDFromObject(obj); id != keep {
+				drop[id] = true
+			}
+		}
+		fr.logger.Info("  power feed %s: %d feeds of the name on rack %s; the one on panel %s (ID: %d) is it, the others are left for --prune",
+			name, len(objs), r.Name, r.Power.Panel, keep)
+	}
+	if len(drop) == 0 {
+		return managed, nil
+	}
+	kept := make([]client.Object, 0, len(managed)-len(drop))
+	for _, obj := range managed {
+		if !drop[utils.GetIDFromObject(obj)] {
+			kept = append(kept, obj)
+		}
+	}
+	return kept, nil
+}
+
+// declaredPanelID is the ID of the power panel a rack declares, at its site:
+// 0 when NetBox holds none or several of that name there, or the site is
+// only planned in this --dry-run.
+func (fr *FoundationReconciler) declaredPanelID(r *models.Rack, siteID int, panels map[string]int) (int, error) {
+	key := fmt.Sprintf("%d\x00%s", siteID, r.Power.Panel)
+	if id, ok := panels[key]; ok {
+		return id, nil
+	}
+	id := 0
+	if siteID != 0 {
+		objs, err := fr.client.Filter("dcim", "power-panels", map[string]interface{}{"site_id": siteID, "name": r.Power.Panel})
+		if err != nil {
+			return 0, fmt.Errorf("failed to look up power panel %s of rack %s: %w", r.Power.Panel, r.Name, err)
+		}
+		if len(objs) == 1 {
+			id = utils.GetIDFromObject(objs[0])
+		}
+	}
+	panels[key] = id
+	return id, nil
 }
