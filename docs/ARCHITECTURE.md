@@ -73,45 +73,50 @@ Considered and rejected:
 
 Natural keys (D6) are the only identity. NetBox enforces most of them itself.
 
-### D8 — One pipeline for every kind of object
+### D8 — Every kind is classified; each gets only the mechanism it needs
 
-Every object the tool writes, top-level or component, goes through the same
-pipeline. There is no second path.
+Every kind of object the tool writes is considered, but they are not all made
+the same. Shared are the **guarantees**, not the code path:
 
-1. **Kind**: a small value per NetBox endpoint (`pkg/reconciler`), not a class
-   hierarchy: endpoint, key of a declared object, key of a NetBox object,
-   optional previous key (`rename_from`), optional fallback, optional parent
-   kind (components are keyed within their parent), plan label.
-2. **Read**: the run's state store (D10) loads the objects of the kind in
-   bulk: the managed ones for top-level kinds; for component kinds, all
-   components of the parents in scope (template-created components start
-   untagged and are adopted).
-3. **Match**: `matchObjects` assigns every declared object an ID or "new"
-   before the first write of the kind; duplicates and ambiguous fallbacks are
-   errors before anything is written.
-4. **Apply**: `ApplyByID` for matched objects, `CreateNew` for new ones.
-   `Apply` with a lookup is not used by reconcilers any more.
-5. **Result**: per kind, the matched IDs and the undeclared managed objects.
+- **G1 — No guessing.** A lookup that finds more than one object is an error
+  before anything is written for it (step 05).
+- **G2 — Stable identity.** An object is found by its natural key (D6), never
+  by a field that only places it. A declared object whose key did not change
+  is never created a second time.
+- **G3 — Bulk reads.** A run that changes nothing reads each kind in a bounded
+  number of listings, not one request per object (D11).
+- **G4 — Safe prune.** Only managed objects the run knows to be undeclared are
+  deleted (D9).
 
-Payload building stays per kind and explicit. Only identity, reading and
-writing are shared.
+Each kind gets the lightest mechanism that gives these guarantees. The classes:
 
-### D9 — Prune deletes what the match found undeclared
+| Class | Identity | Mechanism | Examples (final list from step 7) |
+|---|---|---|---|
+| **Movable** | natural key without placement, but today's lookup holds a placement field | `matchObjects` before the first write | devices, VMs, VLANs, IP ranges |
+| **Global key** | slug or name NetBox keeps unique | `Apply` by that key, answered from a bulk read | sites, roles, tags, tenants, platforms, manufacturers, device/module types, RIRs, VRFs, route targets, cluster types/groups, custom fields |
+| **Component** | name within its parent, unique in NetBox | per-parent bulk read, `Apply` by parent + name; template-created components adopted | interfaces, ports, bays, templates, power ports/outlets |
+| **Special** | decided per kind | per kind, documented | cables, interface addresses, MACs, services, modules, racks, clusters, prefixes, power feeds |
 
-`--prune` deletes, per kind, the managed objects the match reported as
-undeclared, in reverse dependency order. It no longer keeps its own record of
-what a run touched (`markSeen`/`seen`). A kind whose match did not cover every
-declaration (skipped objects, restricted run) prunes nothing, as today. The
-`Also` sweep for objects that can be nobody's (unterminated cables) stays.
+A kind moves to **Movable** only when its lookup can miss an existing object
+after a YAML edit. Nothing is put on `matchObjects` for uniformity's sake.
 
-### D10 — One state store per run
+### D9 — One record of what the run declared; prune and the report read it
 
-The run reads NetBox through one store: objects by kind, indexed by key and
-by ID, loaded in bulk, updated by every write the run makes. It replaces the
-component index, the device and address preloads and the `seen` record.
-Reference resolution (slug or name of a site, role, VRF … to its ID) reads
-from the same store where the kind is loaded and only falls back to a live
-lookup for objects the run does not manage.
+There is one per-run record of the managed objects that are declared: every
+apply marks its object, and the match marks the objects of declarations it
+skipped (unresolved references) so they are not mistaken for orphans.
+`--prune` deletes, per kind, managed objects outside that record, in reverse
+dependency order, and only for kinds whose run covered every declaration. The
+undeclared report of the Movable kinds reads the same record. There is no
+second bookkeeping. The `Also` sweep for objects that can be nobody's
+(unterminated cables) stays.
+
+### D10 — Reads go through as few caches as possible
+
+Today there are three: the reference cache (`CacheManager`), the component
+index with the device and address preloads, and the `seen` record. Each is
+kept only if it has a job no other one does; overlapping ones are merged.
+The decision is made from the inventory of step 7, not up front.
 
 ### D11 — Performance budget
 
@@ -158,11 +163,11 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | done |
 | 6 | Benchmark: request count and wall time of a full sync on a generated dataset, `main` vs. this branch (D11) | in progress |
 | 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target | in progress |
-| 8 | Kind and state store (D8, D10); the four matched kinds move onto them | open |
-| 9 | Prune from the match result (D9); remove `seen`/`markSeen` | open |
-| 10 | Every top-level kind on the pipeline (sites … custom fields, IPAM, clusters, types) | open |
-| 11 | Every component kind on the pipeline (templates, interfaces, ports, modules, addresses, MACs, services, power, cables) | open |
-| 12 | Remove the component index, preloads and the remaining `Apply`-with-lookup callers (D10) | open |
+| 8 | Classify every kind (D8) from the inventory; work orders for the kinds that miss a guarantee | open |
+| 9 | One record of what is declared; prune and the undeclared report read it (D9) | open |
+| 10 | Kinds that miss G2 (placement in the lookup) or G3 (per-object reads), one order per class | open |
+| 11 | Special kinds, one order each where needed | open |
+| 12 | Merge overlapping caches (D10) | open |
 | 13 | Remove the change-based sync (D3), measured against step 6 | open |
 | 14 | Review the peripheral commands (D5) | open |
 
