@@ -4,6 +4,7 @@ package reconciler
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -1941,13 +1942,19 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 	}
 	name := func(d *models.DeviceConfig) string { return d.Name }
 	previous := func(d *models.DeviceConfig) string { return d.RenameFrom }
+	secondary := newSecondaryMatch(deviceKind)
 	res, err := matchObjects(matchInput[*models.DeviceConfig]{
 		declared:  devices,
 		managed:   managed,
 		key:       name,
 		objectKey: objectName,
 		previous:  previous,
-		fallback:  dr.unmanagedDeviceAtSite,
+		fallbackUnclaimed: func(d *models.DeviceConfig, unclaimed []client.Object) (int, error) {
+			if id, err := dr.renamedDevice(d, unclaimed, secondary); id != 0 || err != nil {
+				return id, err
+			}
+			return dr.unmanagedDeviceAtSite(d)
+		},
 	})
 	if err != nil {
 		return err
@@ -1970,6 +1977,10 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 		switch {
 		case res.renamed[i]:
 			dr.logger.Info("  ⟳ Renaming device %s → %s (ID: %d)", device.RenameFrom, device.Name, id)
+		case res.adopted[i] && secondary.taken[id] != nil:
+			old, by := secondary.was(id)
+			dr.logger.Info("  ⟳ Device %s (ID: %d) is called %s in NetBox (found by its %s): renamed in NetBox, reverted",
+				device.Name, id, objectName(old), by)
 		case res.adopted[i]:
 			dr.logger.Debug("  Device %s (ID: %d) is not tagged %s yet; it is adopted", device.Name, id, constants.ManagedTagSlug)
 		case device.RenameFrom != "" && device.RenameFrom != device.Name && objectNamed(managed, device.RenameFrom) != nil:
@@ -2009,6 +2020,110 @@ func (dr *DeviceReconciler) managedDevices() ([]client.Object, error) {
 		return nil, fmt.Errorf("failed to list the devices tagged %s: %w", constants.ManagedTagSlug, err)
 	}
 	return managed, nil
+}
+
+// renamedDevice looks, for a device whose name and rename_from matched no
+// managed device, for the managed device no declaration claimed that is it
+// under another name: renamed in the NetBox GUI, or renamed in the YAML
+// without rename_from (D12 rule 2). It returns its ID, or 0 for none.
+//
+// Only what the YAML declares identifies it, tried in this order, and the
+// first that finds a device decides: the asset tag (NetBox keeps it
+// unique), then the serial, then the slot (site, rack, position and face).
+// A device found by its serial whose asset tag differs from a declared one
+// is another device, and so is one in the slot whose device type differs,
+// or whose serial or asset tag differs from a declared one: a device
+// swapped in the rack is a new device, not this one renamed.
+func (dr *DeviceReconciler) renamedDevice(device *models.DeviceConfig, unclaimed []client.Object, s *secondaryMatch) (int, error) {
+	differs := func(obj client.Object, field, declared string) bool {
+		have, _ := obj[field].(string)
+		return declared != "" && have != "" && have != declared
+	}
+	if device.AssetTag != "" {
+		var hits []client.Object
+		for _, obj := range unclaimed {
+			if tag, _ := obj["asset_tag"].(string); tag == device.AssetTag {
+				hits = append(hits, obj)
+			}
+		}
+		if len(hits) > 0 {
+			return s.pick(device.Name, "asset tag "+device.AssetTag, hits)
+		}
+	}
+	if device.Serial != "" {
+		var hits []client.Object
+		for _, obj := range unclaimed {
+			if serial, _ := obj["serial"].(string); serial == device.Serial && !differs(obj, "asset_tag", device.AssetTag) {
+				hits = append(hits, obj)
+			}
+		}
+		if len(hits) > 0 {
+			return s.pick(device.Name, "serial "+device.Serial, hits)
+		}
+	}
+	if device.RackSlug == "" || device.Position <= 0 || device.ParentDevice != "" {
+		return 0, nil
+	}
+	siteID, ok := dr.client.Cache().GetGlobalID("sites", device.SiteSlug)
+	if !ok || siteID == 0 {
+		return 0, nil
+	}
+	rackID, ok := dr.client.Cache().GetSiteID("racks", siteID, device.RackSlug)
+	if !ok || rackID == 0 {
+		return 0, nil
+	}
+	typeID, _ := dr.client.Cache().GetGlobalID("device_types", device.DeviceTypeSlug)
+	face := device.EffectiveFace()
+	var hits []client.Object
+	for _, obj := range unclaimed {
+		if utils.GetIDFromObject(obj["site"]) != siteID || utils.GetIDFromObject(obj["rack"]) != rackID ||
+			objectPosition(obj) != float64(device.Position) || choiceValue(obj["face"]) != face {
+			continue
+		}
+		var why string
+		switch {
+		case typeID == 0 || utils.GetIDFromObject(obj["device_type"]) != typeID:
+			why = "its device type is not " + device.DeviceTypeSlug
+		case differs(obj, "serial", device.Serial):
+			why = "its serial is not " + device.Serial
+		case differs(obj, "asset_tag", device.AssetTag):
+			why = "its asset tag is not " + device.AssetTag
+		}
+		if why != "" {
+			dr.logger.Warning("  ⚠ Device %s: the device %s tagged %s in its slot is not taken for it: %s, so it is another device",
+				device.Name, deviceKind.describe([]client.Object{obj}), constants.ManagedTagSlug, why)
+			continue
+		}
+		hits = append(hits, obj)
+	}
+	return s.pick(device.Name, fmt.Sprintf("slot (rack %s, position %d, %s)", device.RackSlug, device.Position, face), hits)
+}
+
+// objectPosition reads a device's rack position as NetBox renders it (a
+// decimal, 10.0 or "10.0"); 0 for none.
+func objectPosition(obj client.Object) float64 {
+	switch v := obj["position"].(type) {
+	case float64:
+		return v
+	case int:
+		return float64(v)
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err == nil {
+			return f
+		}
+	}
+	return 0
+}
+
+// choiceValue reads a NetBox choice field, rendered as {"value": ...} or as
+// the bare value.
+func choiceValue(v interface{}) string {
+	if m, ok := v.(map[string]interface{}); ok {
+		v = m["value"]
+	}
+	s, _ := v.(string)
+	return s
 }
 
 // unmanagedDeviceAtSite looks a device that no managed one matched up by name

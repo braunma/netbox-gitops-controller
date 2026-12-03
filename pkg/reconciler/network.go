@@ -443,14 +443,19 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 		}
 		return placements[index[vlan]].key(vlanVID(vlan.RenameFrom))
 	}
+	secondary := newSecondaryMatch(vlanKind)
 	res, err := matchObjects(matchInput[*models.VLAN]{
 		declared:  vlans,
 		managed:   managed,
 		key:       key,
 		objectKey: vlanObjectKey,
 		previous:  previous,
-		fallback: func(vlan *models.VLAN) (int, error) {
-			return nr.unmanagedVLAN(vlan, placements[index[vlan]], keys)
+		fallbackUnclaimed: func(vlan *models.VLAN, unclaimed []client.Object) (int, error) {
+			p := placements[index[vlan]]
+			if id, err := renamedVLAN(vlan, p, unclaimed, secondary); id != 0 || err != nil {
+				return id, err
+			}
+			return nr.unmanagedVLAN(vlan, p, keys)
 		},
 	})
 	if err != nil {
@@ -485,6 +490,10 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 		switch {
 		case res.renamed[i]:
 			nr.logger.Info("  ⟳ Changing the VID of VLAN %s from %s to %d (ID: %d)", vlan.Name, vlan.RenameFrom, vlan.VID, id)
+		case res.adopted[i] && secondary.taken[id] != nil:
+			old, by := secondary.was(id)
+			nr.logger.Info("  ⟳ VLAN %s (ID: %d) has VID %d in NetBox, not %d (found by its %s): renamed in NetBox, reverted",
+				vlan.Name, id, utils.GetIDFromObject(old["vid"]), vlan.VID, by)
 		case res.adopted[i]:
 			adopted[id] = true
 			nr.logger.Debug("  VLAN %s (ID: %d) is not tagged %s yet, or not under its key; it is adopted", vlan.Name, id, constants.ManagedTagSlug)
@@ -519,6 +528,41 @@ func (nr *NetworkReconciler) managedVLANs() ([]client.Object, error) {
 		return nil, fmt.Errorf("failed to list the VLANs tagged %s: %w", constants.ManagedTagSlug, err)
 	}
 	return managed, nil
+}
+
+// renamedVLAN looks, for a VLAN whose VID and rename_from matched no
+// managed VLAN, for the managed VLAN no declaration claimed that is it
+// under another VID: changed in the NetBox GUI, or in the YAML without
+// rename_from (D12 rule 2). A VLAN is identified so by its name within its
+// group, or within its site for a VLAN without a group, where NetBox keeps
+// it unique. It returns the VLAN's ID, or 0 for none. A site or group only
+// planned in this --dry-run holds no VLAN.
+func renamedVLAN(vlan *models.VLAN, p vlanPlacement, unclaimed []client.Object, s *secondaryMatch) (int, error) {
+	if vlan.Name == "" {
+		return 0, nil
+	}
+	var hits []client.Object
+	var where string
+	switch {
+	case p.hasGroup && p.groupID != 0:
+		where = "group " + vlan.GroupSlug
+		for _, obj := range unclaimed {
+			if objectName(obj) == vlan.Name && utils.GetIDFromObject(obj["group"]) == p.groupID {
+				hits = append(hits, obj)
+			}
+		}
+	case !p.hasGroup && p.hasSite && p.siteID != 0:
+		where = "site " + vlan.SiteSlug
+		for _, obj := range unclaimed {
+			if objectName(obj) == vlan.Name && utils.GetIDFromObject(obj["group"]) == 0 &&
+				utils.GetIDFromObject(obj["site"]) == p.siteID {
+				hits = append(hits, obj)
+			}
+		}
+	default:
+		return 0, nil
+	}
+	return s.pick(vlan.Name, "name "+vlan.Name+" in "+where, hits)
 }
 
 // unmanagedVLAN looks a VLAN that no managed one matched up as it always

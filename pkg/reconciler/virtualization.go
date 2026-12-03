@@ -432,14 +432,19 @@ func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements 
 		index[vm] = i
 	}
 	name := func(vm *models.VMConfig) string { return vm.Name }
+	secondary := newSecondaryMatch(vmKind)
 	res, err := matchObjects(matchInput[*models.VMConfig]{
 		declared:  vms,
 		managed:   managed,
 		key:       name,
 		objectKey: objectName,
 		previous:  func(vm *models.VMConfig) string { return vm.RenameFrom },
-		fallback: func(vm *models.VMConfig) (int, error) {
-			return vr.unmanagedVM(vm, placements[index[vm]])
+		fallbackUnclaimed: func(vm *models.VMConfig, unclaimed []client.Object) (int, error) {
+			p := placements[index[vm]]
+			if id, err := renamedVM(vm, p, unclaimed, secondary); id != 0 || err != nil {
+				return id, err
+			}
+			return vr.unmanagedVM(vm, p)
 		},
 	})
 	if err != nil {
@@ -466,6 +471,10 @@ func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements 
 		switch {
 		case res.renamed[i]:
 			vr.logger.Info("  ⟳ Renaming VM %s → %s (ID: %d)", vm.RenameFrom, vm.Name, id)
+		case res.adopted[i] && secondary.taken[id] != nil:
+			old, by := secondary.was(id)
+			vr.logger.Info("  ⟳ VM %s (ID: %d) is called %s in NetBox (found by its %s): renamed in NetBox, reverted",
+				vm.Name, id, objectName(old), by)
 		case res.adopted[i]:
 			vr.logger.Debug("  VM %s (ID: %d) is not tagged %s yet; it is adopted", vm.Name, id, constants.ManagedTagSlug)
 		case vm.RenameFrom != "" && vm.RenameFrom != vm.Name && objectNamed(managed, vm.RenameFrom) != nil:
@@ -497,6 +506,25 @@ func (vr *VirtualizationReconciler) managedVMs() ([]client.Object, error) {
 		return nil, fmt.Errorf("failed to list the VMs tagged %s: %w", constants.ManagedTagSlug, err)
 	}
 	return managed, nil
+}
+
+// renamedVM looks, for a VM whose name and rename_from matched no managed
+// VM, for the managed VM no declaration claimed that is it under another
+// name: renamed in the NetBox GUI, or renamed in the YAML without
+// rename_from (D12 rule 2). A VM is identified so only by the vmid the YAML
+// declares, within the cluster it declares: the hypervisor keeps a VMID
+// unique in its cluster, not beyond. It returns the VM's ID, or 0 for none.
+func renamedVM(vm *models.VMConfig, p vmPlacement, unclaimed []client.Object, s *secondaryMatch) (int, error) {
+	if vm.VMID <= 0 || !p.hasCluster || p.clusterID == 0 {
+		return 0, nil
+	}
+	var hits []client.Object
+	for _, obj := range unclaimed {
+		if utils.GetIDFromObject(obj["cluster"]) == p.clusterID && customFieldInt(obj, "vmid") == vm.VMID {
+			hits = append(hits, obj)
+		}
+	}
+	return s.pick(vm.Name, fmt.Sprintf("vmid %d in cluster %s", vm.VMID, vm.Cluster), hits)
 }
 
 // unmanagedVM looks a VM that no managed one matched up as it always was, by

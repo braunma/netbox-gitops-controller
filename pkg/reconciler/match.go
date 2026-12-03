@@ -4,6 +4,7 @@ package reconciler
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -302,6 +303,77 @@ func checkUnmanagedPrevious[T any](c *client.NetBoxClient, k matchKind, declared
 		return fmt.Errorf("%s; nothing was changed in the %s phase", strings.Join(problems, "\n"), k.label)
 	}
 	return nil
+}
+
+// secondaryMatch finds, for a declared object whose key and rename_from
+// missed, the one unclaimed managed object with the same secondary identity
+// (D12 rule 2): the object a key edit in the NetBox GUI, or a rename in the
+// YAML without rename_from, left under another key. It is the part of a
+// fallbackUnclaimed hook the device, VM and VLAN matches share, and it reads
+// nothing from NetBox: the candidates are the managed objects the match
+// already listed.
+type secondaryMatch struct {
+	kind matchKind
+	// takenBy names the declaration that took an object, by its ID, by the
+	// secondary identity it was found by, and taken holds the object as
+	// NetBox had it.
+	takenBy, by map[int]string
+	taken       map[int]client.Object
+}
+
+func newSecondaryMatch(k matchKind) *secondaryMatch {
+	return &secondaryMatch{kind: k, takenBy: map[int]string{}, by: map[int]string{}, taken: map[int]client.Object{}}
+}
+
+// pick returns the ID of the one object of hits, which have the secondary
+// identity by (e.g. "serial X") of the declared object name, or 0 for none.
+// Several hits, or an object an earlier declaration took, are an error: the
+// match cannot tell which is meant, so nothing is written in the phase.
+func (s *secondaryMatch) pick(name, by string, hits []client.Object) (int, error) {
+	k := s.kind
+	switch {
+	case len(hits) == 0:
+		return 0, nil
+	case len(hits) > 1:
+		return 0, fmt.Errorf("%s %s: %d %ss tagged %s that no declaration has under their %s have its %s (%s),"+
+			" so it is not clear which of them it is; nothing was changed in the %s phase. Delete the %ss that"+
+			" are not meant or remove their %s tag in NetBox",
+			k.label, name, len(hits), k.label, constants.ManagedTagSlug, k.noun(), by, k.describe(hits),
+			k.label, k.label, constants.ManagedTagSlug)
+	}
+	id := utils.GetIDFromObject(hits[0])
+	if other, ok := s.takenBy[id]; ok {
+		return 0, fmt.Errorf("%ss %s and %s both identify the %s %s tagged %s, which no declaration has under its %s,"+
+			" so it is not clear which of them it is; nothing was changed in the %s phase. Declare one of them"+
+			" under the %s's current %s first, or delete the %s or remove its %s tag in NetBox",
+			k.label, other+" (by "+s.by[id]+")", name+" (by "+by+")", k.label, k.describe(hits), constants.ManagedTagSlug, k.noun(),
+			k.label, k.label, k.noun(), k.label, constants.ManagedTagSlug)
+	}
+	s.takenBy[id], s.by[id], s.taken[id] = name, by, hits[0]
+	return id, nil
+}
+
+// was returns the object a declaration took by its secondary identity, as
+// NetBox held it before the run, and the identity it was found by; nil for
+// an object not taken this way.
+func (s *secondaryMatch) was(id int) (client.Object, string) { return s.taken[id], s.by[id] }
+
+// customFieldInt reads an integer custom field of a NetBox object; 0 when
+// it is not set.
+func customFieldInt(obj client.Object, field string) int {
+	cf, _ := obj["custom_fields"].(map[string]interface{})
+	switch v := cf[field].(type) {
+	case float64:
+		return int(v)
+	case int:
+		return v
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(v))
+		if err == nil {
+			return n
+		}
+	}
+	return 0
 }
 
 func objectName(obj client.Object) string {
