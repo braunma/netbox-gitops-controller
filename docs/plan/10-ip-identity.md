@@ -182,3 +182,30 @@ Gate: `make check` ok (gofmt, vet, SPDX, `-race` tests, ingest, yamlcheck),
   instructions excluded the shared instance.
 
 ## Review
+
+Architect, after c816e4f (merged with 09 without conflicts):
+
+- Target met: one key (VRF or global, host) for the three write sites via
+  `matchObjects`; writes through `ApplyByID`/`CreateNew`; primary released
+  before a move (`client.Update`, so `--dry-run` only logs and records it);
+  unresolved VRF skips and marks incomplete for addresses and prefixes.
+  Gate rerun on the merged branch: `make check` ✓, `make coverage` 75.5 % ✓,
+  `make build` ✓.
+- Open questions:
+  1. Predecessor restricted to the same matched device/VM (or no interface):
+     **accepted**. It keeps G1 without a dataset-wide record; VRF change plus
+     move in one edit creating a new address is acceptable and is revisited
+     with D9 (step 14), which provides that record.
+  2. Per-address host lookup when the table is not preloaded: accepted for
+     now; G3 for addresses is part of step 15 and measured against step 06.
+     `KeepAddresses` is a scope of the existing component index, not a second
+     mechanism; D10 decides in step 15.
+  3. No undeclared report for addresses: accepted until step 14.
+  4. Accepted.
+  5. OOB IP not released: accepted; the tool does not manage `oob_ip`.
+  6. Host-only `address` filter in the fake: accepted, NetBox filters an
+     address without a mask by host.
+- If the reassign fails after the release, the old parent is left without a
+  primary IP until the next run; the run fails visibly, so accepted.
+- Outstanding before "approved": `make e2e` and `tests/e2e/drift.sh` against a
+  real NetBox (together with 09).
