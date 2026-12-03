@@ -76,21 +76,35 @@ func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 	return nil
 }
 
-// ReconcileRacks reconciles rack definitions
+// ReconcileRacks reconciles rack definitions. Every declared rack, and every
+// feed its power block declares, is paired with the NetBox object it is
+// before the first rack is written (matchRacks, matchFeeds), so a rack moved
+// to another site or renamed is updated in place with its feeds, and one
+// that cannot be told apart stops the run while nothing has changed yet.
 func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 	fr.logger.Info("Reconciling %d racks...", len(racks))
 
+	placements := fr.resolveRackPlacements(racks)
+	matched, kept, err := fr.matchRacks(racks, placements)
+	if err != nil {
+		return err
+	}
+	release := fr.client.KeepObjects("dcim", "racks", kept)
+	defer release()
+	feeds, keptFeeds, err := fr.matchFeeds(racks, placements, matched)
+	if err != nil {
+		return err
+	}
+	releaseFeeds := fr.client.KeepObjects("dcim", "power-feeds", keptFeeds)
+	defer releaseFeeds()
+
 	panels := map[string]int{} // power panels applied in this run
-	for _, rack := range racks {
-		siteID, ok := resolveRef(fr.client, reference{
-			app: "dcim", endpoint: "sites", cacheKind: "sites",
-			value: rack.SiteSlug,
-			kind:  "Site", forKind: "rack", forName: rack.Name,
-			consumerApp: "dcim", consumerEndpoint: "racks",
-		})
-		if !ok {
+	for i, rack := range racks {
+		p := placements[i]
+		if !p.ok {
 			continue
 		}
+		siteID := p.siteID
 
 		payload := map[string]interface{}{
 			"name":   rack.Name,
@@ -109,6 +123,10 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 		}
 		setTenant(fr.client, payload, rack.Tenant, "rack", rack.Name)
 
+		// A rack matchRacks paired with one in NetBox is that one, at
+		// whatever site and under whatever name; any other is created
+		// without a second lookup, named in the plan by the lookup it always
+		// had. The match has settled rename_from.
 		rackID, err := ensure(fr.client, "dcim", "racks", ensureSpec{
 			subject: rack,
 			kind:    "rack",
@@ -117,10 +135,10 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 				"site_id": siteID,
 				"name":    rack.Name,
 			},
-			renameField: "name",
-			renameFrom:  nonEmpty(rack.RenameFrom),
-			payload:     payload,
-			tags:        rack.Tags,
+			matched: true,
+			id:      matched[i],
+			payload: payload,
+			tags:    rack.Tags,
 			// NetBox racks have no slug of their own — they are identified by
 			// name within a site — so the YAML slug exists only here. Register
 			// it (and the name) site-scoped, or a device's `rack` resolves
@@ -133,7 +151,7 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 		if err != nil {
 			return err
 		}
-		if err := fr.reconcileRackPower(rack, siteID, rackID, panels); err != nil {
+		if err := fr.reconcileRackPower(rack, siteID, rackID, feeds[i], panels); err != nil {
 			return err
 		}
 	}

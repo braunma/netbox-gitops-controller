@@ -22,7 +22,12 @@ const (
 // panels this run has applied already, by site and name, so the racks of a
 // site share one request. The site is keyed by its slug, not its ID: in a dry
 // run every new site has ID 0, and each still needs its own panel.
-func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, panels map[string]int) error {
+//
+// feedIDs holds, per declared feed, the feed matchFeeds found for it on the
+// rack (0, or a nil slice, for none): that one is updated by its ID, with its
+// new name and panel, so its cable stays. Any other is looked up by panel and
+// name, as before.
+func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, feedIDs []int, panels map[string]int) error {
 	p := rack.Power
 	if p == nil {
 		return nil
@@ -46,7 +51,7 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 		fr.logger.Debug("  %s: %d W per feed at %d V is %d A, which NetBox shows as %d W",
 			rack.Name, p.Watts, p.Voltage, amperage, p.FeedWatts())
 	}
-	for _, feed := range p.Feeds {
+	for i, feed := range p.Feeds {
 		name := models.FeedName(rack.Name, feed)
 		payload := map[string]interface{}{
 			"power_panel": panelID,
@@ -61,8 +66,14 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 		// goes back to what the YAML says once the field is removed.
 		payload["phase"] = p.FeedPhase()
 		payload["supply"] = p.FeedSupply()
-		if _, err := fr.client.Apply("dcim", "power-feeds",
-			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {
+		var err error
+		if i < len(feedIDs) && feedIDs[i] > 0 {
+			_, err = fr.client.ApplyByID("dcim", "power-feeds", feedIDs[i], "", payload)
+		} else {
+			_, err = fr.client.Apply("dcim", "power-feeds",
+				map[string]interface{}{"power_panel_id": panelID, "name": name}, payload)
+		}
+		if err != nil {
 			return fmt.Errorf("failed to reconcile power feed %s: %w", name, err)
 		}
 	}

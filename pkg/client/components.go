@@ -375,14 +375,28 @@ func (c *NetBoxClient) PreloadedAddresses(vrf interface{}) ([]Object, bool) {
 // address by its ID does not read it a second time. It answers no other
 // lookup. The returned function drops them.
 func (c *NetBoxClient) KeepAddresses(objs []Object) (release func()) {
-	c.components.put("ipam", "ip-addresses", "", keptAddresses, "address", objs)
-	c.components.answerByID("ipam", "ip-addresses", "", keptAddresses)
-	return func() { c.components.release("ipam", "ip-addresses", "", keptAddresses) }
+	return c.keep("ipam", "ip-addresses", "address", objs)
 }
 
-// keptAddresses names the snapshot of KeepAddresses. No lookup carries the
-// empty filter key it is stored under, so it answers by ID only.
-const keptAddresses = "kept"
+// KeepObjects is KeepAddresses for the named objects of another endpoint
+// (the racks and power feeds a rack match read): Apply answers the {"id": N}
+// lookups of applying one of them by its ID from these objects, until the
+// run writes to it, and no other lookup. The returned function drops them.
+func (c *NetBoxClient) KeepObjects(app, endpoint string, objs []Object) (release func()) {
+	return c.keep(app, endpoint, "name", objs)
+}
+
+// keep stores objs as a snapshot that answers by ID only; field is what the
+// objects are indexed by, which no lookup of this snapshot uses.
+func (c *NetBoxClient) keep(app, endpoint, field string, objs []Object) (release func()) {
+	c.components.put(app, endpoint, "", keptObjects, field, objs)
+	c.components.answerByID(app, endpoint, "", keptObjects)
+	return func() { c.components.release(app, endpoint, "", keptObjects) }
+}
+
+// keptObjects names the snapshot of KeepAddresses and KeepObjects. No lookup
+// carries the empty filter key it is stored under, so it answers by ID only.
+const keptObjects = "kept"
 
 // PreloadDevices lists every device once and lets Apply and FindComponent
 // answer the device lookups of a run from the result: by name alone, as the
