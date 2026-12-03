@@ -92,13 +92,22 @@ Each kind gets the lightest mechanism that gives these guarantees. The classes:
 
 | Class | Identity | Mechanism | Examples (final list from step 7) |
 |---|---|---|---|
-| **Movable** | natural key without placement, but today's lookup holds a placement field | `matchObjects` before the first write | devices, VMs, VLANs, IP ranges |
+| **Movable** | natural key without placement, but today's lookup holds a placement field or an attribute | `matchObjects` before the first write | devices, VMs, VLANs, IP ranges, IP addresses (interface and standalone) |
 | **Global key** | slug or name NetBox keeps unique | `Apply` by that key, answered from a bulk read | sites, roles, tags, tenants, platforms, manufacturers, device/module types, RIRs, VRFs, route targets, cluster types/groups, custom fields |
 | **Component** | name within its parent, unique in NetBox | per-parent bulk read, `Apply` by parent + name; template-created components adopted | interfaces, ports, bays, templates, power ports/outlets |
-| **Special** | decided per kind | per kind, documented | cables, interface addresses, MACs, services, modules, racks, clusters, prefixes, power feeds |
+| **Special** | decided per kind | per kind, documented | cables, MACs, services, modules, racks, clusters, prefixes, power feeds |
 
 A kind moves to **Movable** only when its lookup can miss an existing object
 after a YAML edit. Nothing is put on `matchObjects` for uniformity's sake.
+
+**IP addresses** are Movable. Their key is the host address plus the VRF; the
+mask is an attribute (today's lookup holds the mask, so a changed mask
+creates a second address). Moving to another interface, device or VM changes
+only the assignment, which is payload; a primary IP is released on its old
+device or VM before it is reassigned, because NetBox refuses to reassign a
+primary IP. A changed VRF is found through the fallback, as for IP ranges:
+the one unclaimed managed address with the same host in another VRF is the
+predecessor; more than one is an error before any write.
 
 ### D9 — One record of what the run declared; prune and the report read it
 
