@@ -30,4 +30,10 @@ Each file here is one step of the plan in [`../ARCHITECTURE.md`](../ARCHITECTURE
   merging yourself.
 - Do not change existing tests to make them pass, unless the order says so;
   report it instead.
+- **Nothing the tool could do before may be lost, and nothing may get
+  slower.** Every behaviour of `main` stays (commands, flags, adoption of
+  hand-made objects, dry-run, drift, prune) unless the order removes it
+  explicitly. A run that changes nothing must not make more requests than
+  before; a new fallback may only cost requests when the primary lookup
+  misses. The architect checks this with `make bench` against step 06.
 - Commit on the branch the order names. Do not push, do not open a PR.
