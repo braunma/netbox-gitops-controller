@@ -359,6 +359,8 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		return ipKind.fallbackID(d.address, where, free)
 	}
 	res, err := matchObjects(matchInput[*ipDecl]{
+		record:            c,
+		kind:              ipKind,
 		declared:          active,
 		managed:           managed,
 		key:               func(d *ipDecl) string { return p.matches[index[d]].key },
@@ -397,6 +399,17 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 	}
 	p.release = c.KeepAddresses(all)
 	return p, nil
+}
+
+// ReportUndeclaredAddresses lists the managed IP addresses that the address
+// matches of the run were given and that no phase declared. An address is
+// declared in three phases (network, devices, virtualization), so call it
+// only after all three ran, in a run that reconciles every declaration. The
+// matches read the addresses of the declared hosts only (by host, or from a
+// preloaded routing table), so a managed address whose host nothing declares
+// is not named here; --prune lists and deletes it.
+func ReportUndeclaredAddresses(c *client.NetBoxClient) {
+	ipKind.reportUndeclared(c)
 }
 
 func placementOfVRF(vrf string) string {

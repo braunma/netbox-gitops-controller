@@ -460,7 +460,6 @@ func (cr *CableReconciler) createCable(aEnd, bEnd *CableEndpoint, link *models.L
 	if err != nil {
 		return err
 	}
-	cr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
 	// Both ports now carry the new cable, whatever the response holds.
 	cr.byTerm[aEnd.term()] = created
 	cr.byTerm[bEnd.term()] = created

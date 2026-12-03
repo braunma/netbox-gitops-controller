@@ -445,6 +445,8 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 	}
 	secondary := newSecondaryMatch(vlanKind)
 	res, err := matchObjects(matchInput[*models.VLAN]{
+		record:    nr.client,
+		kind:      vlanKind,
 		declared:  vlans,
 		managed:   managed,
 		key:       key,
@@ -481,7 +483,6 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 	for _, obj := range managed {
 		byKey[vlanObjectKey(obj)] = true
 	}
-	adopted := make(map[int]bool)
 	for i, vlan := range vlans {
 		id := res.ids[i]
 		if id <= 0 {
@@ -495,7 +496,6 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 			nr.logger.Info("  ⟳ VLAN %s (ID: %d) has VID %d in NetBox, not %d (found by its %s): renamed in NetBox, reverted",
 				vlan.Name, id, utils.GetIDFromObject(old["vid"]), vlan.VID, by)
 		case res.adopted[i]:
-			adopted[id] = true
 			nr.logger.Debug("  VLAN %s (ID: %d) is not tagged %s yet, or not under its key; it is adopted", vlan.Name, id, constants.ManagedTagSlug)
 		case previous(vlan) != "" && previous(vlan) != key(vlan) && byKey[previous(vlan)]:
 			nr.logger.Warning("  ⚠ VLAN %s declares rename_from %s, but managed VLANs exist under both VIDs;"+
@@ -505,14 +505,8 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 
 	if nr.reportUndeclared {
 		// A managed VLAN the fallback found (one that gains a group) is
-		// declared, under a key it does not have yet.
-		var undeclared []client.Object
-		for _, obj := range res.undeclared {
-			if !adopted[utils.GetIDFromObject(obj)] {
-				undeclared = append(undeclared, obj)
-			}
-		}
-		vlanKind.logUndeclared(nr.logger, undeclared)
+		// declared, under a key it does not have yet: the match recorded it.
+		vlanKind.reportUndeclared(nr.client)
 	}
 	return res.ids, nil
 }
@@ -880,11 +874,9 @@ func (nr *NetworkReconciler) routeTargetIDs(vrf string, names []string) ([]int, 
 // ipamRoleID resolves an IPAM role (ipam/roles) by slug, or by name, for a
 // VLAN, prefix or IP range. NetBox takes it as an ID; the slug sent as it was
 // is a 400 that stopped the whole sync. On a miss the object is skipped with
-// a warning and its endpoint kept out of pruning.
-//
-// The client's reference bookkeeping reads a payload's "role" as a device
-// role; at worst that keeps one orphaned device role of the same ID from
-// being pruned in this run.
+// a warning and its endpoint kept out of pruning. The client's reference
+// table reads the "role" of these kinds as an IPAM role, so prune keeps the
+// role it points at.
 func (nr *NetworkReconciler) ipamRoleID(role, forKind, forName, consumer string) (int, bool) {
 	return resolveRef(nr.client, reference{
 		app: "ipam", endpoint: "roles", cacheKind: "ipam_roles", value: role,
@@ -1330,6 +1322,8 @@ func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements 
 		return rangeKind.fallbackID(rangeName(r), "in its VRF", found)
 	}
 	res, err := matchObjects(matchInput[*models.IPRange]{
+		record:            nr.client,
+		kind:              rangeKind,
 		declared:          ranges,
 		managed:           managed,
 		key:               key,
@@ -1355,7 +1349,7 @@ func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements 
 		}
 	}
 	if nr.reportUndeclared {
-		rangeKind.logUndeclared(nr.logger, res.undeclared)
+		rangeKind.reportUndeclared(nr.client)
 	}
 	return res.ids, nil
 }

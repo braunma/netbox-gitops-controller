@@ -186,6 +186,8 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 		return id, err
 	}
 	res, err := matchObjects(matchInput[*models.Rack]{
+		record:            fr.client,
+		kind:              rackKind,
 		declared:          racks,
 		managed:           managed,
 		key:               key,
@@ -236,6 +238,10 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 			fr.logger.Warning("  ⚠ rack %s declares rename_from %s, but managed racks exist under both names at site %s;"+
 				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", r.Name, r.RenameFrom, r.SiteSlug)
 		}
+	}
+
+	if fr.reportUndeclared {
+		rackKind.reportUndeclared(fr.client)
 	}
 
 	kept := append([]client.Object(nil), managed...)
@@ -320,6 +326,8 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		}
 		rack := r
 		in := matchInput[string]{
+			record:    fr.client,
+			kind:      feedKind,
 			declared:  r.Power.Feeds,
 			managed:   managed,
 			key:       func(feed string) string { return models.FeedName(rack.Name, feed) },

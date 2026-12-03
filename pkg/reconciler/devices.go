@@ -304,6 +304,30 @@ func (dr *DeviceReconciler) protectSkippedDevice(device *models.DeviceConfig) {
 				}
 			}
 		}
+		dr.protectSkippedServices(device, id)
+	}
+}
+
+// protectSkippedServices keeps prune off the services of a device this run
+// skips: they are declarations skipped before they could be written. Only a
+// device that declares services is looked at; where the list fails, the
+// services endpoint is left out of prune altogether.
+func (dr *DeviceReconciler) protectSkippedServices(device *models.DeviceConfig, id int) {
+	if len(device.Services) == 0 {
+		return
+	}
+	filter := map[string]interface{}{"device_id": id}
+	if dr.client.UsesServiceParent() {
+		filter = map[string]interface{}{"parent_object_type": "dcim.device", "parent_object_id": id}
+	}
+	objs, err := dr.client.Filter("ipam", "services", filter)
+	if err != nil {
+		dr.logger.Warning("Could not list services of skipped device %s to keep them from prune: %v", device.Name, err)
+		dr.client.MarkReconcileIncomplete("ipam", "services")
+		return
+	}
+	for _, obj := range objs {
+		dr.client.MarkSeen("ipam", "services", utils.GetIDFromObject(obj))
 	}
 }
 
@@ -1944,6 +1968,8 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 	previous := func(d *models.DeviceConfig) string { return d.RenameFrom }
 	secondary := newSecondaryMatch(deviceKind)
 	res, err := matchObjects(matchInput[*models.DeviceConfig]{
+		record:    dr.client,
+		kind:      deviceKind,
 		declared:  devices,
 		managed:   managed,
 		key:       name,
@@ -1993,7 +2019,7 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 	}
 
 	if dr.reportUndeclared {
-		deviceKind.logUndeclared(dr.logger, res.undeclared)
+		deviceKind.reportUndeclared(dr.client)
 	}
 	return nil
 }

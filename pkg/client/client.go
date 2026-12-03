@@ -14,7 +14,6 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
 
@@ -42,19 +41,9 @@ type NetBoxClient struct {
 	// CheckVersion. The zero value means "not determined".
 	version NetBoxVersion
 
-	// seen records the IDs of objects reconciled this run, keyed by
-	// "app/endpoint". Prune uses it to tell declared objects apart from
-	// orphans. incomplete marks endpoints where a declared object was
-	// skipped (e.g. a missing dependency); Prune leaves those endpoints
-	// alone so a transient skip never deletes a managed object. Both are
-	// guarded by seenMu.
-	seenMu     sync.Mutex
-	seen       map[string]map[int]bool
-	incomplete map[string]bool
-	// referenced records objects that something reconciled this run points at,
-	// keyed by "app/endpoint". Prune refuses to delete them: an object still in
-	// use is not an orphan, whatever the YAML no longer says about it.
-	referenced map[string]map[int]bool
+	// record is the run's one record of what it declared, skipped and
+	// referenced (D9); Prune and the undeclared report read it.
+	record runRecord
 	// schemas memoises the OPTIONS response of each endpoint, so live
 	// validation asks the server what it accepts once rather than per object.
 	schemas schemaCache
@@ -444,14 +433,19 @@ func (c *NetBoxClient) Filter(app, endpoint string, filters map[string]interface
 	return c.List(path, filters)
 }
 
-// Create creates a new object
+// Create creates a new object. The created object is recorded as declared
+// (D9): the reconcilers create with it only objects the YAML owns (cables,
+// bays, power ports), so prune never takes one the run made. What the
+// payload points at is recorded as referenced, as for Apply.
 func (c *NetBoxClient) Create(app, endpoint string, data map[string]interface{}) (Object, error) {
+	c.markReferenced(app, endpoint, data)
 	obj, err := c.create(app, endpoint, data)
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionCreate, App: app, Endpoint: endpoint,
 			Object: objectLabel(data), Fields: data,
 		})
+		c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
 	}
 	return obj, err
 }
@@ -465,8 +459,14 @@ func (c *NetBoxClient) create(app, endpoint string, data map[string]interface{})
 	return c.Request("POST", path, data)
 }
 
-// Update updates an existing object
+// Update updates an existing object. What the payload points at is recorded
+// as referenced, whether or not the updated object is declared: a link the
+// run writes must not lose its target to prune. The updated object itself is
+// not recorded as declared: Update also writes objects the YAML no longer
+// declares (a primary IP released on the device it moves away from), and
+// those stay prunable.
 func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]interface{}) error {
+	c.markReferenced(app, endpoint, data)
 	err := c.update(app, endpoint, id, data)
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
@@ -540,13 +540,13 @@ func (c *NetBoxClient) ApplyByID(app, endpoint string, id int, label string, pay
 // land on an object another declaration owns. lookup is not sent; it names
 // the object in the log and the plan exactly as Apply's create would.
 func (c *NetBoxClient) CreateNew(app, endpoint string, lookup, payload map[string]interface{}) (Object, error) {
-	payload = c.prepare(endpoint, lookup, payload)
+	payload = c.prepare(app, endpoint, lookup, payload)
 	return c.createRecorded(app, endpoint, lookup, payload, c.recordLabel(lookup, payload))
 }
 
 // prepare is what every write of Apply and CreateNew does to the payload
 // first: the managed tag, trimmed strings, and the references it carries.
-func (c *NetBoxClient) prepare(endpoint string, lookup, payload map[string]interface{}) map[string]interface{} {
+func (c *NetBoxClient) prepare(app, endpoint string, lookup, payload map[string]interface{}) map[string]interface{} {
 	// Inject managed tag, except on endpoints whose objects are not taggable
 	// (NetBox would reject an unknown `tags` field).
 	if !constants.UntaggableEndpoints[endpoint] {
@@ -556,7 +556,7 @@ func (c *NetBoxClient) prepare(endpoint string, lookup, payload map[string]inter
 	payload = trimStringValues(payload)
 
 	c.logger.Debug("  → Applying %s with lookup: %v", endpoint, lookup)
-	c.markReferenced(payload)
+	c.markReferenced(app, endpoint, payload)
 	return payload
 }
 
@@ -579,7 +579,7 @@ func (c *NetBoxClient) createRecorded(app, endpoint string, lookup, payload map[
 
 // apply is Apply with an optional label ("" for recordLabel) and fallback.
 func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]interface{}, label string, fallback Fallback) (Object, error) {
-	payload = c.prepare(endpoint, lookup, payload)
+	payload = c.prepare(app, endpoint, lookup, payload)
 	if label == "" {
 		label = c.recordLabel(lookup, payload)
 	}
@@ -783,114 +783,6 @@ func unresolvedReference(lookup map[string]interface{}) (string, bool) {
 		}
 	}
 	return "", false
-}
-
-// referenceFieldEndpoints maps the payload fields that carry an object
-// reference to the endpoint that object lives at. Only unambiguous fields are
-// listed: mis-attributing a reference would make Prune skip a genuine orphan,
-// which is worse than missing one and letting NetBox's own foreign-key check
-// catch it. Fields whose target depends on context ("group", "parent") are
-// deliberately absent.
-var referenceFieldEndpoints = map[string]string{
-	"site":            "dcim/sites",
-	"rack":            "dcim/racks",
-	"device":          "dcim/devices",
-	"device_type":     "dcim/device-types",
-	"module_type":     "dcim/module-types",
-	"platform":        "dcim/platforms",
-	"manufacturer":    "dcim/manufacturers",
-	"role":            "dcim/device-roles",
-	"tenant":          "tenancy/tenants",
-	"vrf":             "ipam/vrfs",
-	"vlan":            "ipam/vlans",
-	"untagged_vlan":   "ipam/vlans",
-	"tagged_vlans":    "ipam/vlans",
-	"cluster":         "virtualization/clusters",
-	"virtual_machine": "virtualization/virtual-machines",
-	"lag":             "dcim/interfaces",
-	"rear_port":       "dcim/rear-ports",
-	"rir":             "ipam/rirs",
-	"import_targets":  "ipam/route-targets",
-	"export_targets":  "ipam/route-targets",
-	"sites":           "dcim/sites",
-	"ipaddresses":     "ipam/ip-addresses",
-}
-
-// markReferenced records every object reference carried by an outgoing
-// payload. A string value is ignored: some fields (a prefix's `role`) are sent
-// as a name rather than an ID.
-func (c *NetBoxClient) markReferenced(payload map[string]interface{}) {
-	for key, value := range payload {
-		endpoint, ok := referenceFieldEndpoints[key]
-		if !ok {
-			continue
-		}
-		for _, id := range referenceIDs(value) {
-			c.markReferencedID(endpoint, id)
-		}
-	}
-
-	// rear_ports (NetBox 4.5 front port terminations) nests its references one
-	// level down, as {position, rear_port, rear_port_position}.
-	if mappings, ok := payload["rear_ports"].([]interface{}); ok {
-		for _, m := range mappings {
-			entry, ok := m.(map[string]interface{})
-			if !ok {
-				continue
-			}
-			for _, id := range referenceIDs(entry["rear_port"]) {
-				c.markReferencedID("dcim/rear-ports", id)
-			}
-		}
-	}
-}
-
-// referenceIDs extracts the object IDs a payload value refers to, covering the
-// scalar and list forms the reconcilers send.
-func referenceIDs(value interface{}) []int {
-	switch v := value.(type) {
-	case int:
-		if v > 0 {
-			return []int{v}
-		}
-	case []int:
-		out := make([]int, 0, len(v))
-		for _, id := range v {
-			if id > 0 {
-				out = append(out, id)
-			}
-		}
-		return out
-	case []interface{}:
-		out := make([]int, 0, len(v))
-		for _, item := range v {
-			if id := utils.GetIDFromObject(item); id > 0 {
-				out = append(out, id)
-			}
-		}
-		return out
-	}
-	return nil
-}
-
-func (c *NetBoxClient) markReferencedID(endpoint string, id int) {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	if c.referenced == nil {
-		c.referenced = make(map[string]map[int]bool)
-	}
-	if c.referenced[endpoint] == nil {
-		c.referenced[endpoint] = make(map[int]bool)
-	}
-	c.referenced[endpoint][id] = true
-}
-
-// isReferenced reports whether something reconciled this run points at the
-// given object.
-func (c *NetBoxClient) isReferenced(app, endpoint string, id int) bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return c.referenced[app+"/"+endpoint][id]
 }
 
 // formatLookup formats lookup criteria for display
@@ -1404,19 +1296,6 @@ func (c *NetBoxClient) Recorder() *ChangeRecorder {
 	return c.recorder
 }
 
-// MarkSeen records an object the run reconciled by a path other than Apply
-// (a cable found or created by the cable reconciler), so Prune leaves it.
-func (c *NetBoxClient) MarkSeen(app, endpoint string, id int) {
-	c.markSeen(app, endpoint, id)
-}
-
-// IsSeen reports whether the run has already reconciled this object.
-func (c *NetBoxClient) IsSeen(app, endpoint string, id int) bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return c.seen[app+"/"+endpoint][id]
-}
-
 // EnsureManagedTag adds the managed tag to a fetched object that lacks it and
 // keeps the tags it has. It is for objects the controller manages without
 // declaring them one by one: NetBox creates a device's components from the
@@ -1432,57 +1311,6 @@ func (c *NetBoxClient) EnsureManagedTag(app, endpoint string, obj Object) (tagge
 		return false, err
 	}
 	return true, nil
-}
-
-// markSeen records that the object with the given ID at app/endpoint was
-// reconciled during this run, so Prune will not delete it as an orphan.
-// Zero IDs (e.g. dry-run creates) are ignored.
-func (c *NetBoxClient) markSeen(app, endpoint string, id int) {
-	if id == 0 {
-		return
-	}
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	if c.seen == nil {
-		c.seen = make(map[string]map[int]bool)
-	}
-	key := app + "/" + endpoint
-	if c.seen[key] == nil {
-		c.seen[key] = make(map[int]bool)
-	}
-	c.seen[key][id] = true
-}
-
-// seenIDs returns the set of object IDs reconciled at app/endpoint this run.
-// The returned map must not be mutated; it is safe to read after the
-// reconciliation phases complete, since Prune runs once no further objects
-// are applied.
-func (c *NetBoxClient) seenIDs(app, endpoint string) map[int]bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return c.seen[app+"/"+endpoint]
-}
-
-// MarkReconcileIncomplete records that reconciliation could not fully process
-// the given endpoint this run — for example an object declared in YAML was
-// skipped because a dependency was missing. Prune leaves such endpoints
-// untouched: a skipped object is not marked seen and would otherwise look
-// like an orphan, so pruning it would delete a declared object.
-func (c *NetBoxClient) MarkReconcileIncomplete(app, endpoint string) {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	if c.incomplete == nil {
-		c.incomplete = make(map[string]bool)
-	}
-	c.incomplete[app+"/"+endpoint] = true
-}
-
-// reconcileIncomplete reports whether MarkReconcileIncomplete was called for
-// the given endpoint this run.
-func (c *NetBoxClient) reconcileIncomplete(app, endpoint string) bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return c.incomplete[app+"/"+endpoint]
 }
 
 // SetDryRun sets the dry-run mode

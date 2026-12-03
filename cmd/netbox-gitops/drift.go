@@ -306,11 +306,14 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 	if err != nil {
 		return nil, err
 	}
+	runFoundationQuietly := func(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+		return runFoundation(c, ds, false, logger)
+	}
 	runNetworkQuietly := func(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
 		return runNetwork(c, ds, false, logger)
 	}
 	for _, run := range []func(*client.NetBoxClient, loader.Dataset, *utils.Logger) error{
-		runFoundation, runNetworkQuietly, runDeviceTypes,
+		runFoundationQuietly, runNetworkQuietly, runDeviceTypes,
 	} {
 		if err := run(c, *ds, logger); err != nil {
 			return nil, err

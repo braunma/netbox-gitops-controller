@@ -231,7 +231,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 1: Foundation")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runFoundation(c, ds, logger); err != nil {
+		if err := runFoundation(c, ds, scope.reportsUndeclared(), logger); err != nil {
 			return err
 		}
 	} else {
@@ -297,6 +297,12 @@ func runSync(cmd *cobra.Command, args []string) error {
 		for _, dc := range laterClusters {
 			logger.Warning("Cluster %s of device %s was not assigned: it did not exist yet or is still at another site, and phase 4 creates and moves the clusters", dc.Cluster, dc.Device)
 		}
+	}
+
+	// An IP address is declared in three phases; only when all three ran over
+	// every declaration is one none of them matched undeclared.
+	if scope.reportsUndeclared() && phases["network"] && phases["devices"] && phases["virtualization"] {
+		reconciler.ReportUndeclaredAddresses(c)
 	}
 
 	// =========================================================================
@@ -369,8 +375,12 @@ func runSync(cmd *cobra.Command, args []string) error {
 }
 
 // runFoundation reconciles tags, roles, sites and racks.
-func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+//
+// reportUndeclared lists the managed racks the YAML does not declare; only a
+// run that reconciles every declared rack may say that.
+func runFoundation(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) error {
 	foundationReconciler := reconciler.NewFoundationReconciler(c)
+	foundationReconciler.ReportUndeclared(reportUndeclared)
 
 	if err := foundationReconciler.ReconcileTags(ds.Tags); err != nil {
 		logger.Error("Failed to reconcile tags", err)
