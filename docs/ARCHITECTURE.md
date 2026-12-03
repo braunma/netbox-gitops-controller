@@ -243,8 +243,11 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | in progress |
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | in progress |
 | 14b | D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list | open |
-| 15 | G-PERF and caches (D10, D11), ordered by the benchmark | open |
-| 16 | Remove the change-based sync (D3), measured against step 6 | open |
+| 15a | Consolidation: one write path in the client, one snapshot helper, dead code removed | open |
+| 15b | Per-kind match code reduced to key and fallback functions (D1) | open |
+| 15c | Bulk reads instead of per-object reads, ordered by the benchmark (D11); target: converged full run of the large dataset far below 3,376 requests / 10 min | open |
+| 15d | Caches merged (D10) | open |
+| 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (today 10 min vs. 4 s); otherwise it stays | open |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
 
 Each step gets its work order when the previous one is approved, so it can
