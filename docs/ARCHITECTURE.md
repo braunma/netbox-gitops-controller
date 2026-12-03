@@ -147,6 +147,33 @@ step that touches reading is measured against the benchmark of step 06
 (request count and wall time on a generated dataset against a real NetBox)
 and must not be slower than the step before.
 
+### D12 — Edits made in the NetBox GUI
+
+People edit managed objects in the NetBox GUI; `drift` exists to find those
+edits and take them into the YAML. The rules:
+
+1. **The YAML wins.** A full sync reverts a GUI edit of a managed object's
+   attributes, recreates a managed object deleted in the GUI, and adopts an
+   object whose tag was removed (it is found again by its key).
+2. **A GUI edit of a key field must not lead to a second object.** After the
+   key misses, the kind's fallback looks for exactly one *unclaimed* managed
+   object with the same **secondary identity**, and that one is updated back
+   to the YAML. More than one candidate is an error before any write.
+   Secondary identities (only fields NetBox keeps unique, or that pin an
+   object physically, and only when the YAML declares them):
+   - device: asset tag; else serial; else site + rack + position + face
+   - VM: the `vmid` custom field within its cluster
+   - VLAN: name within its group (or site without a group)
+   - IP address: host address (another VRF or mask, see D8)
+   - IP range: overlapping addresses (step 04)
+   - slug-keyed kinds: the name, and the other way round (G-GK)
+   Kinds without a secondary identity are created again; `drift` reports the
+   pair as "renamed in NetBox" before anyone applies.
+3. **`drift` and the sync decide alike.** `drift` plans a full sync
+   (`planFullSync`) and reads its records, so every change to the match is a
+   change to drift. Every step that touches identity is checked with
+   `tests/e2e/drift.sh` as well as `make e2e`.
+
 ### D2 — Rollout one type at a time
 
 Each type is a separate step with its own merge request, so a failure stays
@@ -183,14 +210,17 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | done |
 | 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | done |
 | 6 | Benchmark: request count and wall time of a full sync on a generated dataset, `main` vs. this branch (D11) | in progress |
-| 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target | in progress |
-| 8 | Classify every kind (D8) from the inventory; work orders for the kinds that miss a guarantee | open |
-| 9 | One record of what is declared; prune and the undeclared report read it (D9) | open |
-| 10 | Kinds that miss G2 (placement in the lookup) or G3 (per-object reads), one order per class | open |
-| 11 | Special kinds, one order each where needed | open |
-| 12 | Merge overlapping caches (D10) | open |
-| 13 | Remove the change-based sync (D3), measured against step 6 | open |
-| 14 | Review the peripheral commands (D5) | open |
+| 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target (summarised in step 8) | done |
+| 8 | [Classify every kind on both axes, YAML and GUI edits (D8, D12)](plan/08-classification.md) | done |
+| 9 | G-CABLE: cables keyed by typed terminations | open |
+| 10 | G-IP + G-PFX: IP addresses Movable (host + VRF), primary released before reassign; unresolved VRF skips | open |
+| 11 | G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug | open |
+| 12 | G-RACK: racks, power panels and feeds follow a rack's move and rename | open |
+| 13 | G-GUI-1: secondary identities for devices, VMs, VLANs (D12) | open |
+| 14 | G-PRUNE: one record of what is declared (D9) | open |
+| 15 | G-PERF and caches (D10, D11), ordered by the benchmark | open |
+| 16 | Remove the change-based sync (D3), measured against step 6 | open |
+| 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
 
 Each step gets its work order when the previous one is approved, so it can
 use what the previous step showed. Steps 6 and 7 are research and run in
@@ -216,4 +246,5 @@ whereas a VM's cluster is only where it runs.
 
 Besides the merge gate, every approved step from 05 on has passed `make e2e`
 (all eight suites) against a throwaway NetBox provisioned with
-`tests/e2e/provision-local.sh`.
+`tests/e2e/provision-local.sh`. From step 9 on, `tests/e2e/drift.sh` is part
+of that check (D12).
