@@ -182,3 +182,24 @@ Gate: `make check` ok (gofmt, vet, SPDX, `-race` tests, ingest, yamlcheck),
   excludes the shared instance.
 
 ## Review
+
+Architect, after 4b64846:
+
+- Target met: one secondary lookup in `ensure()`, answered from the primary
+  lookup's own result (`ApplyWith` + `Fallback`), so a converged run sends no
+  extra request. Ten slug kinds wired; VLAN groups by scope + slug. Gate
+  rerun: `make check` ✓, `make coverage` 75.7 % ✓, `make build` ✓.
+- Open questions:
+  1. Untagged name match → error: **accepted**. Today that create fails on
+     NetBox's unique name as well, so nothing is lost; the error must name
+     the object and suggest `rename_from` (it does).
+  2. `rename_from` counts as declared: accepted.
+  3. `ApplyWith` in `pkg/client`: accepted. The client now has `Apply`,
+     `ApplyByID`, `CreateNew`, `ApplyWith`; step 15 consolidates them into
+     one entry point (D10).
+  4. Scope filtered in code, other-scope group taken when unclaimed:
+     accepted, it keeps a group's site move working. Verified by `make e2e`.
+  5. Accepted (rare, dry-run only, stops instead of guessing).
+  6. Noted for step 15; module types stay ~ (matrix).
+- Outstanding before "approved": `make e2e`, `tests/e2e/drift.sh`, `make bench`
+  against a real NetBox, together with 09 and 10.
