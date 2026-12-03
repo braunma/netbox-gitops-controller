@@ -17,6 +17,13 @@ Each file here is one step of the plan in [`../ARCHITECTURE.md`](../ARCHITECTURE
    into the **Review** section; the implementer fixes them. The step is done
    when the review says so.
 
+## The failure question
+
+Every order and every review answers: **what happens when this code takes
+the wrong object, or finds none?** If the answer is "data is lost" (deleted,
+overwritten, recreated with its links dropped), "rare" is not enough: the
+case must stop with an error or become a proposal a person reviews (D13).
+
 ## Rules for implementers
 
 - Stay inside the order's scope. "Not in this step" is binding.
