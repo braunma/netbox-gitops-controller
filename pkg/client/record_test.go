@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
 // pruneKeeps reports, for a prune of target holding the managed objects 5
@@ -251,5 +253,62 @@ func TestDryRunPlansExactlyTheRealDeletes(t *testing.T) {
 	}
 	if !reflect.DeepEqual(plan, real) {
 		t.Errorf("dry run plans %v, the real run deletes %v", plan, real)
+	}
+}
+
+// Raw Create and Update mark what their payload points at, through the same
+// table, so prune keeps it; Update does so also for an object that is not
+// declared, and does not declare the updated object itself. A dry run plans
+// exactly the deletes the real run makes.
+func TestRawCreateAndUpdateKeepWhatTheyReference(t *testing.T) {
+	run := func(dryRun bool) []string {
+		ats := newApplyTestServer(t, nil)
+		c := newApplyTestClient(ats.srv, 7)
+		c.dryRun = dryRun
+		c.logger = utils.NewLogger(dryRun)
+		if _, err := c.Create("dcim", "cables", map[string]interface{}{
+			"a_terminations": []map[string]interface{}{{"object_type": "dcim.interface", "object_id": 5}},
+			"b_terminations": []map[string]interface{}{{"object_type": "dcim.powerport", "object_id": 15}},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		// The site is not declared this run; the ASN it is given is kept.
+		if err := c.Update("dcim", "sites", 40, map[string]interface{}{"asns": []int{7}}); err != nil {
+			t.Fatal(err)
+		}
+
+		p, _ := newPruneTestServer(t, dryRun)
+		c.baseURL, c.httpClient = p.srv.URL, p.srv.Client()
+		p.store["dcim/interfaces"] = []Object{managedObj(5, nil), managedObj(8, nil)}
+		p.store["dcim/power-ports"] = []Object{managedObj(15, nil), managedObj(16, nil)}
+		p.store["ipam/asns"] = []Object{managedObj(7, nil), managedObj(9, nil)}
+		p.store["dcim/sites"] = []Object{managedObj(40, map[string]interface{}{"slug": "gone"})}
+		if err := c.Prune([]PruneTarget{
+			{App: "dcim", Endpoint: "interfaces"}, {App: "dcim", Endpoint: "power-ports"},
+			{App: "ipam", Endpoint: "asns"}, {App: "dcim", Endpoint: "sites"},
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if !dryRun {
+			return p.deletes
+		}
+		if len(p.deletes) != 0 {
+			t.Errorf("dry run deleted %v", p.deletes)
+		}
+		var planned []string
+		for _, ch := range c.Recorder().Changes() {
+			if ch.Action == ActionDelete {
+				planned = append(planned, "/api/"+ch.App+"/"+ch.Endpoint+"/"+strconv.Itoa(ch.ID)+"/")
+			}
+		}
+		return planned
+	}
+	real, plan := run(false), run(true)
+	want := []string{"/api/dcim/interfaces/8/", "/api/dcim/power-ports/16/", "/api/ipam/asns/9/", "/api/dcim/sites/40/"}
+	if !reflect.DeepEqual(real, want) {
+		t.Errorf("real deletes = %v, want %v (referenced kept, the updated undeclared site deleted)", real, want)
+	}
+	if !reflect.DeepEqual(plan, real) {
+		t.Errorf("the dry run plans %v, the real run deletes %v", plan, real)
 	}
 }

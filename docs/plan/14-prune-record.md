@@ -258,4 +258,21 @@ request is on a skip path (open question 5).
 references not recorded) and 5 (skip-path fixes beyond the order's text,
 per its rule 3).
 
+**Round 1** (review finding R1, open question 3 decided: mark them)
+
+- `pkg/client/client.go`: raw `Create` and `Update` now mark the references
+  their payload carries through the same table (`markReferenced`), before
+  the request, so a dry run marks the same. `Update` marks them also when
+  the updated object is not declared; it still does not record the updated
+  object itself (open question 2 stands, accepted). Cable terminations of a
+  raw-created cable, the ASNs a raw update gives a site, etc. are now kept
+  from `--prune`.
+- `pkg/client/record_test.go`: `TestRawCreateAndUpdateKeepWhatTheyReference`
+  — a raw-created cable keeps the interface and power port it terminates
+  on, a raw update of an undeclared site keeps the ASN it gives the site
+  while the site itself is still deleted, the unreferenced ones are
+  deleted; the dry run plans exactly the real deletes.
+- Merge gate rerun: `make check` passed, `make coverage` passed,
+  `make build` passed.
+
 ## Review

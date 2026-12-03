@@ -435,8 +435,10 @@ func (c *NetBoxClient) Filter(app, endpoint string, filters map[string]interface
 
 // Create creates a new object. The created object is recorded as declared
 // (D9): the reconcilers create with it only objects the YAML owns (cables,
-// bays, power ports), so prune never takes one the run made.
+// bays, power ports), so prune never takes one the run made. What the
+// payload points at is recorded as referenced, as for Apply.
 func (c *NetBoxClient) Create(app, endpoint string, data map[string]interface{}) (Object, error) {
+	c.markReferenced(app, endpoint, data)
 	obj, err := c.create(app, endpoint, data)
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
@@ -457,8 +459,14 @@ func (c *NetBoxClient) create(app, endpoint string, data map[string]interface{})
 	return c.Request("POST", path, data)
 }
 
-// Update updates an existing object
+// Update updates an existing object. What the payload points at is recorded
+// as referenced, whether or not the updated object is declared: a link the
+// run writes must not lose its target to prune. The updated object itself is
+// not recorded as declared: Update also writes objects the YAML no longer
+// declares (a primary IP released on the device it moves away from), and
+// those stay prunable.
 func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]interface{}) error {
+	c.markReferenced(app, endpoint, data)
 	err := c.update(app, endpoint, id, data)
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
