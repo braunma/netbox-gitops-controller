@@ -215,7 +215,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 9 | [G-CABLE: cables keyed by typed terminations](plan/09-cable-identity.md) | in progress |
 | 10 | [G-IP + G-PFX: IP addresses Movable, primary released before reassign; unresolved VRF skips](plan/10-ip-identity.md) | in progress |
 | 11 | [G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug](plan/11-global-keys.md) | in progress |
-| 12 | G-RACK: racks, power panels and feeds follow a rack's move and rename | open |
+| 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | in progress |
 | 13 | G-GUI-1: secondary identities for devices, VMs, VLANs (D12) | open |
 | 14 | G-PRUNE: one record of what is declared (D9) | open |
 | 15 | G-PERF and caches (D10, D11), ordered by the benchmark | open |
