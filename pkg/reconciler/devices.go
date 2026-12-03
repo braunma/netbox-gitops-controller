@@ -76,6 +76,10 @@ type DeviceReconciler struct {
 	// matched holds, per declared device of the run, the ID of the NetBox
 	// device it is, or 0 for one that is created (see matchDevices).
 	matched map[*models.DeviceConfig]int
+	// addresses is the match of the addresses on the devices' interfaces,
+	// addressOf the match of each declared address (see matchIPAddresses).
+	addresses *ipPhase
+	addressOf map[*models.IPConfig]*ipMatch
 	// reportUndeclared says whether the run covers every declared device,
 	// so that a managed device none of them matched is truly undeclared.
 	reportUndeclared bool
@@ -480,6 +484,11 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 	if err := dr.matchDevices(devices); err != nil {
 		return err
 	}
+	// So is every address on their interfaces.
+	if err := dr.matchAddresses(devices); err != nil {
+		return err
+	}
+	defer dr.addresses.done()
 
 	// Phase 1: Reconcile all devices and their ports
 	dr.logger.Debug("═══ Phase 1: Devices and Ports ═══")
@@ -1122,9 +1131,45 @@ func (dr *DeviceReconciler) lookupDeviceInterface(deviceID int, name string) (in
 	return id, id > 0
 }
 
+// matchAddresses pairs every address on the interfaces of the declared
+// devices with the NetBox address it is (see matchIPAddresses). An address
+// that declares no VRF is looked up in every VRF, as it always was.
+func (dr *DeviceReconciler) matchAddresses(devices []*models.DeviceConfig) error {
+	var decls []*ipDecl
+	var ips []*models.IPConfig
+	for _, device := range devices {
+		for _, iface := range device.Interfaces {
+			for _, ip := range iface.Addresses() {
+				ips = append(ips, ip)
+				decls = append(decls, &ipDecl{
+					address: ip.Address, vrf: ip.VRF, anyVRF: true,
+					parent: ipParent{field: "device", id: dr.matched[device]},
+					where:  "on " + device.Name + " " + iface.Name,
+				})
+			}
+		}
+	}
+	phase, err := matchIPAddresses(dr.client, decls)
+	if err != nil {
+		return err
+	}
+	dr.addresses = phase
+	dr.addressOf = make(map[*models.IPConfig]*ipMatch, len(ips))
+	for i, ip := range ips {
+		dr.addressOf[ip] = phase.matches[i]
+	}
+	return nil
+}
+
 // reconcileIPAddress reconciles one IP address of an interface, and makes it
-// the device's primary IP for its family when primary is set.
+// the device's primary IP for its family when primary is set. An address
+// that moves here from another device stops being that device's primary IP
+// first.
 func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, ipConfig *models.IPConfig, primary bool) error {
+	m := dr.addressOf[ipConfig]
+	if m == nil || m.skip {
+		return nil
+	}
 
 	payload := map[string]interface{}{
 		"address":              ipConfig.Address,
@@ -1147,32 +1192,26 @@ func (dr *DeviceReconciler) reconcileIPAddress(deviceID, ifaceID int, ipConfig *
 		payload["role"] = ipConfig.Role
 	}
 
-	if ipConfig.VRF != "" {
-		vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF)
-		if ok {
-			payload["vrf"] = vrfID
-		}
-	}
+	m.setVRF(payload)
 
+	// A new address is named in the plan by the lookup it always had.
 	lookup := map[string]interface{}{
 		"address": ipConfig.Address,
 	}
-
-	if ipConfig.VRF != "" {
-		if vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
-			lookup["vrf_id"] = vrfID
-		}
+	if m.hasVRF {
+		lookup["vrf_id"] = m.vrfID
 	}
 
-	setTags(dr.client, payload, ipConfig.Tags, "IP address", ipConfig.Address)
-	ipObj, err := dr.client.Apply("ipam", "ip-addresses", lookup, payload)
+	ipID, err := dr.addresses.apply(m, ipConfig.Address, nil, lookup, payload, ipConfig.Tags, &ipTarget{
+		ifaceType: constants.AssignedObjectInterface, ifaceID: ifaceID,
+		parent: ipParent{field: "device", id: deviceID},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to apply IP address: %w", err)
 	}
 
 	// Set as primary IP if requested
 	if primary {
-		ipID := utils.GetIDFromObject(ipObj)
 		if ipID > 0 {
 			if err := dr.setPrimaryIP(deviceID, ipID); err != nil {
 				return fmt.Errorf("failed to set primary IP: %w", err)

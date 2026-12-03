@@ -19,6 +19,10 @@ type VirtualizationReconciler struct {
 	// reportUndeclared says whether the run covers every declared VM, so
 	// that a managed VM none of them matched is truly undeclared.
 	reportUndeclared bool
+	// addresses is the match of the addresses on the VMs' interfaces,
+	// addressOf the match of each declared address (see matchIPAddresses).
+	addresses *ipPhase
+	addressOf map[*models.IPConfig]*ipMatch
 }
 
 // ReportUndeclared turns on the line that lists the managed VMs the YAML
@@ -228,6 +232,11 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	if err != nil {
 		return err
 	}
+	// So is every address on their interfaces.
+	if err := vr.matchAddresses(vms, matched); err != nil {
+		return err
+	}
+	defer vr.addresses.done()
 
 	// Everything recorded while a VM is reconciled (its interfaces, their
 	// addresses) is recorded for that VM.
@@ -648,10 +657,44 @@ func (vr *VirtualizationReconciler) reconcileVMMAC(ifaceID int, ifaceObj client.
 	return nil
 }
 
+// matchAddresses pairs every address on the interfaces of the declared VMs
+// with the NetBox address it is (see matchIPAddresses). matched holds the
+// VMs' IDs, as matchVMs returned them.
+func (vr *VirtualizationReconciler) matchAddresses(vms []*models.VMConfig, matched []int) error {
+	var decls []*ipDecl
+	var ips []*models.IPConfig
+	for i, vm := range vms {
+		for _, iface := range vm.Interfaces {
+			for _, ip := range iface.Addresses() {
+				ips = append(ips, ip)
+				decls = append(decls, &ipDecl{
+					address: ip.Address, vrf: ip.VRF, anyVRF: true,
+					parent: ipParent{field: "virtual_machine", id: max(matched[i], 0)},
+					where:  "on VM " + vm.Name + " " + iface.Name,
+				})
+			}
+		}
+	}
+	phase, err := matchIPAddresses(vr.client, decls)
+	if err != nil {
+		return err
+	}
+	vr.addresses = phase
+	vr.addressOf = make(map[*models.IPConfig]*ipMatch, len(ips))
+	for i, ip := range ips {
+		vr.addressOf[ip] = phase.matches[i]
+	}
+	return nil
+}
+
 // reconcileVMIP reconciles an IP address bound to a VM interface, and
 // optionally promotes it to the VM's primary IP. Mirrors the device
 // reconciler's reconcileIPAddress.
 func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *models.IPConfig, primary bool) error {
+	m := vr.addressOf[ipConfig]
+	if m == nil || m.skip {
+		return nil
+	}
 
 	payload := map[string]interface{}{
 		"address":              ipConfig.Address,
@@ -670,27 +713,24 @@ func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *m
 	if ipConfig.Role != "" {
 		payload["role"] = ipConfig.Role
 	}
-	if ipConfig.VRF != "" {
-		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
-			payload["vrf"] = vrfID
-		}
-	}
+	m.setVRF(payload)
 
+	// A new address is named in the plan by the lookup it always had.
 	lookup := map[string]interface{}{"address": ipConfig.Address}
-	if ipConfig.VRF != "" {
-		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
-			lookup["vrf_id"] = vrfID
-		}
+	if m.hasVRF {
+		lookup["vrf_id"] = m.vrfID
 	}
 
-	setTags(vr.client, payload, ipConfig.Tags, "IP address", ipConfig.Address)
-	ipObj, err := vr.client.Apply("ipam", "ip-addresses", lookup, payload)
+	ipID, err := vr.addresses.apply(m, ipConfig.Address, nil, lookup, payload, ipConfig.Tags, &ipTarget{
+		ifaceType: constants.AssignedObjectVMInterface, ifaceID: ifaceID,
+		parent: ipParent{field: "virtual_machine", id: vmID},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to apply IP address: %w", err)
 	}
 
 	if primary {
-		if ipID := utils.GetIDFromObject(ipObj); ipID > 0 {
+		if ipID > 0 {
 			if err := vr.setVMPrimaryIP(vmID, ipID); err != nil {
 				return fmt.Errorf("failed to set primary IP: %w", err)
 			}

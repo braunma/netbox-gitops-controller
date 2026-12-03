@@ -241,6 +241,16 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 			continue
 		}
 
+		// NetBox matches an address filter without a mask against the host
+		// part of an address, whatever its mask.
+		if k == "address" && !strings.Contains(want, "/") {
+			got, _ := obj["address"].(string)
+			if rangeAddr(got) != rangeAddr(want) {
+				return false
+			}
+			continue
+		}
+
 		if val, ok := obj[k]; ok {
 			got := fmt.Sprintf("%v", val)
 			// Numbers come back from JSON as float64; a large one would
