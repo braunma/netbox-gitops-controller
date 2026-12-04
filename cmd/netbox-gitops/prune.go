@@ -3,6 +3,8 @@
 package main
 
 import (
+	"cmp"
+
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
@@ -10,32 +12,28 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// pruneGate returns what --prune asks before deleting (D13): what the commit
-// of the last pruning run declared and the data on disk no longer does was
-// removed by a commit, and goes. advance says whether this run may become
-// the next base: not while the base is only missing from this clone or the
-// data is not committed, which the operator can fix.
+// pruneGate returns what --prune asks before deleting (D13); deletions.yaml
+// counts only with a base. advance: this run may become the next base, not
+// while the base is missing from the clone or the data uncommitted (retried).
 func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head *loader.Dataset, logger *utils.Logger) (gate *changeset.Gate, advance bool) {
 	base, why, retry := pruneBase(repo, paths, state)
 	if why != "" {
-		logger.Warning("Prune: nothing counts as removed by a commit, so no undeclared object is deleted: %s", why)
-		return changeset.NewGate(nil), !retry
+		logger.Warning("Prune: nothing counts as removed by a commit and deletions.yaml is not read, so no undeclared object is deleted: %s", why)
+		return changeset.NewGate(nil, &loader.Dataset{}), !retry
 	}
-	return changeset.NewGate(changeset.Compare(base, head, nil).Gone), true
+	return changeset.NewGate(changeset.Compare(base, head, nil).Gone, head), true
 }
 
-// pruneBase loads the data as the last pruning run's commit had it (the last
-// sync's, before any run recorded one), or says why it cannot.
+// pruneBase loads the data of the last pruning run's commit, or says why not.
 func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base *loader.Dataset, why string, retry bool) {
-	commit := state.Pruned
-	if commit == "" {
-		commit = state.Commit
-	}
+	commit := cmp.Or(state.Pruned, state.Commit)
 	if repo == nil {
 		return nil, "the data directory is not in a git repository this run can read", false
-	} else if commit == "" {
+	}
+	rel, _ := repo.Rel(dataDir)
+	if commit == "" {
 		return nil, "NetBox holds no commit of an earlier sync (the first run, or the last one did not finish)", false
-	} else if dirty, err := repo.Dirty(paths); err != nil || len(dirty) > 0 {
+	} else if dirty, err := repo.Dirty(append(paths[:len(paths):len(paths)], rel+"/deletions.yaml")); err != nil || len(dirty) > 0 {
 		return nil, "the data directory has uncommitted changes; a removal counts once it is committed", true
 	}
 	resolved, err := repo.Resolve(commit)

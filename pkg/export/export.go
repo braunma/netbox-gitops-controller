@@ -69,6 +69,8 @@ type Options struct {
 	// written (Result.Objects). The drift detector compares those with what
 	// the repository declares.
 	Keep bool
+	// Note heads every exported object as a comment (drift --write's, D13).
+	Note string
 }
 
 // File is one YAML file of the export, relative to the data directory. Data

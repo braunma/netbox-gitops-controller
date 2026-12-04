@@ -62,8 +62,7 @@ type Result struct {
 	// change-based sync deletes nothing; this is what the next pruning full
 	// sync will remove.
 	Removed []string
-	// Gone is Removed by prune target kind and key, the parts of a removed
-	// device or VM included; NetBoxKey gives a NetBox object the same key.
+	// Gone is Removed as prune target kind and key, a device's parts included.
 	Gone []Key
 }
 
@@ -78,16 +77,14 @@ type kind struct {
 	group string
 	// objects returns the list as (identity, object) pairs.
 	objects func(ds *loader.Dataset, f forward) []object
-	// endpoint is the prune target of the kind; "" for kinds a prune never
-	// deletes (tags, custom fields), which are not announced as pending
-	// deletions.
+	// endpoint is the prune target; "" for kinds a prune never deletes (tags,
+	// custom fields), which are not announced as pending deletions.
 	endpoint string
 }
 
 type object struct {
 	key string
-	// prune, when set, is the key a prune compares where key leaves out
-	// part of the object's identity (a VLAN's group).
+	// prune, when set, is the prune's key where key is less (a VLAN's group).
 	prune string
 	// name is what the object is called in the output when its identity is
 	// not what a person would call it (a VLAN is identified by its vid).
@@ -491,8 +488,7 @@ func compareDevices(base, head *loader.Dataset, changedTypes map[string]map[stri
 	}
 	for _, o := range removed {
 		res.Removed = append(res.Removed, "device "+o.key)
-		// NetBox does not cascade every part (an address only loses its
-		// interface), so each is removed with the device.
+		// NetBox does not cascade every part (an address), so each goes too.
 		res.gone(append(deviceParts(o.value.(*models.DeviceConfig), o.key, nil, forwardOf(head)), part{ep: "dcim/devices", key: o.key}))
 	}
 	// A device whose site changed is selected as changed: the sync finds the
@@ -658,8 +654,7 @@ func removedParts(base, head *loader.Dataset, res *Result) {
 
 // part is one prunable piece of a device or VM. kept lists the identities
 // under which a later declaration still claims it (its name, and the name it
-// says it was renamed from). ep and key are its prune target and key (see
-// Gone); a part without ep (a cable) has no key a prune compares.
+// says it was renamed from); ep and key are its prune target and key, if any.
 type part struct {
 	label   string
 	keys    []string
@@ -671,10 +666,9 @@ func ownedPart(label, ep string, key ...string) part {
 	return part{label, []string{label}, ep, strings.Join(key, "\x00")}
 }
 
-// deviceParts lists the prunable parts of a device, keyed within owner (its
-// name in head). earlier, when given, holds the names things had before a
-// rename_from, so that a cable is still recognised after one of its ends
-// was renamed.
+// deviceParts lists the prunable parts of a device, keyed within owner.
+// earlier, when given, holds the names things had before a rename_from, so
+// that a cable is still recognised after one of its ends was renamed.
 func deviceParts(d *models.DeviceConfig, owner string, earlier *renames, f forward) []part {
 	var parts []part
 	for _, m := range d.Modules {

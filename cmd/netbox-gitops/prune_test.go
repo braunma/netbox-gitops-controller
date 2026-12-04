@@ -117,6 +117,28 @@ func TestPruneBase(t *testing.T) {
 			t.Errorf("removed %v advance %v", removed, advance)
 		}
 	})
+	t.Run("deletions.yaml counts only committed", func(t *testing.T) {
+		f, first, _ := pruneFixture(t)
+		f.recorded(first)
+		f.write("deletions.yaml", "- { kind: dcim/devices, key: srv-09, id: 9 }\n")
+		listed := func() string {
+			sc, _, ds := f.decide()
+			gate, _ := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger())
+			o := client.Object{"id": float64(9), "name": "srv-09"}
+			_, why := gate.Decide("dcim", "devices", []client.Object{o})(o)
+			return why
+		}
+		if why := listed(); why == "" {
+			t.Error("an uncommitted deletions.yaml deletes")
+		}
+		if removed, advance := f.gone(t); removed || advance {
+			t.Errorf("removed %v advance %v, want neither", removed, advance)
+		}
+		f.commit("list srv-09")
+		if why := listed(); why != "" {
+			t.Errorf("a committed entry is kept: %s", why)
+		}
+	})
 	t.Run("no git", func(t *testing.T) {
 		if _, why, _ := pruneBase(nil, nil, client.SyncState{}); !strings.Contains(why, "git") {
 			t.Errorf("why %q", why)

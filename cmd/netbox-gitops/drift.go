@@ -17,6 +17,7 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/drift"
+	"github.com/braunma/netbox-gitops-controller/pkg/export"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -221,6 +222,9 @@ func runDrift(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
+	if err := proposeKept(c, head, planned, patterns); err != nil {
+		return err
+	}
 
 	if driftSummary != "" {
 		if err := os.WriteFile(driftSummary, []byte(rep.Markdown(driftWrite)), 0o644); err != nil { // #nosec G306 -- a report
@@ -281,16 +285,50 @@ func driftBase(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 
 // driftGate is what the planned sync's prune asks before deleting (D13).
 func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logger) *changeset.Gate {
-	var paths []string
-	repo, err := gitrepo.Open(dataDir)
-	if err == nil {
-		paths, _ = dataPaths(repo)
-	} else {
-		repo = nil
-	}
 	state, _ := c.ReadSyncState()
+	repo, paths := (*gitrepo.Repo)(nil), []string(nil)
+	if r, err := gitrepo.Open(dataDir); err == nil {
+		repo = r
+		paths, _ = dataPaths(r)
+	}
 	gate, _ := pruneGate(repo, paths, state, head, logger)
 	return gate
+}
+
+// proposeKept writes, with --write, what the planned prune keeps (D13) into the YAML.
+func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.ChangeRecord, patterns []string) error {
+	ids, kept := map[string]bool{}, false
+	for _, r := range planned {
+		ids[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = r.Action != client.ActionDelete
+		kept = kept || r.Action == client.ActionKeep
+	}
+	if !driftWrite || !kept {
+		return nil
+	}
+	res, err := export.Export(plannedOnly{c, ids}, export.Options{Declared: head, DataDir: dataDir, IgnorePatterns: patterns,
+		Note: "undeclared in NetBox; keep it, or move it to deletions.yaml to delete it"})
+	if err != nil {
+		return err
+	}
+	return writeExport(os.Stderr, dataDir, dataDir, res, false, false, false)
+}
+
+// plannedOnly hides what the plan deletes and what is neither planned nor
+// managed (a hand-made tag, say), so the export adds what is kept, no more.
+type plannedOnly struct {
+	*client.NetBoxClient
+	ids map[string]bool
+}
+
+func (p plannedOnly) List(path string, filters map[string]interface{}) ([]client.Object, error) {
+	objs, err := p.NetBoxClient.List(path, filters)
+	ep, out := strings.Trim(strings.TrimPrefix(path, "/api/"), "/"), []client.Object{}
+	for _, o := range objs {
+		if shown, planned := p.ids[ep+"#"+strconv.Itoa(utils.GetIDFromObject(o))]; shown || !planned && p.HasManagedTag(o) {
+			out = append(out, o)
+		}
+	}
+	return out, err
 }
 
 // planFullSync runs a full sync with pruning as a dry run and returns every

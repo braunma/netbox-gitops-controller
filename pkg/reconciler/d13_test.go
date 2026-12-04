@@ -167,7 +167,7 @@ func TestPruneKeysRoundTrip(t *testing.T) {
 		}
 	}
 	cables := f.objects("dcim", "cables")
-	decide := f.asNetBox(changeset.NewGate(gone).Decide)("dcim", "cables", cables)
+	decide := f.asNetBox(changeset.NewGate(gone, &ds).Decide)("dcim", "cables", cables)
 	for _, o := range cables {
 		if _, why := decide(o); why != "" {
 			t.Errorf("cable %v at removed ports is kept: %s", o["id"], why)
@@ -211,7 +211,8 @@ func (r d13Run) prune(t *testing.T, dryRun bool) (deleted, kept []string) {
 	if !r.noBase {
 		gone = changeset.Compare(&r.base, &r.head, nil).Gone
 	}
-	run.SetPruneDecision(f.asNetBox(changeset.NewGate(gone).Decide))
+	gate := changeset.NewGate(gone, &r.head)
+	run.SetPruneDecision(f.asNetBox(gate.Decide))
 	syncDataset(t, run, r.head)
 	f.resetMutations()
 	if err := run.Prune(r.targets); err != nil {
@@ -359,4 +360,21 @@ func d13Cables(t *testing.T, base loader.Dataset) []string {
 		t.Fatalf("base makes %d cables, want 1", len(out))
 	}
 	return out
+}
+
+// deletions.yaml: a listed, managed, undeclared VM goes when its key matches,
+// with or without a base, in a dry run alike; one listed under another key stays.
+func TestD13DeletionsYAML(t *testing.T) {
+	listed := &models.Deletion{Kind: "virtualization/virtual-machines", Key: "listed-vm"}
+	wrong := &models.Deletion{Kind: "virtualization/virtual-machines", Key: "not-its-name"}
+	head := loader.Dataset{Sites: testSite, VMs: []*models.VMConfig{{Name: "keep-vm", SiteSlug: testSiteSlug, Status: "active"}},
+		Deletions: []*models.Deletion{listed, wrong}}
+	never := func(f *fakeNetBox, c *client.NetBoxClient) {
+		listed.ID = utils.GetIDFromObject(f.seed("virtualization", "virtual-machines", client.Object{"name": "listed-vm", "tags": managedTags(c)}))
+		wrong.ID = utils.GetIDFromObject(f.seed("virtualization", "virtual-machines", client.Object{"name": "other-vm", "tags": managedTags(c)}))
+	}
+	run := d13Run{base: head, head: head, never: never, targets: []client.PruneTarget{{App: "virtualization", Endpoint: "virtual-machines"}}}
+	run.check(t, []string{"virtual-machines name=listed-vm"}, []string{"virtual-machines name=other-vm"})
+	run.noBase = true
+	run.check(t, []string{"virtual-machines name=listed-vm"}, []string{"virtual-machines name=other-vm"})
 }

@@ -53,11 +53,9 @@ type NetBoxClient struct {
 	pageSize int
 	// stateTagID is the ID of the sync state tag once ReadSyncState or a
 	// write has seen it; 0 while it is not known to exist.
-	stateTagID int
-	// statePruned is the last pruning run's commit ReadSyncState found.
-	statePruned string
-	// decide is what Prune asks before deleting (D13; see SetPruneDecision).
-	decide PruneDecision
+	stateTagID  int
+	statePruned string        // the last pruning run's commit ReadSyncState found
+	decide      PruneDecision // what Prune asks before deleting (D13)
 	// requests counts the HTTP requests sent to NetBox, retries included.
 	requests atomic.Int64
 }

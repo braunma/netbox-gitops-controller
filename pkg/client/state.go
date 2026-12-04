@@ -22,8 +22,7 @@ type SyncState struct {
 	// Commit is the full hash of the data directory's commit. Empty means no
 	// sync is on record, or one started and did not finish.
 	Commit string
-	// Pruned is the commit of the last run with --prune that finished its
-	// prune (D13); it survives an interrupted sync.
+	// Pruned is the last pruning run's commit (D13); it outlives an interruption.
 	Pruned string
 	// Settings fingerprints the run settings that decide what gets loaded
 	// (data directory, ignore patterns, libraries). A base loaded under other
@@ -128,10 +127,7 @@ func (c *NetBoxClient) MarkSyncStarted() error {
 	if c.dryRun || c.stateTagID == 0 {
 		return nil
 	}
-	if c.statePruned != "" {
-		return c.writeStateTag(stateInProgress + " pruned=" + c.statePruned)
-	}
-	return c.writeStateTag(stateInProgress)
+	return c.writeStateTag(strings.TrimSuffix(stateInProgress+" pruned="+c.statePruned, " pruned="))
 }
 
 // WriteSyncState records a completed sync. It does nothing in a dry run. The

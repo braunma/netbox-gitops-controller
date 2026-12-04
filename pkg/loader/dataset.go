@@ -55,7 +55,8 @@ type Dataset struct {
 	CustomFields []*models.CustomField
 	// Tags are the tag definitions, so a declared `tags:` entry can be told
 	// apart from a typo.
-	Tags []*models.Tag
+	Tags      []*models.Tag
+	Deletions []*models.Deletion // the entries of deletions.yaml (D13)
 	// CablePaths lists every `link.via` path, expanded, one line per path
 	// with every port along it. The cables themselves are already on the
 	// devices; this is for the log and the checks.
@@ -192,6 +193,14 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 			ds.VMs = append(ds.VMs, found...)
 			return e
 		})
+	}
+
+	// deletions.yaml, at the root, lists what a merge request deletes (D13).
+	if list, e := declaredFromFile[*models.Deletion](filepath.Join(dl.basePath, "deletions.yaml"), false); !errors.Is(e, fs.ErrNotExist) {
+		errs = append(errs, e)
+		for _, d := range list {
+			ds.Deletions = append(ds.Deletions, d.Object)
+		}
 	}
 
 	if err := errors.Join(errs...); err != nil {

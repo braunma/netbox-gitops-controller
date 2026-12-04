@@ -247,3 +247,16 @@ type Tenant struct {
 	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
 }
+
+// Deletion is an entry of deletions.yaml (D13): a prune target ("dcim/devices"),
+// the key the log names, and the ID. It goes while managed, undeclared, of Key.
+type Deletion struct {
+	Kind string `yaml:"kind" json:"kind"`
+	Key  string `yaml:"key" json:"key"`
+	ID   int    `yaml:"id" json:"id"`
+}
+
+// Validate checks required fields of a Deletion.
+func (d *Deletion) Validate() error {
+	return wrap("deletion", d.Key, requireFields(map[string]string{"kind": d.Kind, "key": d.Key}))
+}

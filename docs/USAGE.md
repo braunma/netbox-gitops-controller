@@ -255,7 +255,24 @@ it already announced is still deleted by the next pruning run.
 Everything else stays, also a managed object no commit ever declared (made with
 the tag by hand, or left over from before the repository). The run reports each
 one as `not deleted: <kind> <key> (not removed by a commit; see drift)`.
-`drift` describes them; keep one by declaring it. Pruning leaves manually
+`drift` describes them, and `drift --write` writes each into the YAML with a
+comment; keep one by declaring it (commit what `--write` wrote), or delete it
+through a merge request by listing it in `deletions.yaml` at the root of the
+data directory instead:
+
+```yaml
+# deletions.yaml: what a reviewed merge request deletes (D13)
+- { kind: dcim/devices, key: old-sw-01, id: 412 }
+```
+
+`kind` is the NetBox app and the endpoint the run printed after `not deleted:`
+(`devices` is `dcim/devices`), `key` and `id` are the key and NetBox ID it
+printed. A pruning run deletes the entry's object while it is
+managed, undeclared and still has that key; with another key it is kept and
+reported (`key differs`). An entry no prune reached is logged as
+`already gone` (also when that kind was not pruned in the run) or as
+`declared again`; `lint` warns about the latter (`deletion-declared`). Remove
+an entry once its object is gone. Pruning leaves manually
 created objects (those without the tag) alone. Separately from pruning, a
 cable that occupies a port a declared `link:` needs is deleted to make room,
 with or without `--prune` and whether or not it carries the tag.

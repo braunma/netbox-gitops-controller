@@ -34,14 +34,11 @@ type PruneTarget struct {
 	OnlyAlso bool
 }
 
-// PruneDecision is asked, once per target with the managed objects listed
-// there, for the function that decides on each of them that the run did not
-// declare and nothing references (D13). That function returns the object's
-// key and "" to delete it, or the reason it is kept.
+// PruneDecision gives, per target and its managed objects, what decides on each
+// undeclared, unreferenced one (D13): its key, and "" to delete or why it stays.
 type PruneDecision func(app, endpoint string, managed []Object) func(Object) (key, kept string)
 
-// SetPruneDecision sets what Prune asks before deleting. Without one, Prune
-// deletes no undeclared managed object: nothing says a commit removed it.
+// SetPruneDecision sets what Prune asks; without one it deletes nothing undeclared.
 func (c *NetBoxClient) SetPruneDecision(d PruneDecision) { c.decide = d }
 
 // Prune deletes the gitops-tagged objects at the given endpoints that were
@@ -52,15 +49,15 @@ func (c *NetBoxClient) SetPruneDecision(d PruneDecision) { c.decide = d }
 // In dry-run mode the deletions are recorded as a plan without issuing any
 // destructive request.
 func (c *NetBoxClient) Prune(targets []PruneTarget) error {
-	total, kept := 0, 0
+	total := 0
 	var errs []error
 
 	for _, t := range targets {
 		// A failure at one endpoint does not make the others unsafe, and
 		// stopping at the first one left the caller with deletions already
 		// applied and no account of them. Keep going and report everything.
-		n, k, err := c.pruneTarget(t)
-		total, kept = total+n, kept+k
+		n, err := c.pruneTarget(t)
+		total += n
 		if err != nil {
 			c.logger.Error("Failed to prune %s/%s", err, t.App, t.Endpoint)
 			errs = append(errs, fmt.Errorf("%s/%s: %w", t.App, t.Endpoint, err))
@@ -75,9 +72,6 @@ func (c *NetBoxClient) Prune(targets []PruneTarget) error {
 	default:
 		c.logger.Success("Pruned %d orphaned object(s)", total)
 	}
-	if kept > 0 {
-		c.logger.Warning("Not deleted: %d managed object(s) no merge request removed; `drift --write` proposes them as YAML (keep them, or list them in deletions.yaml)", kept)
-	}
 
 	if len(errs) > 0 {
 		// Say plainly what was already deleted: pruning is not transactional,
@@ -91,9 +85,8 @@ func (c *NetBoxClient) Prune(targets []PruneTarget) error {
 }
 
 // pruneTarget deletes the orphaned objects for a single endpoint and returns
-// the number deleted (or, in dry-run, the number that would be deleted) and
-// the number kept by the PruneDecision.
-func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
+// the number deleted (or, in dry-run, the number that would be deleted).
+func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 	var objects []Object
 	decide := func(Object) (string, string) { return "", "not removed by a commit; see drift" }
 	if !t.OnlyAlso {
@@ -113,7 +106,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
 				"tag": constants.ManagedTagSlug,
 			})
 			if err != nil {
-				return 0, 0, err
+				return 0, err
 			}
 			objects = managed
 			if c.decide != nil {
@@ -121,13 +114,12 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
 			}
 		}
 	}
-	// What the Also filter names is swept whether managed or not: nobody
-	// can reach it, so no merge request has to decide on it (D13).
+	// What Also names is swept, managed or not, with no decision (D13).
 	reasons := map[int]string{}
 	if len(t.Also) > 0 {
 		extra, err := c.Filter(t.App, t.Endpoint, t.Also)
 		if err != nil {
-			return 0, 0, err
+			return 0, err
 		}
 		have := make(map[int]bool, len(objects))
 		for _, obj := range objects {
@@ -152,7 +144,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
 
 	seen := c.seenIDs(t.App, t.Endpoint)
 
-	deleted, kept := 0, 0
+	deleted := 0
 	var errs []error
 	for _, obj := range objects {
 		id := utils.GetIDFromObject(obj)
@@ -180,7 +172,6 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
 				}
 				c.logger.Warning("  ⚠ not deleted: %s %s (%s; ID %d)", t.Endpoint, key, why, id)
 				c.Recorder().Record(ChangeRecord{Action: ActionKeep, App: t.App, Endpoint: t.Endpoint, Object: label, ID: id})
-				kept++
 				continue
 			}
 		}
@@ -208,7 +199,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, int, error) {
 		deleted++
 	}
 
-	return deleted, kept, errors.Join(errs...)
+	return deleted, errors.Join(errs...)
 }
 
 // cableLabel renders a cable as its two ends, "sw-01[Eth1/1] <-> pp-01[1]",

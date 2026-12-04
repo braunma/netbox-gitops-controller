@@ -319,9 +319,6 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Prune: removing orphaned gitops-managed objects")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		// A parked file's objects were never loaded on either side of the
-		// comparison, so none of them counts as removed by a commit; they are
-		// kept and reported like any undeclared object.
 		if ignored := dataLoader.IgnoredFiles(); len(ignored) > 0 {
 			logger.Info("Pruning with %d ignored file(s) skipped; their managed objects are kept and reported as not declared", len(ignored))
 		}
@@ -333,6 +330,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 			return err
 		}
 		scope.pruned = advance
+		gate.Unmet(logger)
 	}
 
 	// Everything succeeded: note in NetBox which commit it now matches, so

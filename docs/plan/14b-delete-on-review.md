@@ -123,14 +123,154 @@ deleting*:
 - Commit Part 1 and Part 2 separately.
 
 ## Done when
-- [ ] Merge gate: `make check`, `make coverage`, `make build`
-- [ ] Line budget met; before/after per file
-- [ ] Tests above, and the key round-trip table covering every prune target
-- [ ] Report: table of prune targets (key function yes/no), changed
+- [x] Merge gate: `make check`, `make coverage`, `make build`
+- [x] Line budget met; before/after per file
+- [x] Tests above, and the key round-trip table covering every prune target
+- [x] Report: table of prune targets (key function yes/no), changed
       expectations of existing tests, state description length
 
 ## Open questions
+1. **Kinds without a key.** Power feeds, power panels and module types are
+   never deleted by a prune (no key a commit could remove; a feed's key would
+   need the panel and site, which `changeset` does not yet list). A cable goes
+   only with a port at one of its ends; a `link:` removed between two ports
+   that stay is kept and reported. Accept, or give these kinds keys in a
+   follow-up?
+2. **deletions.yaml needs a base.** An entry counts only when the run has a
+   base (git, a commit on record, committed data incl. `deletions.yaml`
+   itself, YAML that loads at the base). Without one the file is not read at
+   all, so an unreviewed list never deletes. This is stricter than the order
+   (which tied the list only to ID, key and managed+undeclared); confirm.
+3. **"key differs" is a warning line** (`not deleted: ... deletions.yaml lists
+   it as X: key differs`), like every kept object, not an info line.
+   "already gone" and "declared again" are info lines after the prune.
+   "already gone" also covers an entry whose kind the run did not prune
+   (`--only`), one that NetBox has but no longer managed, and one kept by
+   the reference check or an incomplete endpoint.
+4. **The "possibly the same as" hint was not built** (budget). Each proposed
+   entry gets the note as a head comment; renames still need a person.
+5. **The note text** in the state tag is dropped when it would exceed 200
+   characters (only with SHA-256 commits); the fixed text is unchanged.
+6. **e2e wipes go through the API** (`export_fixture.py wipe-managed`):
+   `--prune` with an empty data directory can no longer wipe a NetBox.
+7. **A dry run on a branch** whose history does not contain `pruned=` uses
+   the merge base; a real run in that state (rewritten history) deletes
+   nothing undeclared, warns, and moves the base to its own commit.
+8. **The VLAN key includes its group** (site/group/vid); `Removed` text is
+   unchanged, the prune key is a separate field of the change.
+9. **`drift --write` decides what to propose from the plan records**
+   (`ActionKeep`): `plannedOnly` hides from the export what the plan
+   deletes and what is neither planned nor managed (a hand-made tag), so
+   only kept objects are added; it runs only when the plan kept something.
+   A managed object of a kind no prune touches (a managed tag no longer
+   declared) is proposed as well. Nothing re-checks the proposed files the
+   way `proveWrite` checks drift findings.
 
 ## Report
+
+### Commits
+- Part 1: `47cc23c` (two groups, decided by git).
+- Part 2: the commit after it (proposal and deletion list).
+
+### Line budget
+Measured with the ARCHITECTURE.md command: 44,538 before, 44,907 after
+Part 1, 44,987 after Part 2: **+449**.
+
+| file | before | Part 1 | Part 2 | change |
+|---|---|---|---|---|
+| `cmd/netbox-gitops/drift.go` | 397 | 414 | 452 | +55 |
+| `cmd/netbox-gitops/main.go` | 983 | 980 | 978 | -5 |
+| `cmd/netbox-gitops/prune.go` | 0 | 57 | 55 | +55 |
+| `cmd/netbox-gitops/scope.go` | 564 | 576 | 572 | +8 |
+| `pkg/changeset/changeset.go` | 842 | 866 | 860 | +18 |
+| `pkg/changeset/prune.go` | 0 | 202 | 230 | +230 |
+| `pkg/client/client.go` | 1348 | 1352 | 1350 | +2 |
+| `pkg/client/prune.go` | 224 | 257 | 248 | +24 |
+| `pkg/client/recorder.go` | 149 | 152 | 152 | +3 |
+| `pkg/client/state.go` | 146 | 166 | 162 | +16 |
+| `pkg/drift/compare.go` | 643 | 643 | 643 | +0 |
+| `pkg/export/export.go` | 280 | 280 | 282 | +2 |
+| `pkg/export/layout.go` | 612 | 612 | 617 | +5 |
+| `pkg/lint/lint.go` | 1760 | 1760 | 1773 | +13 |
+| `pkg/loader/dataset.go` | 271 | 271 | 280 | +9 |
+| `pkg/models/foundation.go` | 249 | 249 | 262 | +13 |
+| `pkg/schema/schema.go` | 456 | 456 | 457 | +1 |
+| total of these files | 8924 | 9293 | 9373 | +449 |
+To fit, comments in the touched files were shortened, the summary warning
+of kept objects at the end of a prune was dropped (each kept object has its
+own line), and the "possibly the same as" hint was left out.
+
+### Prune targets
+| prune target | key function | key |
+|---|---|---|
+| dcim/sites, device-roles, platforms, device-types | yes | slug |
+| tenancy/tenants, tenant-groups; ipam/rirs | yes | slug |
+| virtualization/cluster-types, cluster-groups | yes | slug |
+| virtualization/clusters; ipam/vrfs, route-targets | yes | name |
+| dcim/devices; virtualization/virtual-machines | yes | name |
+| ipam/aggregates | yes | prefix |
+| ipam/asns | yes | asn |
+| dcim/racks | yes | site/name |
+| ipam/prefixes, ip-addresses | yes | vrf/prefix, vrf/address |
+| ipam/ip-ranges | yes | vrf/start-end |
+| ipam/vlans | yes | site/group/vid |
+| ipam/vlan-groups | yes | scope/slug |
+| dcim/interfaces, front-ports, rear-ports | yes | device/name |
+| dcim/modules | yes | device/bay |
+| virtualization/interfaces | yes | vm/name |
+| dcim/mac-addresses | yes | vm/interface/mac (other owners: key unreadable, kept) |
+| ipam/services | yes | parent type/parent/name |
+| dcim/cables | no | decided by its ends: goes with a removed port |
+| dcim/power-feeds | no | never deleted, reported |
+| dcim/power-panels | no | never deleted, reported |
+| dcim/module-types | no | never deleted, reported |
+
+`TestEveryPruneTargetHasAKeyOrIsListed` fails for a new target that is in
+neither column; `TestPruneKeysRoundTrip` (declaration, reconciler, fake
+NetBox, key) and `TestNetBoxKeysTellObjectsApart` (two objects differing in
+one part) cover every keyed target.
+
+### Changed expectations of existing tests
+Go unit tests: no assertion changed. The prune fixtures
+(`newPruneTestServer`, `TestRawCreateAndUpdateKeepWhatTheyReference`,
+`newFakeNetBox`, `pruneRun.deletes`) set a decision that counts every
+undeclared object as removed by a commit (`removedByCommit`), which is what
+they expected before.
+
+e2e (the architect runs them):
+- `power.sh` step 5: feeds 0 -> 4 kept, panel 0 -> 1 kept, "their cables
+  pruned" -> replaced by "the run reports `not deleted: power-feeds`".
+- `pdu.sh` step 7: outlet cables "" -> kept; feeds and panel 0/0 -> the run
+  reports `not deleted: power-feeds`.
+- `tags.sh` step 5: module 0 -> 1 kept (removed outside git), "its power port
+  went with it" -> "the run says why" (`not deleted: modules ...`).
+- `bench.sh`, `changed.sh`, `ipam.sh`, `pdu.sh`, `power.sh`, `rename.sh`,
+  `repo-data.sh`, `run.sh`, `scan.sh`, `tags.sh`, `drift.py`: the wipe goes
+  through `export_fixture.py wipe-managed` instead of `--prune` on an empty
+  data directory.
+- `drift.py`: `drift --write` now also writes kept objects; its scenarios
+  have none (everything managed is declared), so no expectation changed.
+
+### State description length
+`commit=<sha> settings=<12> pruned=<sha> at=<RFC3339>` plus the note:
+181 characters with SHA-1 commits; with SHA-256 189 without the note (the
+note is left out where it does not fit 200). `TestSyncStateWithPruneBaseFits`.
+
+### Tests
+- Per class (`pkg/reconciler/d13_test.go`): `TestD13Movable` (VMs),
+  `TestD13GlobalKey` (VRFs), `TestD13Special` (prefixes),
+  `TestD13Component` (interfaces; a removed device takes addresses,
+  interfaces, cables). Each runs removed-by-commit, never declared, no base,
+  and a change-based run between; every run real and dry, with equal results.
+- Deletion list: `TestD13DeletionsYAML` (match deleted, key differs kept;
+  with and without base history, real and dry), `TestGateDeletesWhatDeletionsYAMLLists`
+  (deleted, key differs, shared key, already gone, declared again),
+  `TestPruneBase/deletions.yaml_counts_only_committed`,
+  `TestLoadDatasetReadsDeletions`, `TestDeletionDeclared` (lint),
+  `TestExportNotesEachEntry`, `TestPlannedOnlyShowsWhatIsKept`.
+- Base: `TestPruneBase` (removed since record, change-based run between,
+  interrupted run, no record, shallow clone, uncommitted data, YAML that does
+  not load, no git), `TestRecordWritesThePruneBase`.
+- Requests: the base is read from git; a converged run makes no more requests.
 
 ## Review

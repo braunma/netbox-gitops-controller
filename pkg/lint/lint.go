@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
+	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -135,6 +136,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkVMs()
 	c.checkTenants()
 	c.checkTags()
+	c.checkDeletions()
 
 	c.locate()
 
@@ -1545,6 +1547,17 @@ func (c *checker) checkTenants() {
 	}
 	for _, vm := range c.ds.VMs {
 		check("virtual machine "+vm.Name, vm.Tenant)
+	}
+}
+
+// checkDeletions warns about a deletions.yaml entry the data declares: the
+// sync never deletes a declared object, so the entry does nothing (D13).
+func (c *checker) checkDeletions() {
+	declared := changeset.Declared(&c.ds)
+	for _, d := range c.ds.Deletions {
+		if declared[changeset.Key{Kind: d.Kind, Key: d.Key}] {
+			c.add(Warning, "deletion-declared", d.Kind+" "+d.Key, "deletions.yaml lists it, but the YAML declares it; it is not deleted")
+		}
 	}
 }
 

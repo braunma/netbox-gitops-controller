@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -55,8 +56,7 @@ type syncScope struct {
 	// started is true once the recorded commit was replaced by the
 	// in-progress note.
 	started bool
-	// pruned is true once this run's prune finished with a base it may
-	// move on from (see pruneGate): its commit is the next prune's base.
+	// pruned: this run's prune finished and its commit is the next base.
 	pruned bool
 }
 
@@ -539,12 +539,8 @@ func (sc *syncScope) record(c *client.NetBoxClient, logger *utils.Logger) {
 	if !sc.started && sc.state.Commit == sc.repo.Head && sc.state.Settings == sc.settings && (!sc.pruned || sc.state.Pruned == sc.repo.Head) {
 		return
 	}
-	// The prune base stays until a pruning run moves it; before any run
-	// recorded one, it is the commit this NetBox was at (D13).
-	pruned := sc.state.Pruned
-	if pruned == "" {
-		pruned = sc.state.Commit
-	}
+	// The prune base stays until a pruning run moves it (D13).
+	pruned := cmp.Or(sc.state.Pruned, sc.state.Commit)
 	if sc.pruned {
 		pruned = sc.repo.Head
 	}

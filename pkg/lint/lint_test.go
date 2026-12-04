@@ -1233,3 +1233,15 @@ func TestDevicePDUs(t *testing.T) {
 	pdu.RackSlug = "other-rack"
 	assertCheck(t, Check(ds, Options{}), "pdu-in-another-rack", 1)
 }
+
+// A deletions.yaml entry the YAML declares does nothing: the sync never
+// deletes a declared object.
+func TestDeletionDeclared(t *testing.T) {
+	ds := baseDataset()
+	ds.Devices = []*models.DeviceConfig{server("web-01", 10)}
+	ds.Deletions = []*models.Deletion{{Kind: "dcim/devices", Key: "web-01", ID: 3}, {Kind: "dcim/devices", Key: "old-01", ID: 4}}
+	got := assertCheck(t, Check(ds, Options{}), "deletion-declared", 1)
+	if !strings.Contains(render(got), "web-01") {
+		t.Errorf("finding = %s", render(got))
+	}
+}

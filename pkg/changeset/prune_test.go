@@ -3,13 +3,16 @@
 package changeset
 
 import (
+	"bytes"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
+	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
 type obj = map[string]interface{}
@@ -117,7 +120,7 @@ func TestUnreadableKeysAreErrors(t *testing.T) {
 
 func decide(gone []Key, kind string, managed ...client.Object) []string {
 	app, ep, _ := strings.Cut(kind, "/")
-	d := NewGate(gone).Decide(app, ep, managed)
+	d := NewGate(gone, &loader.Dataset{}).Decide(app, ep, managed)
 	var out []string
 	for _, o := range managed {
 		key, why := d(o)
@@ -190,5 +193,45 @@ func TestGoneListsRemovedKeys(t *testing.T) {
 	device(moved, "srv-01").SiteSlug = "munich"
 	if g := Compare(dataset(), moved, nil).Gone; len(g) != 0 {
 		t.Errorf("a move is gone: %v", g)
+	}
+}
+
+// deletions.yaml: a listed object goes while its key matches, stays when the
+// key differs; Unmet names each entry no prune reached, and why.
+func TestGateDeletesWhatDeletionsYAMLLists(t *testing.T) {
+	head := dataset()
+	head.Deletions = []*models.Deletion{
+		{Kind: "dcim/devices", Key: "old", ID: 1}, {Kind: "dcim/devices", Key: "wrong", ID: 2},
+		{Kind: "dcim/devices", Key: "gone", ID: 3}, {Kind: "dcim/devices", Key: "sw-01", ID: 4},
+		{Kind: "dcim/devices", Key: "dup", ID: 6},
+	}
+	managed := []client.Object{{"id": float64(1), "name": "old"}, {"id": float64(2), "name": "other"},
+		{"id": float64(5), "name": "loose"}, {"id": float64(6), "name": "dup"}, {"id": float64(7), "name": "dup"}}
+	gate := NewGate(nil, head)
+	d := gate.Decide("dcim", "devices", managed)
+	var got []string
+	for _, o := range managed {
+		key, why := d(o)
+		got = append(got, key+": "+why)
+	}
+	want := []string{"old: ", "other: deletions.yaml lists it as wrong: key differs",
+		"loose: not removed by a commit; see drift",
+		"dup: another managed object has the same key", "dup: another managed object has the same key"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("decided %q, want %q", got, want)
+	}
+	var logged bytes.Buffer
+	previous := utils.DefaultOutput()
+	utils.SetDefaultOutput(&logged)
+	defer utils.SetDefaultOutput(previous)
+	gate.Unmet(utils.NewLogger(false))
+	out := logged.String()
+	for _, want := range []string{"dcim/devices gone (ID 3) not deleted: already gone", "dcim/devices sw-01 (ID 4) not deleted: declared again"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("Unmet logged %q, want %q", out, want)
+		}
+	}
+	if strings.Contains(out, "(ID 1)") || strings.Contains(out, "(ID 2)") || strings.Contains(out, "(ID 6)") {
+		t.Errorf("Unmet logged a reached entry: %q", out)
 	}
 }
