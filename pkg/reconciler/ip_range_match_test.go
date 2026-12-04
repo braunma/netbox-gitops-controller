@@ -332,9 +332,10 @@ func TestIPRangeMatchListsTheRangesOnce(t *testing.T) {
 			listings++
 		}
 	}
-	if listings != 1 || byID != n {
-		t.Errorf("ranges listed %d time(s) and read by ID %d time(s), want 1 and %d: %v",
-			listings, byID, n, m.f.listQueries(rangesPath))
+	// The ranges applied by ID are answered from the listing.
+	if listings != 1 || byID != 0 {
+		t.Errorf("ranges listed %d time(s) and read by ID %d time(s), want 1 and 0: %v",
+			listings, byID, m.f.listQueries(rangesPath))
 	}
 }
 

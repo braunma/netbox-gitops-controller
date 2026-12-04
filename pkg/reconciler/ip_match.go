@@ -106,14 +106,6 @@ type ipPhase struct {
 	// applied holds, by key, the address an earlier declaration of the
 	// same key was applied as: an address declared twice is one address.
 	applied map[string]int
-	release func()
-}
-
-// done drops what the match read.
-func (p *ipPhase) done() {
-	if p != nil && p.release != nil {
-		p.release()
-	}
 }
 
 // ipHost is an address without its mask, written the way netip writes it.
@@ -192,7 +184,7 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 			table = "null"
 		}
 		hit := false
-		if objs, ok := c.PreloadedAddresses(table); ok && table != nil && table != 0 {
+		if objs, ok := c.Listed("ipam", "ip-addresses", "vrf_id", table); ok && table != nil && table != 0 {
 			for _, obj := range objs {
 				if ipObjectHost(obj) == m.host {
 					found[i] = append(found[i], obj)
@@ -311,7 +303,6 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		keyOf[id] = i
 		p.matches[i].id, p.matches[i].obj = id, read[id]
 	}
-	p.release = c.KeepAddresses(all)
 	return p, nil
 }
 

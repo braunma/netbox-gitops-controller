@@ -100,14 +100,10 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 	if err != nil {
 		return err
 	}
-	release := fr.client.KeepObjects("dcim", "racks", kept)
-	defer release()
-	feeds, keptFeeds, err := fr.matchFeeds(racks, placements, matched)
+	feeds, err := fr.matchFeeds(racks, placements, matched)
 	if err != nil {
 		return err
 	}
-	releaseFeeds := fr.client.KeepObjects("dcim", "power-feeds", keptFeeds)
-	defer releaseFeeds()
 
 	panels := map[string]int{} // power panels applied in this run
 	for i, rack := range racks {

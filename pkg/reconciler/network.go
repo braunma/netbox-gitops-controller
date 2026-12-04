@@ -569,7 +569,7 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 // Finding each address costs a request of its own, which for a thousand
 // addresses is most of a run that changes nothing. So a routing table with
 // addressPreloadMinimum or more declared addresses is listed once up front and
-// the match reads it from that list (see client.PreloadAddresses).
+// the match reads it from that list (see client.Load).
 func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
 	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
 
@@ -583,9 +583,9 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 		}
 		declared[a.VRF] = 0
 		if a.VRF == "" {
-			defer nr.client.PreloadAddresses("null")()
+			nr.client.Load("ipam", "ip-addresses", "vrf_id", "null")
 		} else if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok {
-			defer nr.client.PreloadAddresses(vrfID)()
+			nr.client.Load("ipam", "ip-addresses", "vrf_id", vrfID)
 		}
 	}
 
@@ -599,7 +599,6 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 	if err != nil {
 		return err
 	}
-	defer phase.done()
 
 	for i, a := range addresses {
 		m := phase.matches[i]

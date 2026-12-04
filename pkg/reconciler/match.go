@@ -310,7 +310,7 @@ func (in matchInput[T]) decide() (matchResult, error) {
 			objs := l.objs
 			if l.filter != nil {
 				var err error
-				if objs, err = c.FindComponent(k.app, k.endpoint, l.filter); err != nil {
+				if objs, err = c.Filter(k.app, k.endpoint, l.filter); err != nil {
 					return 0, fmt.Errorf("failed to look up %s %s %s: %w", k.label, in.name(d), l.where, err)
 				}
 			}
@@ -381,7 +381,7 @@ func (in matchInput[T]) checkPrevious(res matchResult, skipped func(T) bool) err
 			continue
 		}
 		prev := in.renameFrom(d)
-		found, err := c.FindComponent(k.app, k.endpoint, filter)
+		found, err := c.Filter(k.app, k.endpoint, filter)
 		if err != nil {
 			return fmt.Errorf("failed to look up the previous %s %s of %s %s: %w", k.noun(), prev, k.label, in.name(d), err)
 		}
