@@ -199,6 +199,11 @@ func (e *exporter) addNodes(p, kind string, entries []*yaml.Node) {
 	if len(entries) == 0 {
 		return
 	}
+	for _, n := range entries {
+		if e.opts.Note != "" {
+			n.HeadComment = strings.TrimPrefix(n.HeadComment+"\n"+e.opts.Note, "\n")
+		}
+	}
 	// Two kinds never share a file: the loader reads a folder as one kind.
 	ext := path.Ext(p)
 	stem := strings.TrimSuffix(p, ext)

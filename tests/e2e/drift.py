@@ -341,10 +341,10 @@ interfaces:
 def setup():
     section("setup")
     print(f"  NetBox {'.'.join(map(str, version()))} at {URL}")
-    empty = os.path.join(WORK, "empty")
-    os.makedirs(os.path.join(empty, "definitions"), exist_ok=True)
-    os.makedirs(os.path.join(empty, "inventory"), exist_ok=True)
-    subprocess.run([BIN, "--data-dir", empty, "--full", "--prune"], capture_output=True, text=True)
+    # D13: --prune deletes only what a commit removed and cannot wipe; the
+    # fixture deletes what carries the managed tag through the API instead.
+    subprocess.run([sys.executable, os.path.join(SRC, "tests/e2e/export_fixture.py"), "wipe-managed"],
+                   capture_output=True, text=True)
     for path in ("dcim/devices/", "virtualization/virtual-machines/", "ipam/ip-addresses/", "ipam/prefixes/",
                  "ipam/vlans/", "dcim/racks/", "dcim/sites/", "extras/custom-fields/",
                  "extras/tags/?slug=gitops-state"):

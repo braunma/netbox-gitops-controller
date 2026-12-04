@@ -12,7 +12,8 @@
 #      the tags somebody added by hand;
 #   4. a template interface dropped from the device YAML survives a prune,
 #      tagged or not;
-#   5. a module removed from the YAML is pruned, its bay stays;
+#   5. a module removed from the YAML outside git is kept and reported (D13);
+#      its bay stays;
 #   6. a hand-made untagged interface survives every prune.
 #
 #   NETBOX_URL    base URL, e.g. http://127.0.0.1:8000
@@ -80,9 +81,9 @@ cleanup() {
 trap cleanup EXIT
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   local tag; tag="$(id_of "extras/tags/?slug=gitops-state")"
   [ -n "${tag}" ] && del "extras/tags/${tag}"
 }
@@ -225,11 +226,11 @@ is "the hand-made interface survives" "$(count "dcim/interfaces/?id=${HAND_IF}")
 is "the hand-made interface stays untagged" "$(count "dcim/interfaces/?id=${HAND_IF}&tag=gitops")" "0"
 
 # ---------------------------------------------------------------------------
-echo "==> 5. a module removed from the YAML is pruned, its bay stays"
+echo "==> 5. a module removed from the YAML outside git is kept (D13), its bay stays"
 devices "" ""
 sync prune5 --full --prune
-is "the module is gone" "$(count "dcim/modules/?device_id=${SRV}")" "0"
-is "its power port went with it" "$(count "dcim/power-ports/?device_id=${SRV}")" "1"
+is "the module stays" "$(count "dcim/modules/?device_id=${SRV}")" "1"
+expect "the run says why" prune5 'not deleted: modules .*not removed by a commit'
 is "the bay stays, tagged" "$(count "dcim/module-bays/?device_id=${SRV}&tag=gitops")" "1"
 is "the PDU keeps its outlets" "$(count 'dcim/power-outlets/?device=tag-pdu-01&tag=gitops')" "2"
 is "the chassis keeps its bays" "$(count 'dcim/device-bays/?device=tag-chassis-01&tag=gitops')" "2"

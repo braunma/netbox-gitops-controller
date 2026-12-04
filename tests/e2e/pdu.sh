@@ -14,8 +14,8 @@
 #   5. a server on the feeds moves behind the PDUs when its YAML says so;
 #   6. an outlet added to the PDU's device type reaches the PDUs, and a
 #      server whose power block is removed comes off its outlets at once;
-#   7. a full --prune with the power declarations removed takes the cables
-#      and feeds away.
+#   7. a full --prune with the power declarations removed in a commit takes
+#      the cables and feeds away.
 #
 #   NETBOX_URL     base URL, e.g. http://127.0.0.1:8000
 #   NETBOX_TOKEN   API token
@@ -59,7 +59,15 @@ count() { q "$1" 'len(r)'; }
 id_of() { q "$1" 'r[0]["id"] if len(r) == 1 else ""'; }
 is() { if [ "$2" = "$3" ]; then ok "$1" "$2"; else fail "$1" "got '$2', want '$3'"; fi; }
 
-sync() { local log="$1"; shift; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
+# D13: a prune deletes what a commit removed, so the data directory is a git
+# repository and every sync runs on a commit of what it holds.
+commit_data() {
+  git -C "${DIR}" init -q 2>/dev/null
+  git -C "${DIR}" add -A
+  git -C "${DIR}" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m "$1" >/dev/null
+}
+sync() { local log="$1"; shift; commit_data "${log}"; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
 summary() { grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted, [0-9]+ unchanged' "${WORK}/$1.log" | tail -1; }
 
 converged() { # converged <label>
@@ -96,9 +104,9 @@ cleanup() {
 trap cleanup EXIT
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   local tag; tag="$(id_of "extras/tags/?slug=gitops-state")"
   [ -n "${tag}" ] && del "extras/tags/${tag}"
 }

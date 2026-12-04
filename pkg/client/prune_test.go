@@ -36,6 +36,9 @@ func newPruneTestServer(t *testing.T, dryRun bool) (*pruneTestServer, *NetBoxCli
 		dryRun:     dryRun,
 	}
 	c.tagManager = NewTagManager(c)
+	// D13: these tests are about what else keeps an object; every undeclared
+	// one counts as removed by a commit, as every one did before.
+	c.decide = removedByCommit
 	return p, c
 }
 

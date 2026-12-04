@@ -83,18 +83,10 @@ match the **filename only**, not the path — a file inside a directory whose
 name matches a pattern is still loaded. An invalid glob fails at startup rather
 than silently matching nothing.
 
-> **Pruning:** A parked file is invisible to the controller, so `--prune`
-> cannot tell its objects apart from orphans. Two cases, and only you can tell
-> them apart:
->
-> - Objects **another system owns** were never created here, carry no `gitops`
->   tag, and are safe — pruning touches no untagged object except a cable left
->   without terminations.
-> - Objects **this controller previously created** from a file you have now
->   parked still carry the tag and **will be deleted** as orphans.
->
-> A run that both skips files and uses `--prune` warns and lists the skipped
-> files before deleting anything. Preview with `--dry-run --full --prune` first.
+> **Pruning:** A parked file is invisible to the controller, at the commit of
+> the last pruning run as much as now, so no commit removed its objects and
+> `--prune` keeps them (D13), reporting each managed one as `not deleted`. A
+> run that both skips files and uses `--prune` lists the skipped files.
 
 ## Front Ports Across NetBox Releases
 
@@ -164,7 +156,7 @@ image — the reverse order used for `--prune` — by
   * **Components NetBox creates itself get the tag too.** NetBox creates a device's power ports, power outlets, console ports, module bays, device bays and template interfaces from the device type and from installed module types, untagged. The sync adds the tag to them (a full sync does so for devices that already exist), so a managed device shows no object that looks unmanaged. This never makes a prune delete one: power ports, outlets, console ports and bays are not pruned at all, and a port of the device type is kept by every prune whether the YAML lists it or not.
   * **Default behavior:** If you remove a device from the YAML file, it is **not** deleted from NetBox — the tool only creates and updates objects unless you opt into pruning. One exception: a cable that occupies a port a declared `link:` needs is deleted to make room, tagged or not.
   * **A second tag, `gitops-state`,** is the controller's note to itself: its description holds the commit NetBox was last synced to, which is what a [change-based sync](USAGE.md#what-a-sync-looks-at) compares against. It is never attached to an object. Leave it alone; deleting it only makes the next sync a full one.
-  * **Pruning (`--prune`):** Run a full sync with `--prune` (`--full --prune` in a git checkout) to delete orphans — objects that still carry the `gitops` tag but are no longer declared in YAML. Pruning deletes only managed objects, except cables left without terminations; tags themselves are never pruned. Combine with `--dry-run` to preview the deletions before applying them. Pruning is scoped to the phases that run (`--only`) and cannot be combined with `--site`/`--device`/`--vm`. See [Pruning Orphans](USAGE.md#pruning-orphans) for the full semantics.
+  * **Pruning (`--prune`):** Run a full sync with `--prune` (`--full --prune` in a git checkout) to delete what a reviewed commit removed: managed objects (carrying the `gitops` tag) that the commit of the last pruning run declared and the YAML no longer does. Any other undeclared managed object is kept and reported, and without git history nothing counts as removed. Pruning deletes only managed objects, except cables left without terminations; tags themselves are never pruned. Combine with `--dry-run` to preview the deletions before applying them. Pruning is scoped to the phases that run (`--only`) and cannot be combined with `--site`/`--device`/`--vm`. See [Pruning Orphans](USAGE.md#pruning-orphans) for the full semantics.
 
 ## Tenants
 

@@ -62,6 +62,9 @@ func newFakeNetBox(t *testing.T) (*fakeNetBox, *client.NetBoxClient) {
 	if err != nil {
 		t.Fatalf("NewClient() against fake NetBox: %v", err)
 	}
+	// D13: the tests that prune are about what else keeps an object; every
+	// undeclared one counts as removed by a commit, as every one did before.
+	c.SetPruneDecision(removedByCommit)
 	f.resetMutations()
 	return f, c
 }

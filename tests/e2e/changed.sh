@@ -69,9 +69,9 @@ state() { field "extras/tags/?slug=gitops-state" description; }
 serial() { field "dcim/devices/?name=$1" serial; }
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   # Tags are never pruned, so the state tag of an earlier run is still there.
   local tag
   tag="$(field "extras/tags/?slug=gitops-state" id)"
