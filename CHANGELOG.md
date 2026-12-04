@@ -348,6 +348,12 @@ are about to run before applying a sync with pruning enabled.
   panels, module bays and parents were not followed). A full, unrestricted
   sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
   addresses and racks in one info line each.
+- **Two declarations that could both be one moved address stop the run.**
+  When an address leaves its VRF and the same device or VM declares the host
+  in two other VRFs in one commit, it is not clear which of them it moved
+  to; the run now stops before an address is written and says so. Before,
+  the first declaration took the address and the second was created.
+  Declare one of them first, then the other in a later commit.
 - **Ambiguous lookups now stop the run.** When the lookup of a declared
   object (a site, prefix, interface, template or any other type) finds more
   than one object in NetBox, the run stops with an error that names the

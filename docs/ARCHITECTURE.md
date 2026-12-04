@@ -243,7 +243,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | done |
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
 | 14b | D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list | open |
-| 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | in progress |
+| 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
 | 15c | Bulk reads instead of per-object reads, ordered by the benchmark (D11); target: converged full run of the large dataset far below 3,376 requests / 10 min | open |
 | 15d | Caches merged (D10) | open |
 | 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (today 10 min vs. 4 s); otherwise it stays | open |
@@ -307,3 +307,5 @@ Measuring for 15a showed that the growth is the per-kind glue around
 `matchObjects` (about 1,100 lines in seven functions), not the client's write
 paths, which already share one `apply`. The former 15a and 15b are therefore
 one order: one match driver, per kind only what differs.
+After 15a: 44,538 lines (−662), 2,889 above `main`; the request counts of
+the benchmark are unchanged.

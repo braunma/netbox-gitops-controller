@@ -251,3 +251,31 @@ did not run `make e2e`, `drift.sh` or `make bench`: they need the NetBox at
 127.0.0.1:8000.
 
 ## Review
+
+Architect, after c66bb13:
+
+- Target met: devices, VMs, VLANs, IP ranges, racks, feeds and IP addresses
+  run on `decide`; per kind only keys, identities, lookups and messages
+  remain. No existing test changed (only `match_driver_test.go` added).
+  Gate rerun on the branch: `make check` ✓, `make coverage` 76.1 % ✓,
+  `make build` ✓.
+- Real NetBox on c66bb13: all eight `make e2e` suites, `tests/e2e/drift.sh`
+  and `make bench` passed. Bench, small dataset: every request count equal
+  to fad7159 (converged full 206, change-based 35, initial 671); seconds
+  23.7 / 3.4 / 92.0 against 27.1 / 4.7 / 99.7.
+- Open questions:
+  1. Budget missed by 138 lines (44,538 against 44,400): **accepted**, not
+     closed by trimming comments elsewhere. The branch target (≤ `main`,
+     41,649) is unchanged; the gap is stated in ARCHITECTURE.md, not moved
+     silently into another order.
+  2. `matchesEndpoint`: left in place. The permission check refused the
+     deletion to the implementer; the architect does not carry it out in
+     its stead. Raised with the owner.
+  3. Exported dead code removed: accepted (nothing called it, tests
+     included; the build proves it).
+  4. Behaviour: accepted. The one user-visible change, two declarations
+     taking one address from another VRF, is now an error before any write
+     (G1) and is in the CHANGELOG. The device/VM "Moving" line compares
+     placement text; it appears only when an identity, not the key, matched,
+     so a converged run cannot log it.
+- **Approved.**
