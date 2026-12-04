@@ -233,7 +233,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 3 | [VLANs on `match.go`: key includes site or group; remove the patch from #111](plan/03-vlan-identity.md) | done |
 | 4 | [IP ranges: key VRF + addresses, predecessor by overlap; remove the patch from #122](plan/04-ip-range-identity.md) | done |
 | 5 | [`Apply` never guesses: ambiguous lookups are an error, "new" means create, labels for unnamed objects](plan/05-apply-no-guessing.md) | done |
-| 6 | Benchmark: request count and wall time of a full sync on a generated dataset, `main` vs. this branch (D11) | in progress |
+| 6 | [Benchmark: request count and wall time of a full sync, `main` vs. this branch (D11)](plan/06-benchmark.md) | done |
 | 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target (summarised in step 8) | done |
 | 8 | [Classify every kind on both axes, YAML and GUI edits (D8, D12)](plan/08-classification.md) | done |
 | 9 | [G-CABLE: cables keyed by typed terminations](plan/09-cable-identity.md) | in progress |

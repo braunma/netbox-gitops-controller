@@ -290,3 +290,15 @@ converged `--full` are the sync state tag (withdraw, record).
   budget (a few dozen listings for the large dataset).
 
 ## Review
+
+Architect:
+
+- Round 0 (9649d6f): measurement and deliverables accepted. Finding R1
+  (failure question): the e2e scripts prune every gitops-tagged object of
+  whatever `NETBOX_URL` names, guarded only by a comment.
+- Round 1 (9e89652): `tests/e2e/guard.sh`, sourced by all 14 writing
+  scripts, refuses a non-local NetBox unless `E2E_ALLOW_REMOTE_NETBOX=yes`;
+  the CI e2e job sets it next to its service URL. Checked by the architect:
+  `NETBOX_URL=http://netbox.example.com tests/e2e/run.sh` exits 2.
+- Decisions: baseline for "not slower" is `main` (e8ee235); the small
+  dataset is run per step, the large one at milestones. **Approved.**
