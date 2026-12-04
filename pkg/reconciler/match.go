@@ -15,7 +15,8 @@ import (
 // matchInput is what matchObjects pairs up: the objects the YAML declares
 // and the objects this tool manages in NetBox, compared by a key that holds
 // no field a declaration may change (no site, cluster or tenant), so an
-// object is found wherever it is now.
+// object is found wherever it is now. A kind's match fills in only what
+// differs between kinds and runs decide, the one driver (D1).
 type matchInput[T any] struct {
 	declared []T
 	managed  []client.Object
@@ -25,23 +26,83 @@ type matchInput[T any] struct {
 	// previous is the key a declared object had before (rename_from); ""
 	// for none. It is used only when nothing managed has the current key.
 	previous func(T) string
-	// fallback looks a declared object up live when nothing managed matches
-	// it, for an object NetBox holds without the managed tag. It returns the
-	// object's ID, or 0 when there is none. Nil for no fallback.
-	fallback func(T) (int, error)
-	// fallbackUnclaimed is fallback for a type whose previous object is found
-	// among the managed ones (an IP range whose addresses changed): it is
-	// also given the managed objects that no current or previous key
-	// claimed, the same list for every call. A managed object it returns
-	// counts as matched. Used instead of fallback when set.
+	// fallback looks a declared object up when nothing managed matches it,
+	// and returns its ID, or 0 for none. fallbackUnclaimed is fallback that
+	// is also given the managed objects no current or previous key claimed,
+	// the same list for every call; a managed object it returns counts as
+	// matched. fallbackAt, set by decide, is fallbackUnclaimed with the
+	// declaration's index. The first set of the three is used.
+	fallback          func(T) (int, error)
 	fallbackUnclaimed func(T, []client.Object) (int, error)
+	fallbackAt        func(int, T, []client.Object) (int, error)
 	// record is the client whose run record (D9) the match writes: the
 	// managed objects it was given and the matched ID of every declaration,
 	// under kind's app and endpoint. Every match in the reconcilers sets it
 	// (TestEveryMatchWritesTheRecord); only tests of the match alone leave
-	// it nil.
+	// it nil. decide also reads NetBox through it.
 	record *client.NetBoxClient
 	kind   matchKind
+
+	// The rest is read by decide only.
+	// list: decide lists managed, the objects of the kind tagged gitops
+	// (none in a NetBox without the tag yet).
+	list bool
+	// name names a declaration in messages; renameFrom is its rename_from.
+	name, renameFrom func(T) string
+	// skipped marks a declaration skipped for an unresolved reference. It
+	// is matched by key and previous key only, so its object is neither
+	// reported nor pruned, and no other declaration takes an unclaimed
+	// object one of its identities finds: it may be its own.
+	skipped func(T) bool
+	// identities are tried in order once key and previous key missed, on
+	// the managed objects no key claimed: a key edited in the NetBox GUI or
+	// in the YAML without rename_from (D12 rule 2), or an object moved. Each
+	// returns what it is ("serial S-1") and the test of an object, nil for
+	// a declaration without it. The first that finds objects decides: one
+	// is taken; several, or one an earlier declaration took, are an error.
+	identities []identity[T]
+	// adopt returns the lookups of an untagged object, tried in order until
+	// one finds objects that no declaration has under its key: one is
+	// adopted, several are an error.
+	adopt func(T) []adoptLookup
+	// previousLookup is the filter that finds a declaration under its
+	// previous key: rename_from naming an object without the managed tag
+	// stops the run. Nil, or a nil filter, for no check.
+	previousLookup func(T) map[string]interface{}
+	// placed is where a declaration goes ("cluster prod"): a matched object
+	// whose kind.placement differs is logged as moved. "" for no log.
+	placed func(T) string
+	// moved renders an object an identity found as a move ("rack R01 (ID:
+	// 4) from ... to ..."). Nil: an identity finds a key edited elsewhere,
+	// and was says how NetBox has the object (nil: "is called <name> in
+	// NetBox").
+	moved func(T, client.Object, int) string
+	was   func(T, client.Object) string
+	// report logs the managed objects of the kind no declaration has.
+	report bool
+}
+
+// identity is a secondary identity of a declaration (see matchInput).
+type identity[T any] func(T) (string, objectTest)
+
+type objectTest func(client.Object) (bool, error)
+
+// adoptLookup is one lookup of an untagged object: filter is asked of
+// NetBox, or, when it is nil, objs are the objects already read.
+type adoptLookup struct {
+	filter map[string]interface{}
+	objs   []client.Object
+	where  string
+}
+
+// seq returns 0..n-1: a kind whose declarations need more than themselves
+// (a resolved placement) matches their indexes.
+func seq(n int) []int {
+	s := make([]int, n)
+	for i := range s {
+		s[i] = i
+	}
+	return s
 }
 
 // matchDuplicate is a key that more than one managed object has.
@@ -68,6 +129,9 @@ type matchResult struct {
 	// (matchKind.reportUndeclared), which also holds what other matches and
 	// writes of the kind declared.
 	undeclared []client.Object
+	// read holds the managed objects and the untagged ones decide adopted,
+	// which answer the apply by ID.
+	read []client.Object
 }
 
 // matchObjects pairs each declared object with a managed one by key, then by
@@ -143,8 +207,9 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 		in.write(res)
 		return res, nil
 	}
+	unclaimedToo := in.fallbackUnclaimed != nil || in.fallbackAt != nil
 	var unclaimed []client.Object
-	if in.fallbackUnclaimed != nil {
+	if unclaimedToo {
 		for _, obj := range in.managed {
 			if !claimed[utils.GetIDFromObject(obj)] {
 				unclaimed = append(unclaimed, obj)
@@ -152,14 +217,17 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 		}
 	}
 	for i, d := range in.declared {
-		if res.ids[i] != 0 || (in.fallback == nil && in.fallbackUnclaimed == nil) {
+		if res.ids[i] != 0 || (in.fallback == nil && !unclaimedToo) {
 			continue
 		}
 		var id int
 		var err error
-		if in.fallbackUnclaimed != nil {
+		switch {
+		case in.fallbackAt != nil:
+			id, err = in.fallbackAt(i, d, unclaimed)
+		case in.fallbackUnclaimed != nil:
 			id, err = in.fallbackUnclaimed(d, unclaimed)
-		} else {
+		default:
 			id, err = in.fallback(d)
 		}
 		if err != nil {
@@ -168,7 +236,7 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 		if id != 0 {
 			res.ids[i] = id
 			res.adopted[i] = true
-			if in.fallbackUnclaimed != nil {
+			if unclaimedToo {
 				claimed[id] = true
 			}
 		}
@@ -193,6 +261,240 @@ func (in matchInput[T]) write(res matchResult) {
 	in.record.RecordMatch(in.kind.app, in.kind.endpoint, in.managed, res.ids)
 }
 
+// decide is the match every kind runs, before the first write of its phase
+// (D1): it lists the managed objects, pairs each declaration by key and
+// previous key (matchObjects), then, for one that missed and is not
+// skipped, by its identities among the unclaimed managed objects, then by
+// adopting an untagged object. Every ambiguity is an error before any
+// write: a key that several managed objects have, an identity that finds
+// several objects or one another declaration took, several untagged
+// objects, a rename_from naming an untagged object. It logs each outcome
+// and, with report, the managed objects no declaration has.
+func (in matchInput[T]) decide() (matchResult, error) {
+	c, k := in.record, in.kind
+	if in.list && c.ManagedTagID() != 0 {
+		managed, err := c.Filter(k.app, k.endpoint, map[string]interface{}{"tag": constants.ManagedTagSlug})
+		if err != nil {
+			return matchResult{}, fmt.Errorf("failed to list the %ss tagged %s: %w", k.label, constants.ManagedTagSlug, err)
+		}
+		in.managed = managed
+	}
+	skipped := func(d T) bool { return in.skipped != nil && in.skipped(d) }
+	keys := map[string]bool{}
+	var skippedTests []objectTest
+	for _, d := range in.declared {
+		keys[in.key(d)] = true
+		for _, ident := range in.identities {
+			if _, test := ident(d); test != nil && skipped(d) {
+				skippedTests = append(skippedTests, test)
+			}
+		}
+	}
+	takenBy := map[int]int{}
+	by := make([]string, len(in.declared))
+	was := make([]client.Object, len(in.declared))
+	var adopted []client.Object
+
+	// identify finds a declaration among the unclaimed managed objects.
+	identify := func(i int, d T, unclaimed []client.Object) (int, error) {
+		for _, ident := range in.identities {
+			what, test := ident(d)
+			if test == nil {
+				continue
+			}
+			var hits []client.Object
+			for _, obj := range unclaimed {
+				ok, err := test(obj)
+				if err != nil {
+					return 0, err
+				}
+				held, err := anyTest(skippedTests, obj)
+				if err != nil {
+					return 0, err
+				}
+				if ok && held {
+					c.Logger().Warning("  ⚠ %s %s: the %s %s tagged %s may be the one of a %s skipped for an unresolved"+
+						" reference; not taking it", k.label, in.name(d), k.label, k.describe([]client.Object{obj}),
+						constants.ManagedTagSlug, k.label)
+				}
+				if ok && !held {
+					hits = append(hits, obj)
+				}
+			}
+			switch {
+			case len(hits) == 0:
+				continue
+			case len(hits) > 1:
+				return 0, fmt.Errorf("%s %s: %d %ss tagged %s that no declaration has under their %s have its %s (%s),"+
+					" so it is not clear which of them it is; nothing was changed in the %s phase. %s",
+					k.label, in.name(d), len(hits), k.label, constants.ManagedTagSlug, k.noun(), what, k.describe(hits),
+					k.label, k.notMeantText())
+			}
+			id := utils.GetIDFromObject(hits[0])
+			if j, ok := takenBy[id]; ok {
+				return 0, fmt.Errorf("%ss %s (by %s) and %s (by %s) both identify the %s %s tagged %s, which no declaration"+
+					" has under its %s, so it is not clear which of them it is; nothing was changed in the %s phase."+
+					" Declare one of them under the %s's current %s first, or delete the %s or remove its %s tag in NetBox",
+					k.label, in.name(in.declared[j]), by[j], in.name(d), what, k.label, k.describe(hits), constants.ManagedTagSlug,
+					k.noun(), k.label, k.label, k.noun(), k.label, constants.ManagedTagSlug)
+			}
+			takenBy[id], by[i], was[i] = i, what, hits[0]
+			return id, nil
+		}
+		return 0, nil
+	}
+	// adopt finds a declaration as an object NetBox holds without the tag.
+	adopt := func(d T) (int, error) {
+		if in.adopt == nil {
+			return 0, nil
+		}
+		for _, l := range in.adopt(d) {
+			objs := l.objs
+			if l.filter != nil {
+				var err error
+				if objs, err = c.FindComponent(k.app, k.endpoint, l.filter); err != nil {
+					return 0, fmt.Errorf("failed to look up %s %s %s: %w", k.label, in.name(d), l.where, err)
+				}
+			}
+			var free []client.Object
+			for _, obj := range objs {
+				if !c.HasManagedTag(obj) || !keys[in.objectKey(obj)] {
+					free = append(free, obj)
+				}
+			}
+			if len(free) > 0 {
+				id, err := k.fallbackID(in.name(d), l.where, free)
+				if obj := objectByID(free, id); obj != nil {
+					adopted = append(adopted, obj)
+				}
+				return id, err
+			}
+		}
+		return 0, nil
+	}
+	in.fallbackAt = func(i int, d T, unclaimed []client.Object) (int, error) {
+		if skipped(d) {
+			return 0, nil
+		}
+		if id, err := identify(i, d, unclaimed); id != 0 || err != nil {
+			return id, err
+		}
+		return adopt(d)
+	}
+	res, err := matchObjects(in)
+	if err != nil {
+		return res, err
+	}
+	if len(res.duplicates) > 0 {
+		return res, k.duplicatesError(res.duplicates)
+	}
+	if err := in.checkPrevious(res, skipped); err != nil {
+		return res, err
+	}
+	in.log(res, skipped, by, was)
+	if in.report {
+		k.reportUndeclared(c)
+	}
+	res.read = append(append([]client.Object(nil), in.managed...), adopted...)
+	return res, nil
+}
+
+func anyTest(tests []objectTest, obj client.Object) (bool, error) {
+	for _, test := range tests {
+		if ok, err := test(obj); ok || err != nil {
+			return ok, err
+		}
+	}
+	return false, nil
+}
+
+// checkPrevious stops the run for a declared object that matched nothing
+// while its rename_from names an object NetBox holds without the managed
+// tag. Creating it under the new key would leave the old one as a second
+// object for the same thing, and renaming it would act on the operator's
+// claim about an object this tool does not manage, which a typo could point
+// at something unrelated. So it is an error, as RenameLookup made it.
+func (in matchInput[T]) checkPrevious(res matchResult, skipped func(T) bool) error {
+	if in.previousLookup == nil {
+		return nil
+	}
+	c, k := in.record, in.kind
+	var problems []string
+	for i, d := range in.declared {
+		filter := in.previousLookup(d)
+		if res.ids[i] != 0 || filter == nil || skipped(d) {
+			continue
+		}
+		prev := in.renameFrom(d)
+		found, err := c.FindComponent(k.app, k.endpoint, filter)
+		if err != nil {
+			return fmt.Errorf("failed to look up the previous %s %s of %s %s: %w", k.noun(), prev, k.label, in.name(d), err)
+		}
+		var unmanaged []client.Object
+		for _, obj := range found {
+			if !c.HasManagedTag(obj) {
+				unmanaged = append(unmanaged, obj)
+			}
+		}
+		if len(unmanaged) == 0 {
+			continue
+		}
+		problems = append(problems, fmt.Sprintf("%s %s: rename_from %s matches an object that is not managed by this tool"+
+			" (no %q tag: %s), and renaming it could rename something unrelated. Rename it in NetBox by hand, or declare"+
+			" it under its current %s first so it is adopted",
+			k.endpoint, in.name(d), prev, constants.ManagedTagSlug, k.describe(unmanaged), k.noun()))
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s; nothing was changed in the %s phase", strings.Join(problems, "\n"), k.label)
+	}
+	return nil
+}
+
+// log tells the operator what the match found for each declaration that
+// is written: renamed, found by an identity (moved, or edited in NetBox and
+// reverted), adopted, held under both its names, moved to another place.
+func (in matchInput[T]) log(res matchResult, skipped func(T) bool, by []string, was []client.Object) {
+	logger, k := in.record.Logger(), in.kind
+	label := strings.ToUpper(k.label[:1]) + k.label[1:]
+	managedKeys := make(map[string]bool, len(in.managed))
+	for _, obj := range in.managed {
+		managedKeys[in.objectKey(obj)] = true
+	}
+	for i, d := range in.declared {
+		id := res.ids[i]
+		if id <= 0 || skipped(d) {
+			continue
+		}
+		name := in.name(d)
+		switch old := was[i]; {
+		case res.renamed[i] && in.was != nil:
+			logger.Info("  ⟳ %s %s (ID: %d) %s (rename_from %s): changing it", label, name, id,
+				in.was(d, objectByID(in.managed, id)), in.renameFrom(d))
+		case res.renamed[i]:
+			logger.Info("  ⟳ Renaming %s %s → %s (ID: %d)", k.label, in.renameFrom(d), name, id)
+		case old != nil && in.moved != nil:
+			logger.Info("  ⟳ Moving %s", in.moved(d, old, id))
+		case old != nil:
+			how := "is called " + objectName(old) + " in NetBox"
+			if in.was != nil {
+				how = in.was(d, old)
+			}
+			logger.Info("  ⟳ %s %s (ID: %d) %s (found by its %s): renamed in NetBox, reverted", label, name, id, how, by[i])
+		case res.adopted[i]:
+			logger.Debug("  %s %s (ID: %d) is not tagged %s yet; it is adopted", label, name, id, constants.ManagedTagSlug)
+		case in.previous != nil && in.previous(d) != "" && in.previous(d) != in.key(d) && managedKeys[in.previous(d)]:
+			logger.Warning("  ⚠ %s %s declares rename_from %s, but managed %ss exist under both %ss;"+
+				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", label, name, in.renameFrom(d), k.label, k.noun())
+		}
+		if in.placed == nil {
+			continue
+		}
+		if obj, to := objectByID(in.managed, id), in.placed(d); obj != nil && to != "" && k.placement(obj) != to {
+			logger.Info("  ⟳ Moving %s %s (ID: %d) from %s to %s", k.label, name, id, k.placement(obj), to)
+		}
+	}
+}
+
 // matchKind names a matched type in what the match tells the operator.
 type matchKind struct {
 	// label is the type in a sentence ("device", "VM"); app and endpoint
@@ -210,6 +512,9 @@ type matchKind struct {
 	// name names a NetBox object of the type for the operator; nil for its
 	// name field. A type without a name (an IP range) renders its key.
 	name func(client.Object) string
+	// notMeant is the way out when an identity finds several objects; ""
+	// for deleting them or removing their tag.
+	notMeant string
 }
 
 // noun is what the key of the type is called in a sentence.
@@ -220,17 +525,33 @@ func (k matchKind) noun() string {
 	return k.keyNoun
 }
 
+func (k matchKind) notMeantText() string {
+	if k.notMeant != "" {
+		return k.notMeant
+	}
+	return fmt.Sprintf("Delete the %ss that are not meant or remove their %s tag in NetBox", k.label, constants.ManagedTagSlug)
+}
+
+// objName names a NetBox object of the type.
+func (k matchKind) objName(obj client.Object) string {
+	if k.name != nil {
+		return k.name(obj)
+	}
+	return objectName(obj)
+}
+
 // describe renders objects as "name (ID 4, site berlin), ...".
 func (k matchKind) describe(objs []client.Object) string {
 	parts := make([]string, 0, len(objs))
 	for _, obj := range objs {
-		name := objectName(obj)
-		if k.name != nil {
-			name = k.name(obj)
-		}
-		parts = append(parts, fmt.Sprintf("%s (ID %d, %s)", name, utils.GetIDFromObject(obj), k.placement(obj)))
+		parts = append(parts, fmt.Sprintf("%s (ID %d, %s)", k.objName(obj), utils.GetIDFromObject(obj), k.placement(obj)))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// movedText renders an object found at another place, for matchInput.moved.
+func (k matchKind) movedText(old client.Object, id int, to string) string {
+	return fmt.Sprintf("%s %s (ID: %d) from %s to %s", k.label, k.objName(old), id, k.placement(old), to)
 }
 
 // duplicatesError names every key that more than one managed object has,
@@ -266,126 +587,16 @@ func (k matchKind) fallbackID(name, where string, found []client.Object) (int, e
 
 // reportUndeclared lists the managed objects of the kind that the matches
 // were given and the run record does not hold as declared. It reads only the
-// record, so it costs no request.
+// record, so it costs no request. They are never deleted here; that stays
+// with --prune.
 func (k matchKind) reportUndeclared(c *client.NetBoxClient) {
-	k.logUndeclared(c.Logger(), c.UndeclaredManaged(k.app, k.endpoint))
-}
-
-// logUndeclared lists the managed objects no declaration matched. They are
-// never deleted here; that stays with --prune.
-func (k matchKind) logUndeclared(logger *utils.Logger, objs []client.Object) {
+	objs := c.UndeclaredManaged(k.app, k.endpoint)
 	if len(objs) == 0 {
 		return
 	}
-	logger.Info("%d %s(s) tagged %s in NetBox are not declared in the YAML and are left as they are"+
+	c.Logger().Info("%d %s(s) tagged %s in NetBox are not declared in the YAML and are left as they are"+
 		" (--prune deletes them): %s", len(objs), k.label, constants.ManagedTagSlug, k.describe(objs))
 }
-
-// checkUnmanagedRenames stops the run for a declared object that matched
-// nothing while its previous name (rename_from) names an object NetBox holds
-// without the managed tag. Creating it under the new name would leave the
-// old one as a second object for the same thing, and renaming it would act
-// on the operator's claim about an object this tool does not manage, which
-// a typo could point at something unrelated. So it is an error, as
-// RenameLookup made it. previous returns "" for an object not to check.
-func checkUnmanagedRenames[T any](c *client.NetBoxClient, k matchKind, declared []T, res matchResult,
-	name, previous func(T) string) error {
-	return checkUnmanagedPrevious(c, k, declared, res, name, previous, func(d T) map[string]interface{} {
-		if prev := previous(d); prev != "" && prev != name(d) {
-			return map[string]interface{}{"name": prev}
-		}
-		return nil
-	})
-}
-
-// checkUnmanagedPrevious is checkUnmanagedRenames for a type whose previous
-// key is not a name alone: lookup returns the filter that finds an object
-// under its previous key, or nil for an object not to check.
-func checkUnmanagedPrevious[T any](c *client.NetBoxClient, k matchKind, declared []T, res matchResult,
-	name, previous func(T) string, lookup func(T) map[string]interface{}) error {
-	var problems []string
-	for i, d := range declared {
-		filter := lookup(d)
-		if res.ids[i] != 0 || filter == nil {
-			continue
-		}
-		prev := previous(d)
-		found, err := c.FindComponent(k.app, k.endpoint, filter)
-		if err != nil {
-			return fmt.Errorf("failed to look up the previous %s %s of %s %s: %w", k.noun(), prev, k.label, name(d), err)
-		}
-		var unmanaged []client.Object
-		for _, obj := range found {
-			if !c.HasManagedTag(obj) {
-				unmanaged = append(unmanaged, obj)
-			}
-		}
-		if len(unmanaged) == 0 {
-			continue
-		}
-		problems = append(problems, fmt.Sprintf("%s %s: rename_from %s matches an object that is not managed by this tool"+
-			" (no %q tag: %s), and renaming it could rename something unrelated. Rename it in NetBox by hand, or declare"+
-			" it under its current %s first so it is adopted",
-			k.endpoint, name(d), prev, constants.ManagedTagSlug, k.describe(unmanaged), k.noun()))
-	}
-	if len(problems) > 0 {
-		return fmt.Errorf("%s; nothing was changed in the %s phase", strings.Join(problems, "\n"), k.label)
-	}
-	return nil
-}
-
-// secondaryMatch finds, for a declared object whose key and rename_from
-// missed, the one unclaimed managed object with the same secondary identity
-// (D12 rule 2): the object a key edit in the NetBox GUI, or a rename in the
-// YAML without rename_from, left under another key. It is the part of a
-// fallbackUnclaimed hook the device, VM and VLAN matches share, and it reads
-// nothing from NetBox: the candidates are the managed objects the match
-// already listed.
-type secondaryMatch struct {
-	kind matchKind
-	// takenBy names the declaration that took an object, by its ID, by the
-	// secondary identity it was found by, and taken holds the object as
-	// NetBox had it.
-	takenBy, by map[int]string
-	taken       map[int]client.Object
-}
-
-func newSecondaryMatch(k matchKind) *secondaryMatch {
-	return &secondaryMatch{kind: k, takenBy: map[int]string{}, by: map[int]string{}, taken: map[int]client.Object{}}
-}
-
-// pick returns the ID of the one object of hits, which have the secondary
-// identity by (e.g. "serial X") of the declared object name, or 0 for none.
-// Several hits, or an object an earlier declaration took, are an error: the
-// match cannot tell which is meant, so nothing is written in the phase.
-func (s *secondaryMatch) pick(name, by string, hits []client.Object) (int, error) {
-	k := s.kind
-	switch {
-	case len(hits) == 0:
-		return 0, nil
-	case len(hits) > 1:
-		return 0, fmt.Errorf("%s %s: %d %ss tagged %s that no declaration has under their %s have its %s (%s),"+
-			" so it is not clear which of them it is; nothing was changed in the %s phase. Delete the %ss that"+
-			" are not meant or remove their %s tag in NetBox",
-			k.label, name, len(hits), k.label, constants.ManagedTagSlug, k.noun(), by, k.describe(hits),
-			k.label, k.label, constants.ManagedTagSlug)
-	}
-	id := utils.GetIDFromObject(hits[0])
-	if other, ok := s.takenBy[id]; ok {
-		return 0, fmt.Errorf("%ss %s and %s both identify the %s %s tagged %s, which no declaration has under its %s,"+
-			" so it is not clear which of them it is; nothing was changed in the %s phase. Declare one of them"+
-			" under the %s's current %s first, or delete the %s or remove its %s tag in NetBox",
-			k.label, other+" (by "+s.by[id]+")", name+" (by "+by+")", k.label, k.describe(hits), constants.ManagedTagSlug, k.noun(),
-			k.label, k.label, k.noun(), k.label, constants.ManagedTagSlug)
-	}
-	s.takenBy[id], s.by[id], s.taken[id] = name, by, hits[0]
-	return id, nil
-}
-
-// was returns the object a declaration took by its secondary identity, as
-// NetBox held it before the run, and the identity it was found by; nil for
-// an object not taken this way.
-func (s *secondaryMatch) was(id int) (client.Object, string) { return s.taken[id], s.by[id] }
 
 // customFieldInt reads an integer custom field of a NetBox object; 0 when
 // it is not set.
@@ -414,16 +625,6 @@ func objectName(obj client.Object) string {
 func objectByID(objs []client.Object, id int) client.Object {
 	for _, obj := range objs {
 		if utils.GetIDFromObject(obj) == id {
-			return obj
-		}
-	}
-	return nil
-}
-
-// objectNamed returns the object of objs with that name, or nil.
-func objectNamed(objs []client.Object, name string) client.Object {
-	for _, obj := range objs {
-		if objectName(obj) == name {
 			return obj
 		}
 	}
