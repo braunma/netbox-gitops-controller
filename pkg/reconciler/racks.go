@@ -7,7 +7,6 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -81,189 +80,60 @@ func (fr *FoundationReconciler) resolveRackPlacements(racks []*models.Rack) []ra
 }
 
 // matchRacks pairs every declared rack with the NetBox rack it is, before any
-// rack is written (see matchObjects), and returns, per rack in order, its ID
-// or 0 for one that is created, and the NetBox racks it read, which answer
-// the apply by ID.
+// rack is written (see decide), and returns, per rack in order, its ID or 0
+// for one that is created, and the NetBox racks it read, which answer the
+// apply by ID.
 //
 // The key is the name within the site. rename_from is the previous name at
-// the declared site. A rack no managed one matches that way was moved: among
-// the managed racks that no declaration has under its key, exactly one with
-// the declared name or the rename_from name (at another site) is the rack,
-// and it is updated to its new site and name. Several such racks, or two
-// declared racks after one, stop the run. A rack found neither way is looked
-// up as it always was, by name at its site: an untagged one there is adopted.
-//
-// A managed rack whose name a rack skipped for its site holds is not taken:
-// it may be that rack's own.
+// the declared site. A rack no managed one matches that way was moved: the
+// one managed rack that no declaration has under its key and has the
+// declared name or the rename_from name (at another site) is the rack, and
+// it is updated to its new site and name. A rack found neither way is
+// looked up as it always was, by name at its site, and adopted. A managed
+// rack whose name a rack skipped for its site holds is not taken: it may be
+// that rack's own.
 func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []rackPlacement) ([]int, []client.Object, error) {
-	managed, err := fr.managedRacks()
-	if err != nil {
-		return nil, nil, err
-	}
-	index := make(map[*models.Rack]int, len(racks))
-	skipped := map[string]bool{}
-	for i, r := range racks {
-		index[r] = i
-		if !placements[i].ok {
-			skipped[r.Name] = true
-			if r.RenameFrom != "" {
-				skipped[r.RenameFrom] = true
-			}
-		}
-	}
-	key := func(r *models.Rack) string {
-		p := placements[index[r]]
-		if !p.ok {
+	keyOf := func(i int, name string) string {
+		if !placements[i].ok || name == "" {
 			return ""
 		}
-		return rackKey(p.siteID, r.Name)
+		return rackKey(placements[i].siteID, name)
 	}
-	previous := func(r *models.Rack) string {
-		p := placements[index[r]]
-		if !p.ok || r.RenameFrom == "" {
-			return ""
-		}
-		return rackKey(p.siteID, r.RenameFrom)
-	}
-
-	// takenBy is the first declared rack that named an unclaimed managed
-	// rack, by that rack's ID; moved the managed rack a declared rack takes;
-	// found the untagged rack the live lookup adopts.
-	takenBy := make(map[int]*models.Rack)
-	moved := make(map[int]client.Object)
-	found := make(map[int]client.Object)
-	fallback := func(r *models.Rack, unclaimed []client.Object) (int, error) {
-		p := placements[index[r]]
-		if !p.ok {
-			return 0, nil
-		}
-		var hits []client.Object
-		for _, obj := range unclaimed {
-			name := objectName(obj)
-			if name != r.Name && (r.RenameFrom == "" || name != r.RenameFrom) {
-				continue
+	res, err := matchInput[int]{
+		record: fr.client, kind: rackKind, declared: seq(len(racks)), list: true, report: fr.reportUndeclared,
+		key:        func(i int) string { return keyOf(i, racks[i].Name) },
+		objectKey:  rackObjectKey,
+		previous:   func(i int) string { return keyOf(i, racks[i].RenameFrom) },
+		name:       func(i int) string { return racks[i].Name + " (site " + racks[i].SiteSlug + ")" },
+		renameFrom: func(i int) string { return racks[i].RenameFrom },
+		skipped:    func(i int) bool { return !placements[i].ok },
+		identities: []identity[int]{func(i int) (string, objectTest) {
+			r := racks[i]
+			return "name " + r.Name + " or its rename_from", func(obj client.Object) (bool, error) {
+				name := objectName(obj)
+				return name == r.Name || (r.RenameFrom != "" && name == r.RenameFrom), nil
 			}
-			if skipped[name] {
-				fr.logger.Warning("  ⚠ rack %s: the rack %s tagged %s may be the one of a rack skipped for its site;"+
-					" not moving it", r.Name, rackKind.describe([]client.Object{obj}), constants.ManagedTagSlug)
-				continue
-			}
-			id := utils.GetIDFromObject(obj)
-			if other, ok := takenBy[id]; ok {
-				return 0, fmt.Errorf("racks %s (site %s) and %s (site %s) both name the rack %s tagged %s, which no"+
-					" declaration has under its site and name, so it is not clear which of them it is; nothing was"+
-					" changed in the rack phase. Declare one of them at the rack's current site and name first, or"+
-					" delete the rack or remove its %s tag in NetBox",
-					other.Name, other.SiteSlug, r.Name, r.SiteSlug, rackKind.describe([]client.Object{obj}),
-					constants.ManagedTagSlug, constants.ManagedTagSlug)
-			}
-			takenBy[id] = r
-			hits = append(hits, obj)
-		}
-		switch {
-		case len(hits) == 1:
-			id := utils.GetIDFromObject(hits[0])
-			moved[id] = hits[0]
-			return id, nil
-		case len(hits) > 1:
-			return 0, fmt.Errorf("rack %s (site %s): %d racks tagged %s that no declaration has under their site and"+
-				" name could be it (%s), so it is not clear which one moved; nothing was changed in the rack phase."+
-				" Delete the racks that are not meant or remove their %s tag in NetBox",
-				r.Name, r.SiteSlug, len(hits), constants.ManagedTagSlug, rackKind.describe(hits), constants.ManagedTagSlug)
-		}
-		if p.siteID == 0 {
+		}},
+		adopt: func(i int) []adoptLookup {
 			// A site only planned in this --dry-run holds no rack.
-			return 0, nil
-		}
-		objs, err := fr.client.Filter("dcim", "racks", map[string]interface{}{"site_id": p.siteID, "name": r.Name})
-		if err != nil {
-			return 0, fmt.Errorf("failed to look up rack %s at site %s: %w", r.Name, r.SiteSlug, err)
-		}
-		id, err := rackKind.fallbackID(r.Name, "at site "+r.SiteSlug, objs)
-		if id != 0 {
-			found[id] = objectByID(objs, id)
-		}
-		return id, err
-	}
-	res, err := matchObjects(matchInput[*models.Rack]{
-		record:            fr.client,
-		kind:              rackKind,
-		declared:          racks,
-		managed:           managed,
-		key:               key,
-		objectKey:         rackObjectKey,
-		previous:          previous,
-		fallbackUnclaimed: fallback,
-	})
-	if err != nil {
-		return nil, nil, err
-	}
-	if len(res.duplicates) > 0 {
-		return nil, nil, rackKind.duplicatesError(res.duplicates)
-	}
-	// rename_from naming an untagged rack at the declared site stays an
-	// error, as RenameLookup made it.
-	name := func(r *models.Rack) string { return r.Name }
-	previousLookup := func(r *models.Rack) map[string]interface{} {
-		p := placements[index[r]]
-		if !p.ok || p.siteID == 0 || r.RenameFrom == "" || r.RenameFrom == r.Name {
-			return nil
-		}
-		return map[string]interface{}{"site_id": p.siteID, "name": r.RenameFrom}
-	}
-	if err := checkUnmanagedPrevious(fr.client, rackKind, racks, res, name,
-		func(r *models.Rack) string { return r.RenameFrom }, previousLookup); err != nil {
-		return nil, nil, err
-	}
-
-	byKey := make(map[string]bool, len(managed))
-	for _, obj := range managed {
-		byKey[rackObjectKey(obj)] = true
-	}
-	for i, r := range racks {
-		id := res.ids[i]
-		if id <= 0 {
-			continue
-		}
-		switch {
-		case res.renamed[i]:
-			fr.logger.Info("  ⟳ Renaming rack %s → %s at site %s (ID: %d)", r.RenameFrom, r.Name, r.SiteSlug, id)
-		case res.adopted[i] && moved[id] != nil:
-			old := moved[id]
-			fr.logger.Info("  ⟳ Moving rack %s (ID: %d) from %s to %s at site %s",
-				objectName(old), id, rackKind.placement(old), r.Name, r.SiteSlug)
-		case res.adopted[i]:
-			fr.logger.Debug("  rack %s (ID: %d) is not tagged %s yet; it is adopted", r.Name, id, constants.ManagedTagSlug)
-		case previous(r) != "" && previous(r) != key(r) && byKey[previous(r)]:
-			fr.logger.Warning("  ⚠ rack %s declares rename_from %s, but managed racks exist under both names at site %s;"+
-				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", r.Name, r.RenameFrom, r.SiteSlug)
-		}
-	}
-
-	if fr.reportUndeclared {
-		rackKind.reportUndeclared(fr.client)
-	}
-
-	kept := append([]client.Object(nil), managed...)
-	for _, obj := range found {
-		if obj != nil {
-			kept = append(kept, obj)
-		}
-	}
-	return res.ids, kept, nil
-}
-
-// managedRacks lists every rack that carries the managed tag, once per run.
-// A NetBox that does not have the tag yet (a first --dry-run) has none.
-func (fr *FoundationReconciler) managedRacks() ([]client.Object, error) {
-	if fr.client.ManagedTagID() == 0 {
-		return nil, nil
-	}
-	managed, err := fr.client.Filter("dcim", "racks", map[string]interface{}{"tag": constants.ManagedTagSlug})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the racks tagged %s: %w", constants.ManagedTagSlug, err)
-	}
-	return managed, nil
+			if placements[i].siteID == 0 {
+				return nil
+			}
+			return []adoptLookup{{filter: map[string]interface{}{"site_id": placements[i].siteID, "name": racks[i].Name},
+				where: "at site " + racks[i].SiteSlug}}
+		},
+		previousLookup: func(i int) map[string]interface{} {
+			r := racks[i]
+			if placements[i].siteID == 0 || r.RenameFrom == "" || r.RenameFrom == r.Name {
+				return nil
+			}
+			return map[string]interface{}{"site_id": placements[i].siteID, "name": r.RenameFrom}
+		},
+		moved: func(i int, old client.Object, id int) string {
+			return rackKind.movedText(old, id, racks[i].Name+" at site "+racks[i].SiteSlug)
+		},
+	}.decide()
+	return res.ids, res.read, err
 }
 
 // matchFeeds pairs the feeds every rack's power block declares with the
