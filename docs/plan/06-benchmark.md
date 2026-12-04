@@ -302,3 +302,6 @@ Architect:
   `NETBOX_URL=http://netbox.example.com tests/e2e/run.sh` exits 2.
 - Decisions: baseline for "not slower" is `main` (e8ee235); the small
   dataset is run per step, the large one at milestones. **Approved.**
+- The two writes of a converged full run (also on `main`) are the sync-state
+  tag: `PATCH extras/tags/<state>` to "in progress" at the start and to the
+  commit at the end. Intended, not a convergence bug.
