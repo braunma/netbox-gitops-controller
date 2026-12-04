@@ -10,7 +10,7 @@
 #   3. a device whose feeds are turned around has its ports moved, and the
 #      others stay;
 #   4. a port cabled to a PDU outlet by hand is left where it is;
-#   5. with the power blocks removed, a full --prune deletes the feeds, the
+#   5. with the power blocks removed, a full --prune keeps the feeds, the
 #      panel and their cables.
 #
 #   NETBOX_URL    base URL, e.g. http://127.0.0.1:8000
@@ -79,9 +79,9 @@ cleanup() {
 trap cleanup EXIT
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   local tag; tag="$(id_of "extras/tags/?slug=gitops-state")"
   [ -n "${tag}" ] && del "extras/tags/${tag}"
 }
@@ -190,9 +190,11 @@ echo "==> the power blocks removed"
 sed -i '/power: { panel/d; s/, power: { voltage: 400, phase: "three-phase", amperage: 32 }//' "${DIR}/definitions/racks/racks.yaml"
 sed -i '/^  power: { feeds/d; s/, power: { feeds: [^}]*}//' "${DIR}/inventory/hardware/active/servers.yaml"
 sync removed --full --prune || { fail "sync after removing power" "exit $?"; tail -20 "${WORK}/removed.log"; }
-is "feeds pruned" "$(count 'dcim/power-feeds/?tag=gitops')" "0"
-is "panel pruned" "$(count 'dcim/power-panels/?tag=gitops')" "0"
-is "their cables pruned" "$(count 'dcim/cables/?tag=gitops')" "0"
+# D13: feeds and panels have no key a commit could remove, and a power cable
+# ends on no port with one, so all of them stay and are reported.
+is "feeds kept" "$(count 'dcim/power-feeds/?tag=gitops')" "4"
+is "panel kept" "$(count 'dcim/power-panels/?tag=gitops')" "1"
+grep -q "not deleted: power-feeds" "${WORK}/removed.log" && ok "the run reports them" || fail "the run reports them" "no 'not deleted: power-feeds' in removed.log"
 is "the racks stay" "$(count 'dcim/racks/?tag=gitops&site=power-lab')" "2"
 converged "after removing power"
 

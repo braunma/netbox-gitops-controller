@@ -132,9 +132,10 @@ short, and it is also what they leave out: they do not notice an edit made in
 NetBox by hand, and they delete nothing. `go_plan_full` and `go_apply_full`
 compare everything.
 
-Three of the jobs set `GIT_DEPTH: "0"`: the comparison needs the commit NetBox
+Five of the jobs set `GIT_DEPTH: "0"`: the comparison needs the commit NetBox
 was last synced to, which a shallow clone may not contain. Without it the run
-is a full one and says so.
+is a full one and says so. The two full jobs need the commit of the last
+pruning run: without it `--prune` deletes nothing undeclared and says so.
 
 The first `go_apply` after this pipeline is installed is a full sync (NetBox
 has no record yet) and writes the record; so is the first one after a failed

@@ -1,0 +1,118 @@
+// SPDX-License-Identifier: Apache-2.0
+
+package client
+
+import (
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+// removedByCommit is the PruneDecision of a run in which a commit removed
+// every undeclared object: what Prune did with each of them before D13.
+func removedByCommit(app, endpoint string, managed []Object) func(Object) (string, string) {
+	return func(Object) (string, string) { return "", "" }
+}
+
+// pruneD13 runs one prune at dcim/devices and dcim/cables (with the shell
+// sweep) and returns the deletes and the kept IDs, from the server for a real
+// run and from the plan for a dry run.
+func pruneD13(t *testing.T, dryRun bool, decide PruneDecision) (deletes []string, kept []int) {
+	t.Helper()
+	p, c := newPruneTestServer(t, dryRun)
+	c.decide = decide
+	ends := []interface{}{map[string]interface{}{"object_id": float64(1)}}
+	p.store["dcim/devices"] = []Object{
+		managedObj(1, map[string]interface{}{"name": "declared"}),
+		managedObj(2, map[string]interface{}{"name": "removed"}),
+		managedObj(3, map[string]interface{}{"name": "never-declared"}),
+		{"id": float64(4), "name": "by-hand"},
+	}
+	p.store["dcim/cables"] = []Object{
+		managedObj(5, map[string]interface{}{"a_terminations": []interface{}{}, "b_terminations": []interface{}{}}),
+		managedObj(6, map[string]interface{}{"a_terminations": ends, "b_terminations": ends}),
+	}
+	c.MarkSeen("dcim", "devices", 1)
+	if err := c.Prune([]PruneTarget{{App: "dcim", Endpoint: "devices"}, {App: "dcim", Endpoint: "cables",
+		Also: map[string]interface{}{"unterminated": "true"}, AlsoReason: "has no terminations"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, ch := range c.Recorder().Records() {
+		switch {
+		case ch.Action == ActionKeep:
+			kept = append(kept, ch.ID)
+		case ch.Action == ActionDelete && dryRun:
+			deletes = append(deletes, "/api/"+ch.App+"/"+ch.Endpoint+"/"+strconv.Itoa(ch.ID)+"/")
+		}
+	}
+	if !dryRun {
+		deletes = p.deletes
+	} else if len(p.deletes) != 0 {
+		t.Errorf("dry run deleted %v", p.deletes)
+	}
+	return deletes, kept
+}
+
+// Without a decision nothing undeclared is deleted: it is kept and recorded
+// as such. The shell sweep is not D13's to decide and still runs, also for a
+// managed shell.
+func TestPruneDeletesNothingNoCommitRemoved(t *testing.T) {
+	for _, dryRun := range []bool{false, true} {
+		deletes, kept := pruneD13(t, dryRun, nil)
+		if want := []string{"/api/dcim/cables/5/"}; !reflect.DeepEqual(deletes, want) {
+			t.Errorf("dry run %v: deletes = %v, want only the shell %v", dryRun, deletes, want)
+		}
+		if want := []int{2, 3, 6}; !reflect.DeepEqual(kept, want) {
+			t.Errorf("dry run %v: kept = %v, want %v", dryRun, kept, want)
+		}
+	}
+}
+
+// The decision is asked per object, with every managed object of the kind,
+// and deletes exactly what it lets go; a dry run plans the same.
+func TestPruneDeletesWhatTheDecisionLetsGo(t *testing.T) {
+	decide := func(app, endpoint string, managed []Object) func(Object) (string, string) {
+		if endpoint == "devices" && len(managed) != 3 {
+			t.Errorf("decision given %d managed devices, want 3", len(managed))
+		}
+		return func(o Object) (string, string) {
+			if o["name"] == "removed" {
+				return "removed", ""
+			}
+			return "", "not removed by a commit"
+		}
+	}
+	real, realKept := pruneD13(t, false, decide)
+	plan, planKept := pruneD13(t, true, decide)
+	if want := []string{"/api/dcim/devices/2/", "/api/dcim/cables/5/"}; !reflect.DeepEqual(real, want) {
+		t.Errorf("deletes = %v, want %v", real, want)
+	}
+	if !reflect.DeepEqual(real, plan) || !reflect.DeepEqual(realKept, planKept) || !reflect.DeepEqual(realKept, []int{3, 6}) {
+		t.Errorf("real run deletes %v keeps %v; dry run plans %v keeps %v", real, realKept, plan, planKept)
+	}
+}
+
+// The state with a prune base fits NetBox's 200 characters for SHA-1 and
+// SHA-256 commits, and reads back; the closing note goes where it does not
+// fit. An interrupted run keeps the base.
+func TestSyncStateWithPruneBaseFits(t *testing.T) {
+	at := time.Date(2026, 12, 4, 12, 0, 0, 0, time.UTC)
+	for hashLen, wantLen := range map[int]int{40: 181, 64: 189} {
+		s := SyncState{Commit: strings.Repeat("a", hashLen), Pruned: strings.Repeat("b", hashLen), Settings: "0123456789ab", At: at}
+		d := s.encode()
+		if len(d) != wantLen {
+			t.Errorf("SHA length %d: %d characters, want %d: %q", hashLen, len(d), wantLen, d)
+		}
+		if got := decodeSyncState(d); got != s {
+			t.Errorf("decoded %+v, want %+v", got, s)
+		}
+	}
+	if got := decodeSyncState(stateInProgress + " pruned=" + strings.Repeat("c", 40)); got.Commit != "" || got.Pruned != strings.Repeat("c", 40) {
+		t.Errorf("in progress: %+v", got)
+	}
+	if !IsSyncStateNote(stateInProgress + " pruned=" + strings.Repeat("c", 40)) {
+		t.Error("the in-progress note with a base is not the sync's own")
+	}
+}

@@ -13,6 +13,9 @@ const (
 	ActionUpdate    ChangeAction = "update"
 	ActionDelete    ChangeAction = "delete"
 	ActionUnchanged ChangeAction = "unchanged"
+	// ActionKeep is a managed, undeclared object a prune did not delete
+	// (D13): nobody decided in a merge request that it goes.
+	ActionKeep ChangeAction = "keep"
 )
 
 // ChangeRecord describes a single planned or applied change.
@@ -103,14 +106,14 @@ func (r *ChangeRecorder) Records() []ChangeRecord {
 }
 
 // Changes returns only the records that mutate NetBox (everything except
-// unchanged objects). The result is never nil so it serializes to a JSON
-// array.
+// unchanged objects and what a prune kept). The result is never nil so it
+// serializes to a JSON array.
 func (r *ChangeRecorder) Changes() []ChangeRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]ChangeRecord, 0, len(r.records))
 	for _, rec := range r.records {
-		if rec.Action != ActionUnchanged {
+		if rec.Action != ActionUnchanged && rec.Action != ActionKeep {
 			out = append(out, rec)
 		}
 	}

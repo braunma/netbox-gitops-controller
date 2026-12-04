@@ -631,6 +631,10 @@ go_plan_full:
   stage: plan
   dependencies:
     - go_build
+  variables:
+    # --prune deletes only what a commit removed since the last pruning
+    # run's commit (D13), which a shallow clone may not contain.
+    GIT_DEPTH: "0"
   script:
     - echo "📜 Planning a full sync..."
     - PRUNE_FLAG=""; if [ "$NETBOX_PRUNE" != "false" ]; then PRUNE_FLAG="--prune"; fi
@@ -705,10 +709,12 @@ go_apply_full:
   stage: apply
   dependencies:
     - go_build
+  variables:
+    GIT_DEPTH: "0" # the last pruning run's commit, see go_plan_full
   script:
     - echo "🚀 Applying a full sync to NetBox..."
-    # --prune deletes gitops-tagged objects no longer declared in the YAML;
-    # without it, removing a rack or device from the YAML left it in NetBox.
+    # --prune deletes gitops-tagged objects a commit removed from the YAML
+    # (D13); without it, removing a rack or device from the YAML left it.
     - PRUNE_FLAG=""; if [ "$NETBOX_PRUNE" != "false" ]; then PRUNE_FLAG="--prune"; echo "🗑️  Pruning objects removed from the YAML (NETBOX_PRUNE=false to disable)"; fi
     - ./netbox-gitops --full $PRUNE_FLAG
     - echo "✅ Full sync applied successfully!"

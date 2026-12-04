@@ -14,6 +14,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/drift"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
@@ -175,12 +176,13 @@ func runDrift(cmd *cobra.Command, args []string) error {
 	}
 
 	base := driftBase(c, head, logger)
+	gate := driftGate(c, head, logger)
 
 	// The plan of a full sync, as the detector reads it: what a sync would
 	// change is the truth about what is at stake, for every kind of object.
 	var planned []client.ChangeRecord
 	plan := func() ([]client.ChangeRecord, error) {
-		records, err := planFullSync(netboxURL, netboxToken, head)
+		records, err := planFullSync(netboxURL, netboxToken, head, gate.Decide)
 		planned = records
 		return records, err
 	}
@@ -215,7 +217,7 @@ func runDrift(cmd *cobra.Command, args []string) error {
 			logger.Error("Nothing was written", err)
 			return err
 		}
-		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, logger); err != nil {
+		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, gate.Decide, logger); err != nil {
 			return err
 		}
 	}
@@ -277,10 +279,24 @@ func driftBase(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 	return &ds
 }
 
+// driftGate is what the planned sync's prune asks before deleting (D13).
+func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logger) *changeset.Gate {
+	var paths []string
+	repo, err := gitrepo.Open(dataDir)
+	if err == nil {
+		paths, _ = dataPaths(repo)
+	} else {
+		repo = nil
+	}
+	state, _ := c.ReadSyncState()
+	gate, _ := pruneGate(repo, paths, state, head, logger)
+	return gate
+}
+
 // planFullSync runs a full sync with pruning as a dry run and returns every
 // record of it, the unchanged objects included. The client plans its writes
 // and refuses to send any.
-func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord, error) {
+func planFullSync(url, token string, ds *loader.Dataset, decide client.PruneDecision) ([]client.ChangeRecord, error) {
 	// A plan prints a line for everything it would do; here it is read, not
 	// shown. Loggers take their output when they are created.
 	out := utils.DefaultOutput()
@@ -326,6 +342,7 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 	if err := runVirtualization(c, *ds, laterClusters, false, logger); err != nil {
 		return nil, err
 	}
+	c.SetPruneDecision(decide)
 	if err := c.Prune(pruneTargets(phases)); err != nil {
 		return nil, err
 	}
@@ -358,7 +375,7 @@ func snapshot(rep *drift.Report) (map[string][]byte, error) {
 // written, the write did not do what it says: every file is put back and
 // the findings are reported as not written.
 func proveWrite(rep *drift.Report, originals map[string][]byte, before []client.ChangeRecord,
-	load func() (*loader.Dataset, error), url, token string, logger *utils.Logger) error {
+	load func() (*loader.Dataset, error), url, token string, decide client.PruneDecision, logger *utils.Logger) error {
 	written := false
 	for _, f := range rep.Findings {
 		written = written || f.Written
@@ -379,7 +396,7 @@ func proveWrite(rep *drift.Report, originals map[string][]byte, before []client.
 	if err != nil {
 		return restore("with the changes written the repository no longer loads; every file was put back")
 	}
-	after, err := planFullSync(url, token, head)
+	after, err := planFullSync(url, token, head, decide)
 	if err != nil {
 		logger.Error("The check after the write could not be made; every file was put back", err)
 		return restore("the plan after the write could not be made (" + err.Error() + "); every file was put back")

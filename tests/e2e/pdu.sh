@@ -14,8 +14,8 @@
 #   5. a server on the feeds moves behind the PDUs when its YAML says so;
 #   6. an outlet added to the PDU's device type reaches the PDUs, and a
 #      server whose power block is removed comes off its outlets at once;
-#   7. a full --prune with the power declarations removed takes the cables
-#      and feeds away.
+#   7. a full --prune with the power declarations removed keeps the cables
+#      and feeds, and reports them (D13: they have no key).
 #
 #   NETBOX_URL     base URL, e.g. http://127.0.0.1:8000
 #   NETBOX_TOKEN   API token
@@ -96,9 +96,9 @@ cleanup() {
 trap cleanup EXIT
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   local tag; tag="$(id_of "extras/tags/?slug=gitops-state")"
   [ -n "${tag}" ] && del "extras/tags/${tag}"
 }
@@ -260,8 +260,10 @@ echo "==> the power declarations removed"
 sed -i 's/, power: {[^}]*}//; /^ *power: {/d; /# Power/d' "${DIR}/definitions/racks/racks.yaml" \
   "${DIR}/inventory/hardware/passive/pdus.yaml" "${DIR}/inventory/hardware/active/servers.yaml"
 sync removed --full --prune || { fail "sync after removing power" "exit $?"; tail -20 "${WORK}/removed.log"; }
-is "the outlet cables pruned" "$(outlets)" ""
-is "feeds and panel pruned" "$(count 'dcim/power-feeds/?site=pdu-lab')/$(count 'dcim/power-panels/?site=pdu-lab')" "0/0"
+# D13: feeds, panels and power cables have no key a commit could remove, so
+# they stay and are reported.
+[ -n "$(outlets)" ] && ok "the outlet cables are kept" || fail "the outlet cables are kept" "none left"
+grep -q "not deleted: power-feeds" "${WORK}/removed.log" && ok "the run reports the feeds" || fail "the run reports the feeds" "no 'not deleted: power-feeds' in removed.log"
 is "the devices stay" "$(count 'dcim/devices/?site=pdu-lab')" "5"
 
 # ---------------------------------------------------------------------------

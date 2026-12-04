@@ -265,6 +265,7 @@ func TestRawCreateAndUpdateKeepWhatTheyReference(t *testing.T) {
 		ats := newApplyTestServer(t, nil)
 		c := newApplyTestClient(ats.srv, 7)
 		c.dryRun = dryRun
+		c.decide = removedByCommit // D13: as in newPruneTestServer
 		c.logger = utils.NewLogger(dryRun)
 		if _, err := c.Create("dcim", "cables", map[string]interface{}{
 			"a_terminations": []map[string]interface{}{{"object_type": "dcim.interface", "object_id": 5}},

@@ -205,6 +205,7 @@ func (r pruneRun) deletes(t *testing.T, dryRun bool) ([]string, map[string]int) 
 		if err != nil {
 			t.Fatal(err)
 		}
+		dc.SetPruneDecision(removedByCommit) // D13: as newFakeNetBox
 		c = dc
 	}
 	if err := c.Cache().LoadGlobal(); err != nil {

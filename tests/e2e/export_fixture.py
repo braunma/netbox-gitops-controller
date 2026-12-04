@@ -559,6 +559,29 @@ def cleanup():
     print("clean")
 
 
+def wipe_managed():
+    """Delete every object that carries the gitops tag, as `--full --prune`
+    on an empty data directory did before D13 (it now deletes only what a
+    commit removed). Tags and custom fields stay, as they did."""
+    for _ in range(4):
+        left = 0
+        for ep in CLEANUP_ORDER:
+            if ep.startswith("extras/"):
+                continue
+            _, err = try_call("GET", f"{ep}/?tag=gitops&limit=1")
+            if err:
+                continue  # not a taggable endpoint
+            objs = list_all(ep, "tag=gitops&limit=1000")
+            if ep == "dcim/devices":
+                objs.sort(key=lambda o: o.get("parent_device") is None)  # children first
+            for o in objs:
+                _, err = try_call("DELETE", f"{ep}/{o['id']}/")
+                left += 1 if err else 0
+        if not left:
+            break
+    print("wiped")
+
+
 def untag():
     """Take the gitops tag off every object: what the controller made becomes
     what a person made, with every other tag it carries left in place."""
@@ -602,6 +625,8 @@ if __name__ == "__main__":
         cleanup()
     elif cmd == "untag":
         untag()
+    elif cmd == "wipe-managed":
+        wipe_managed()
     elif cmd == "managed-count":
         print(managed_count(sys.argv[2]))
     elif cmd == "seed-scale":

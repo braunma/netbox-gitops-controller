@@ -55,6 +55,9 @@ type syncScope struct {
 	// started is true once the recorded commit was replaced by the
 	// in-progress note.
 	started bool
+	// pruned is true once this run's prune finished with a base it may
+	// move on from (see pruneGate): its commit is the next prune's base.
+	pruned bool
 }
 
 // restricted reports whether the run's scope was set by hand.
@@ -533,11 +536,20 @@ func (sc *syncScope) record(c *client.NetBoxClient, logger *utils.Logger) {
 		unrecorded(fmt.Sprintf("the data directory has uncommitted changes (%d file(s), e.g. %s)", len(dirty), dirty[0]))
 		return
 	}
-	if !sc.started && sc.state.Commit == sc.repo.Head && sc.state.Settings == sc.settings {
+	if !sc.started && sc.state.Commit == sc.repo.Head && sc.state.Settings == sc.settings && (!sc.pruned || sc.state.Pruned == sc.repo.Head) {
 		return
 	}
+	// The prune base stays until a pruning run moves it; before any run
+	// recorded one, it is the commit this NetBox was at (D13).
+	pruned := sc.state.Pruned
+	if pruned == "" {
+		pruned = sc.state.Commit
+	}
+	if sc.pruned {
+		pruned = sc.repo.Head
+	}
 
-	err = c.WriteSyncState(client.SyncState{Commit: sc.repo.Head, Settings: sc.settings, At: time.Now()})
+	err = c.WriteSyncState(client.SyncState{Commit: sc.repo.Head, Pruned: pruned, Settings: sc.settings, At: time.Now()})
 	if err != nil {
 		logger.Warning("Could not record the sync state in NetBox (%v); the next sync is a full one.", err)
 		return

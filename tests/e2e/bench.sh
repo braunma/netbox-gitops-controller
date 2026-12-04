@@ -74,9 +74,9 @@ fi
 BIN="$(cd "$(dirname "${BIN}")" && pwd)/$(basename "${BIN}")"
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   # Tags are never pruned: the sync state of an earlier run would otherwise
   # make the initial run of this one change-based.
   local tag

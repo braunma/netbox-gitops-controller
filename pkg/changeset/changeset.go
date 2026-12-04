@@ -62,6 +62,9 @@ type Result struct {
 	// change-based sync deletes nothing; this is what the next pruning full
 	// sync will remove.
 	Removed []string
+	// Gone is Removed by prune target kind and key, the parts of a removed
+	// device or VM included; NetBoxKey gives a NetBox object the same key.
+	Gone []Key
 }
 
 // Empty reports whether nothing at all was added or changed.
@@ -75,13 +78,17 @@ type kind struct {
 	group string
 	// objects returns the list as (identity, object) pairs.
 	objects func(ds *loader.Dataset, f forward) []object
-	// removable is false for kinds a prune never deletes (tags, custom
-	// fields), so they are not announced as pending deletions.
-	removable bool
+	// endpoint is the prune target of the kind; "" for kinds a prune never
+	// deletes (tags, custom fields), which are not announced as pending
+	// deletions.
+	endpoint string
 }
 
 type object struct {
 	key string
+	// prune, when set, is the key a prune compares where key leaves out
+	// part of the object's identity (a VLAN's group).
+	prune string
 	// name is what the object is called in the output when its identity is
 	// not what a person would call it (a VLAN is identified by its vid).
 	name string
@@ -126,31 +133,31 @@ func scoped(parts ...string) string {
 var definitionKinds = []kind{
 	{"tag", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Tags, func(t *models.Tag) string { return t.Slug }, nil)
-	}, false},
+	}, ""},
 	{"role", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Roles, func(r *models.Role) string { return r.Slug },
 			func(r *models.Role) string { return r.RenameFrom })
-	}, true},
+	}, "dcim/device-roles"},
 	{"custom field", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.CustomFields, func(f *models.CustomField) string { return f.Name },
 			func(f *models.CustomField) string { return f.RenameFrom })
-	}, false},
+	}, ""},
 	{"platform", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Platforms, func(p *models.Platform) string { return p.Slug },
 			func(p *models.Platform) string { return p.RenameFrom })
-	}, true},
+	}, "dcim/platforms"},
 	{"tenant group", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.TenantGroups, func(g *models.TenantGroup) string { return g.Slug },
 			func(g *models.TenantGroup) string { return g.RenameFrom })
-	}, true},
+	}, "tenancy/tenant-groups"},
 	{"tenant", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Tenants, func(t *models.Tenant) string { return t.Slug },
 			func(t *models.Tenant) string { return t.RenameFrom })
-	}, true},
+	}, "tenancy/tenants"},
 	{"site", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Sites, func(s *models.Site) string { return s.Slug },
 			func(s *models.Site) string { return s.RenameFrom })
-	}, true},
+	}, "dcim/sites"},
 	{"rack", GroupFoundation, func(ds *loader.Dataset, f forward) []object {
 		// NetBox identity: the name within a site (a rack has no slug
 		// there); rename_from holds the previous name.
@@ -160,16 +167,16 @@ var definitionKinds = []kind{
 			objs[i].name = scoped(r.SiteSlug, r.Slug)
 		}
 		return objs
-	}, true},
+	}, "dcim/racks"},
 
 	{"VRF", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.VRFs, func(v *models.VRF) string { return v.Name },
 			func(v *models.VRF) string { return v.RenameFrom })
-	}, true},
+	}, "ipam/vrfs"},
 	{"VLAN group", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.VLANGroups, func(g *models.VLANGroup) string { return scoped(f.site(g.SiteSlug), g.Slug) },
 			func(g *models.VLANGroup) string { return renamed(g.SiteSlug, g.RenameFrom) })
-	}, true},
+	}, "ipam/vlan-groups"},
 	{"VLAN", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		// NetBox identity as the reconciler uses it: the vid within a site.
 		// rename_from holds the previous vid.
@@ -177,60 +184,62 @@ var definitionKinds = []kind{
 			func(v *models.VLAN) string { return renamed(v.SiteSlug, v.RenameFrom) })
 		for i, v := range ds.VLANs {
 			objs[i].name = scoped(v.SiteSlug, fmt.Sprintf("%s (%d)", v.Name, v.VID))
+			// A prune tells VLANs of one vid in two groups apart.
+			objs[i].prune = scoped(f.site(v.SiteSlug), v.GroupSlug, strconv.Itoa(v.VID))
 		}
 		return objs
-	}, true},
+	}, "ipam/vlans"},
 	{"prefix", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Prefixes, func(p *models.Prefix) string { return scoped(f.vrf(p.VRFName), p.Prefix) },
 			func(p *models.Prefix) string { return renamed(p.VRFName, p.RenameFrom) })
-	}, true},
+	}, "ipam/prefixes"},
 	{"RIR", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.RIRs, func(r *models.RIR) string { return r.Slug },
 			func(r *models.RIR) string { return r.RenameFrom })
-	}, true},
+	}, "ipam/rirs"},
 	{"route target", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.RouteTargets, func(r *models.RouteTarget) string { return r.Name },
 			func(r *models.RouteTarget) string { return "" })
-	}, true},
+	}, "ipam/route-targets"},
 	{"aggregate", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Aggregates, func(a *models.Aggregate) string { return a.Prefix },
 			func(a *models.Aggregate) string { return "" })
-	}, true},
+	}, "ipam/aggregates"},
 	{"ASN", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ASNs, func(a *models.ASN) string { return strconv.FormatInt(a.ASN, 10) },
 			func(a *models.ASN) string { return "" })
-	}, true},
+	}, "ipam/asns"},
 	{"IP range", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.IPRanges, func(r *models.IPRange) string { return scoped(f.vrf(r.VRF), r.StartAddress+"-"+r.EndAddress) },
 			func(r *models.IPRange) string { return "" })
-	}, true},
+	}, "ipam/ip-ranges"},
 	{"IP address", GroupNetwork, func(ds *loader.Dataset, f forward) []object {
 		// NetBox identity: the address within its VRF. There is no rename.
 		return each(ds.IPAddresses, func(a *models.IPAddress) string { return scoped(f.vrf(a.VRF), a.Address) },
 			func(a *models.IPAddress) string { return "" })
-	}, true},
+	}, "ipam/ip-addresses"},
 
 	{"module type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ModuleTypes, moduleTypeKey,
 			func(m *models.ModuleType) string { return m.RenameFrom })
-	}, true},
+	}, "dcim/module-types"},
 	{"device type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.DeviceTypes, func(d *models.DeviceType) string { return d.Slug },
 			func(d *models.DeviceType) string { return d.RenameFrom })
-	}, true},
+	}, "dcim/device-types"},
 
 	{"cluster type", GroupClusters, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ClusterTypes, func(c *models.ClusterType) string { return c.Slug },
 			func(c *models.ClusterType) string { return c.RenameFrom })
-	}, true},
+	}, "virtualization/cluster-types"},
 	{"cluster group", GroupClusters, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.ClusterGroups, func(c *models.ClusterGroup) string { return c.Slug },
 			func(c *models.ClusterGroup) string { return c.RenameFrom })
-	}, true},
+	}, "virtualization/cluster-groups"},
 	{"cluster", GroupClusters, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.Clusters, func(c *models.Cluster) string { return c.Name },
 			func(c *models.Cluster) string { return c.RenameFrom })
-	}, true},
+	}, "virtualization/clusters"},
 }
 
 func renamed(scope, from string) string {
@@ -252,7 +261,7 @@ func moduleTypeKey(m *models.ModuleType) string {
 // withoutMovedRanges drops from removed the ranges that a new range of the
 // same VRF overlaps: the sync moves such a range to its new addresses (NetBox
 // refuses overlapping ranges), so it is not deleted.
-func withoutMovedRanges(base []object, changed []change, removed []string) []string {
+func withoutMovedRanges(changed []change, removed []object) []object {
 	type span struct {
 		scope      string
 		start, end netip.Addr
@@ -273,17 +282,11 @@ func withoutMovedRanges(base []object, changed []change, removed []string) []str
 			}
 		}
 	}
-	baseByKey := map[string]*models.IPRange{}
-	for _, o := range base {
-		if r, ok := o.value.(*models.IPRange); ok {
-			baseByKey[o.key] = r
-		}
-	}
-	var out []string
-	for _, key := range removed {
+	var out []object
+	for _, o := range removed {
 		moved := false
-		if r := baseByKey[key]; r != nil {
-			if old, ok := spanOf(key, r); ok {
+		if r, ok := o.value.(*models.IPRange); ok {
+			if old, ok := spanOf(o.key, r); ok {
 				for _, a := range added {
 					if a.scope == old.scope && a.start.Compare(old.end) <= 0 && old.start.Compare(a.end) <= 0 {
 						moved = true
@@ -293,7 +296,7 @@ func withoutMovedRanges(base []object, changed []change, removed []string) []str
 			}
 		}
 		if !moved {
-			out = append(out, key)
+			out = append(out, o)
 		}
 	}
 	return out
@@ -327,7 +330,7 @@ func Compare(base, head *loader.Dataset, touched map[string]bool) Result {
 	for _, k := range definitionKinds {
 		changed, removed := diffKind(k, base, head)
 		if k.label == "IP range" {
-			removed = withoutMovedRanges(k.objects(base, forwardOf(head)), changed, removed)
+			removed = withoutMovedRanges(changed, removed)
 		}
 		for _, c := range changed {
 			res.Groups[k.group] = true
@@ -337,9 +340,13 @@ func Compare(base, head *loader.Dataset, touched map[string]bool) Result {
 			}
 			changedTypes[k.label][c.key] = true
 		}
-		if k.removable {
-			for _, key := range removed {
-				res.Removed = append(res.Removed, k.label+" "+key)
+		if k.endpoint != "" {
+			for _, o := range removed {
+				res.Removed = append(res.Removed, k.label+" "+o.display())
+				res.Gone = append(res.Gone, Key{k.endpoint, o.key})
+				if o.prune != "" {
+					res.Gone[len(res.Gone)-1].Key = o.prune
+				}
 			}
 		}
 	}
@@ -347,7 +354,7 @@ func Compare(base, head *loader.Dataset, touched map[string]bool) Result {
 	compareDevices(base, head, changedTypes, &res, add)
 	compareVMs(base, head, changedTypes["cluster"], &res, add)
 
-	res.Removed = append(res.Removed, removedParts(base, head)...)
+	removedParts(base, head, &res)
 	sort.Strings(res.Removed)
 	return res
 }
@@ -361,7 +368,7 @@ type change struct {
 }
 
 // diffKind compares one kind of object between the two datasets.
-func diffKind(k kind, base, head *loader.Dataset) (changed []change, removed []string) {
+func diffKind(k kind, base, head *loader.Dataset) (changed []change, removed []object) {
 	// base is read with the renames head declares applied to the scopes its
 	// identities are built from, so that an object in a renamed site or VRF
 	// is the same object and not a removed one plus a new one.
@@ -372,7 +379,7 @@ func diffKind(k kind, base, head *loader.Dataset) (changed []change, removed []s
 // and the identities only base holds. An identity declared more than once is
 // compared as the list of its declarations, so a duplicate can never hide a
 // change.
-func diffObjects(base, head []object) (changed []change, removed []string) {
+func diffObjects(base, head []object) (changed []change, removed []object) {
 	index := func(list []object) map[string][]any {
 		m := make(map[string][]any, len(list))
 		for _, o := range list {
@@ -418,7 +425,7 @@ func diffObjects(base, head []object) (changed []change, removed []string) {
 			continue
 		}
 		done["-"+o.key] = true
-		removed = append(removed, o.display())
+		removed = append(removed, o)
 	}
 	return changed, removed
 }
@@ -482,8 +489,11 @@ func compareDevices(base, head *loader.Dataset, changedTypes map[string]map[stri
 		res.Devices[c.key] = true
 		add("device", c.key, c.why, c.value)
 	}
-	for _, name := range removed {
-		res.Removed = append(res.Removed, "device "+name)
+	for _, o := range removed {
+		res.Removed = append(res.Removed, "device "+o.key)
+		// NetBox does not cascade every part (an address only loses its
+		// interface), so each is removed with the device.
+		res.gone(append(deviceParts(o.value.(*models.DeviceConfig), o.key, nil, forwardOf(head)), part{ep: "dcim/devices", key: o.key}))
 	}
 	// A device whose site changed is selected as changed: the sync finds the
 	// managed device at its old site and moves it, so nothing is left behind.
@@ -595,8 +605,9 @@ func compareVMs(base, head *loader.Dataset, changedClusters map[string]bool, res
 		res.VMs[c.key] = true
 		add("VM", c.key, c.why, c.value)
 	}
-	for _, name := range removed {
-		res.Removed = append(res.Removed, "VM "+name)
+	for _, o := range removed {
+		res.Removed = append(res.Removed, "VM "+o.key)
+		res.gone(append(vmParts(o.value.(*models.VMConfig), o.key, forwardOf(head)), part{ep: "virtualization/virtual-machines", key: o.key}))
 	}
 	// A VM whose cluster changed is selected as changed: the sync finds the
 	// managed VM in its old cluster and moves it, so nothing is left behind.
@@ -611,9 +622,7 @@ func compareVMs(base, head *loader.Dataset, changedClusters map[string]bool, res
 // removedParts lists the parts of devices and VMs that base declared and head
 // no longer does, for objects that still exist: ports, modules, addresses and
 // cables. (A removed device or VM is listed as a whole.)
-func removedParts(base, head *loader.Dataset) []string {
-	var removed []string
-
+func removedParts(base, head *loader.Dataset, res *Result) {
 	headDevices := map[string]*models.DeviceConfig{}
 	for _, d := range head.Devices {
 		headDevices[d.Name] = d
@@ -628,7 +637,7 @@ func removedParts(base, head *loader.Dataset) []string {
 		if !ok {
 			continue
 		}
-		removed = append(removed, missing(deviceParts(was, nil, fwd), deviceParts(now, earlier, forward{}), now.Name)...)
+		res.missing(deviceParts(was, now.Name, nil, fwd), deviceParts(now, now.Name, earlier, forward{}), now.Name)
 	}
 
 	headVMs := map[string]*models.VMConfig{}
@@ -643,29 +652,36 @@ func removedParts(base, head *loader.Dataset) []string {
 		if !ok {
 			continue
 		}
-		removed = append(removed, missing(vmParts(was, fwd), vmParts(now, forward{}), now.Name)...)
+		res.missing(vmParts(was, now.Name, fwd), vmParts(now, now.Name, forward{}), now.Name)
 	}
-	return removed
 }
 
 // part is one prunable piece of a device or VM. kept lists the identities
 // under which a later declaration still claims it (its name, and the name it
-// says it was renamed from).
+// says it was renamed from). ep and key are its prune target and key (see
+// Gone); a part without ep (a cable) has no key a prune compares.
 type part struct {
-	label string
-	keys  []string
+	label   string
+	keys    []string
+	ep, key string
 }
 
-// deviceParts lists the prunable parts of a device. earlier, when given,
-// holds the names things had before a rename_from, so that a cable is still
-// recognised after one of its ends was renamed.
-func deviceParts(d *models.DeviceConfig, earlier *renames, f forward) []part {
+// ownedPart is a part known by its label alone, keyed within its owner.
+func ownedPart(label, ep string, key ...string) part {
+	return part{label, []string{label}, ep, strings.Join(key, "\x00")}
+}
+
+// deviceParts lists the prunable parts of a device, keyed within owner (its
+// name in head). earlier, when given, holds the names things had before a
+// rename_from, so that a cable is still recognised after one of its ends
+// was renamed.
+func deviceParts(d *models.DeviceConfig, owner string, earlier *renames, f forward) []part {
 	var parts []part
 	for _, m := range d.Modules {
-		parts = append(parts, part{"module " + m.Name, []string{"module " + m.Name}})
+		parts = append(parts, ownedPart("module "+m.Name, "dcim/modules", owner, m.Name))
 	}
 	for _, i := range d.Interfaces {
-		p := part{"interface " + i.Name, []string{"interface " + i.Name}}
+		p := ownedPart("interface "+i.Name, "dcim/interfaces", owner, i.Name)
 		if i.RenameFrom != "" {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
@@ -680,27 +696,27 @@ func deviceParts(d *models.DeviceConfig, earlier *renames, f forward) []part {
 		}
 	}
 	for _, p := range d.FrontPorts {
-		parts = append(parts, part{"front port " + p.Name, []string{"front port " + p.Name}})
+		parts = append(parts, ownedPart("front port "+p.Name, "dcim/front-ports", owner, p.Name))
 		if p.Link != nil {
 			parts = append(parts, cablePart(p.Name, "", p.Link, earlier))
 		}
 	}
 	for _, p := range d.RearPorts {
-		parts = append(parts, part{"rear port " + p.Name, []string{"rear port " + p.Name}})
+		parts = append(parts, ownedPart("rear port "+p.Name, "dcim/rear-ports", owner, p.Name))
 		if p.Link != nil {
 			parts = append(parts, cablePart(p.Name, "", p.Link, earlier))
 		}
 	}
 	for _, s := range d.Services {
-		parts = append(parts, part{"service " + s.Name, []string{"service " + s.Name}})
+		parts = append(parts, ownedPart("service "+s.Name, "ipam/services", "device", owner, s.Name))
 	}
 	return parts
 }
 
-func vmParts(vm *models.VMConfig, f forward) []part {
+func vmParts(vm *models.VMConfig, owner string, f forward) []part {
 	var parts []part
 	for _, i := range vm.Interfaces {
-		p := part{"interface " + i.Name, []string{"interface " + i.Name}}
+		p := ownedPart("interface "+i.Name, "virtualization/interfaces", owner, i.Name)
 		if i.RenameFrom != "" {
 			p.keys = append(p.keys, "interface "+i.RenameFrom)
 		}
@@ -713,12 +729,12 @@ func vmParts(vm *models.VMConfig, f forward) []part {
 		if i.MACAddress != "" {
 			// A MAC address is an object of its own in NetBox; one that is
 			// no longer declared is what a pruning sync removes.
-			label := "MAC address " + utils.CanonicalMAC(i.MACAddress)
-			parts = append(parts, part{label, []string{label}})
+			mac := utils.CanonicalMAC(i.MACAddress)
+			parts = append(parts, ownedPart("MAC address "+mac, "dcim/mac-addresses", owner, i.Name, mac))
 		}
 	}
 	for _, s := range vm.Services {
-		parts = append(parts, part{"service " + s.Name, []string{"service " + s.Name}})
+		parts = append(parts, ownedPart("service "+s.Name, "ipam/services", "VM", owner, s.Name))
 	}
 	return parts
 }
@@ -728,7 +744,7 @@ func ipPart(ip *models.IPConfig, f forward) part {
 	if ip.VRF != "" {
 		label += " (VRF " + f.vrf(ip.VRF) + ")"
 	}
-	return part{label, []string{label}}
+	return part{label, []string{label}, "ipam/ip-addresses", scoped(f.vrf(ip.VRF), ip.Address)}
 }
 
 // renames holds, for a dataset, what its renamed devices and interfaces were
@@ -766,7 +782,7 @@ func cablePart(port, portWas string, l *models.LinkConfig, earlier *renames) par
 	label := func(port, peer, peerPort string) string {
 		return fmt.Sprintf("cable %s <-> %s[%s]", port, peer, peerPort)
 	}
-	p := part{label(port, l.PeerDevice, l.PeerPort), nil}
+	p := part{label: label(port, l.PeerDevice, l.PeerPort)}
 	ports, peers, peerPorts := []string{port}, []string{l.PeerDevice}, []string{l.PeerPort}
 	if earlier != nil {
 		if portWas != "" {
@@ -789,22 +805,30 @@ func cablePart(port, portWas string, l *models.LinkConfig, earlier *renames) par
 	return p
 }
 
-// missing returns the parts of was that no part of now claims, as
-// "<label> of <owner>".
-func missing(was, now []part, owner string) []string {
+// missing adds the parts of was that no part of now claims to Removed, as
+// "<label> of <owner>", and to Gone.
+func (r *Result) missing(was, now []part, owner string) {
 	claimed := map[string]bool{}
 	for _, p := range now {
 		for _, k := range p.keys {
 			claimed[k] = true
 		}
 	}
-	var out []string
 	for _, p := range was {
 		if !claimed[p.keys[0]] {
-			out = append(out, p.label+" of "+owner)
+			r.Removed = append(r.Removed, p.label+" of "+owner)
+			r.gone([]part{p})
 		}
 	}
-	return out
+}
+
+// gone adds the parts that have a prune target to Gone.
+func (r *Result) gone(parts []part) {
+	for _, p := range parts {
+		if p.ep != "" {
+			r.Gone = append(r.Gone, Key{p.ep, p.key})
+		}
+	}
 }
 
 // forward maps the names of sites and VRFs a dataset renamed with
