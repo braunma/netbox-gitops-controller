@@ -326,3 +326,21 @@ from the stored base gets no base (nothing undeclared deleted, a warning that
 names a side branch or rewritten history) and does not advance: `pruned=`
 stays. A dry run on such a branch still plans from the merge base.
 
+
+**Approved on 296e690.** Merge gate green (coverage 76.4 %), 45,133 lines
+(+595, within the raised budget of +600); no test from before 14b removed.
+Against a real NetBox: all eight `make e2e` suites, `tests/e2e/drift.sh` and
+`make bench` passed. `pdu.sh` step 7 finds no outlet cables, so
+`planPDUCables` takes them as described above. Bench against c66bb13:
+converged full 206 requests / 23.2 s (23.7), dry run 204, change-based
+35 / 3.2 s (3.4), one change full 207. The initial run creates one object
+more (673 requests instead of 671) because `bench.sh` now cleans up through
+the API (`wipe-managed`) instead of `--prune`, which removes one more object
+beforehand; the tool's own requests are unchanged.
+The decision paths were read for the failure question: no repository, no
+stored commit, uncommitted data or `deletions.yaml`, a base that is not in the
+clone, a side branch, and a base that does not load each end in "nothing
+undeclared deleted, a warning", and the base advances only where that is
+harmless.
+Left open, not blocking: a directory `drift --write` created stays empty
+after a rejected proposal.

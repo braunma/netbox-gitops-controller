@@ -348,6 +348,19 @@ are about to run before applying a sync with pruning enabled.
   panels, module bays and parents were not followed). A full, unrestricted
   sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
   addresses and racks in one info line each.
+- **BREAKING: `--prune` deletes only what a commit removed (D13).** An
+  undeclared `gitops` object is deleted only when the YAML that declared it
+  was removed by a commit since the last pruning run (`pruned=` in the sync
+  state, else `commit=`). An object that was never declared, or whose
+  declaration cannot be traced in the git history, is kept and reported;
+  `drift --write` writes it into the YAML as a proposal for a merge request,
+  and only if the repository then plans nothing new. To delete such an object
+  on purpose, list it in `deletions.yaml` (`kind`, `key`, `id`) in a reviewed
+  merge request; an entry deletes only if ID, key and "managed and
+  undeclared" all agree. Without a git repository, with uncommitted data,
+  on a side branch or with a base that is not in the clone, nothing
+  undeclared is deleted and the run warns. Scripts that used `--prune` on an
+  empty data directory to clean NetBox must delete through the API instead.
 - **Two declarations that could both be one moved address stop the run.**
   When an address leaves its VRF and the same device or VM declares the host
   in two other VRFs in one commit, it is not clear which of them it moved

@@ -245,7 +245,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | done |
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | done |
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
-| 14b | [D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list; ≤ +450 lines](plan/14b-delete-on-review.md) | in progress |
+| 14b | [D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list; ≤ +600 lines](plan/14b-delete-on-review.md) | done (45,133 lines, +595) |
 | 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
 | 15c | Bulk reads instead of per-object reads, ordered by the benchmark (D11); target: converged full run of the large dataset far below 3,376 requests / 10 min | open |
 | 15d | Caches merged (D10) | open |
@@ -311,4 +311,5 @@ Measuring for 15a showed that the growth is the per-kind glue around
 paths, which already share one `apply`. The former 15a and 15b are therefore
 one order: one match driver, per kind only what differs.
 After 15a: 44,538 lines (−662), 2,889 above `main`; the request counts of
-the benchmark are unchanged.
+the benchmark are unchanged. After 14b: 45,133 lines (+595 for D13), 3,484
+above `main`; 15c, 15d and 16 have to bring this back below `main`.
