@@ -62,6 +62,9 @@ type storePart struct {
 	ids   []int    // members in listing order
 	// grown marks a part an object may have entered since it was listed.
 	grown bool
+	// presence marks a listing of the reference kinds (LoadGlobal,
+	// LoadSite): it answers what it holds, and leaves a miss to NetBox.
+	presence bool
 	// stale holds the identifying values ("name=x") the run wrote since it
 	// was listed; a lookup by one goes to NetBox.
 	stale map[string]bool
@@ -264,11 +267,13 @@ func (k *storeKind) fromScope(kindKey, key string, norm map[string][]string, ide
 	}
 	var out []Object
 	seen := map[int]bool{}
+	presence := false
 	for _, value := range values {
 		part := k.scopes[key][value]
 		if part == nil || (part.grown && !identity) {
 			return nil, false
 		}
+		presence = presence || part.presence
 		for _, field := range identityFields {
 			for _, v := range norm[field] {
 				if part.stale[staleKey(field, v)] {
@@ -303,17 +308,17 @@ func (k *storeKind) fromScope(kindKey, key string, norm map[string][]string, ide
 			}
 		}
 	}
-	return out, true
+	return out, len(out) > 0 || !presence
 }
 
 // put stores one complete listing of app/endpoint with key set to each of
 // values ("" key: every object). It returns false, storing nothing, when an
 // object cannot be placed under one value.
-func (s *Store) put(app, endpoint, key string, values []string, objs []Object) bool {
+func (s *Store) put(app, endpoint, key string, values []string, objs []Object, presence bool) bool {
 	kindKey := app + "/" + endpoint
 	parts := make(map[string]*storePart, len(values))
 	for _, v := range values {
-		parts[v] = &storePart{stale: map[string]bool{}}
+		parts[v] = &storePart{stale: map[string]bool{}, presence: presence}
 	}
 	for _, obj := range objs {
 		id := utils.GetIDFromObject(obj)
@@ -569,7 +574,7 @@ func (c *NetBoxClient) Load(app, endpoint, key string, values ...interface{}) {
 			return
 		}
 		objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), nil)
-		if err == nil && c.reads().put(app, endpoint, "", []string{""}, objs) {
+		if err == nil && c.reads().put(app, endpoint, "", []string{""}, objs, false) {
 			return
 		}
 		c.logger.Debug("  → could not list every %s, looking them up one by one: %v", endpoint, err)
@@ -591,7 +596,7 @@ func (c *NetBoxClient) Load(app, endpoint, key string, values ...interface{}) {
 	}
 	for _, chunk := range Chunks(todo) {
 		objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), map[string]interface{}{key: chunk})
-		if err != nil || !c.reads().put(app, endpoint, key, chunk, objs) {
+		if err != nil || !c.reads().put(app, endpoint, key, chunk, objs, false) {
 			c.logger.Debug("  → could not list the %s of %d %s values at once, looking them up one by one: %v", endpoint, len(chunk), key, err)
 		}
 	}
@@ -723,11 +728,22 @@ func (s *Store) LoadSite(siteSlug string) error {
 
 // loadResource lists one resource and indexes its objects by slug, name (or
 // model, or label) and, for types, "<manufacturer slug>/<slugified model>".
+//
+// The listing is stored as a complete scope, so a lookup of these kinds by
+// slug, name or ID is answered from it.
 func (s *Store) loadResource(l cacheLoad) error {
+	app, endpoint, _ := strings.Cut(l.path, "/")
+	key, value := "", ""
+	for k, v := range l.filters { // at most one: site_id
+		key, value = k, fmt.Sprint(v)
+	}
 	objects, err := s.client.List("/api/"+l.path+"/", l.filters)
 	if err != nil {
 		return fmt.Errorf("failed to filter %s: %w", l.resource, err)
 	}
+	// These kinds resolve references to objects the run did not create, so
+	// one NetBox gained since the start of the run is looked up there.
+	s.put(app, endpoint, key, []string{value}, objects, true)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.names[l.resource] == nil {

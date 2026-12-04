@@ -481,3 +481,23 @@ func TestStoreConcurrentReadsAndWrites(t *testing.T) {
 	}
 	wg.Wait()
 }
+
+// A kind LoadGlobal listed whole answers lookups by name and ID from that
+// listing; a name it does not hold is looked up in NetBox, which may have
+// gained the object since the run started.
+func TestStoreAnswersGlobalKindsFromTheirListing(t *testing.T) {
+	cs, c := newStoreServer(t, Object{"id": float64(3), "name": "Leaf", "slug": "leaf"})
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatal(err)
+	}
+	listed, _ := cs.counts()
+	if got := find(t, c, "device-roles", map[string]interface{}{"name": "Leaf"}); len(got) != 1 {
+		t.Errorf("name lookup = %v", got)
+	}
+	if got := find(t, c, "device-roles", map[string]interface{}{"id": 3}); len(got) != 1 {
+		t.Errorf("id lookup = %v", got)
+	}
+	cs.requireLists(t, listed, "answered from the listing")
+	find(t, c, "device-roles", map[string]interface{}{"name": "Spine"})
+	cs.requireLists(t, listed+1, "a miss is looked up")
+}
