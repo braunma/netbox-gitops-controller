@@ -1948,181 +1948,113 @@ var deviceKind = matchKind{
 }
 
 // matchDevices pairs every declared device of the run with the NetBox
-// device it is, before any device is written (see matchObjects).
+// device it is, before any device is written (see decide).
 //
-// A device is found by its name among the devices that carry the managed
-// tag, at whatever site: the lint keeps device names unique in the
-// repository, and the name holds nothing the YAML moves, so a device moved
-// to another site, or renamed with rename_from and moved in the same run, is
-// updated rather than created a second time. Two managed devices of one name
-// stop the run. A device no managed one matches is looked up as it always
-// was, by name at its declared site: one NetBox holds there without the tag
-// is adopted (the update tags it). An untagged device of that name at
-// another site is not touched; it may be something unrelated.
+// A device is found by its name among the managed devices, at whatever
+// site: the lint keeps device names unique in the repository, and the name
+// holds nothing the YAML moves. A device renamed in the GUI or in the YAML
+// without rename_from is found by its asset tag (NetBox keeps it unique),
+// else its serial, else its slot (site, rack, position and face), only by
+// what the YAML declares (D12). A device found by its serial whose asset
+// tag differs from a declared one is another device, and so is one in the
+// slot whose device type, serial or asset tag differs: a device swapped in
+// the rack is a new device. A device found none of these ways is looked up
+// as it always was, by name at its declared site, and adopted; an untagged
+// device of that name at another site may be something unrelated.
 func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
-	managed, err := dr.managedDevices()
-	if err != nil {
-		return err
-	}
 	name := func(d *models.DeviceConfig) string { return d.Name }
-	previous := func(d *models.DeviceConfig) string { return d.RenameFrom }
-	secondary := newSecondaryMatch(deviceKind)
-	res, err := matchObjects(matchInput[*models.DeviceConfig]{
-		record:    dr.client,
-		kind:      deviceKind,
-		declared:  devices,
-		managed:   managed,
-		key:       name,
-		objectKey: objectName,
-		previous:  previous,
-		fallbackUnclaimed: func(d *models.DeviceConfig, unclaimed []client.Object) (int, error) {
-			if id, err := dr.renamedDevice(d, unclaimed, secondary); id != 0 || err != nil {
-				return id, err
-			}
-			return dr.unmanagedDeviceAtSite(d)
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if len(res.duplicates) > 0 {
-		return deviceKind.duplicatesError(res.duplicates)
-	}
-	if err := checkUnmanagedRenames(dr.client, deviceKind, devices, res, name, previous); err != nil {
-		return err
-	}
-
-	dr.matched = make(map[*models.DeviceConfig]int, len(devices))
-	for i, device := range devices {
-		id := res.ids[i]
-		dr.matched[device] = id
-		if id == 0 {
-			continue
-		}
-		obj := objectByID(managed, id)
-		switch {
-		case res.renamed[i]:
-			dr.logger.Info("  ⟳ Renaming device %s → %s (ID: %d)", device.RenameFrom, device.Name, id)
-		case res.adopted[i] && secondary.taken[id] != nil:
-			old, by := secondary.was(id)
-			dr.logger.Info("  ⟳ Device %s (ID: %d) is called %s in NetBox (found by its %s): renamed in NetBox, reverted",
-				device.Name, id, objectName(old), by)
-		case res.adopted[i]:
-			dr.logger.Debug("  Device %s (ID: %d) is not tagged %s yet; it is adopted", device.Name, id, constants.ManagedTagSlug)
-		case device.RenameFrom != "" && device.RenameFrom != device.Name && objectNamed(managed, device.RenameFrom) != nil:
-			dr.logger.Warning("  ⚠ Device %s declares rename_from %s, but managed devices exist under both names;"+
-				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", device.Name, device.RenameFrom)
-		}
-		if obj != nil && device.SiteSlug != "" && objectSiteSlug(obj) != "" && objectSiteSlug(obj) != device.SiteSlug {
-			dr.logger.Info("  ⟳ Moving device %s (ID: %d) from site %s to %s", device.Name, id, objectSiteSlug(obj), device.SiteSlug)
-		}
-	}
-
-	if dr.reportUndeclared {
-		deviceKind.reportUndeclared(dr.client)
-	}
-	return nil
-}
-
-// managedDevices lists every device that carries the managed tag. A NetBox
-// that does not have the tag yet (a first --dry-run) has none. When every
-// device is preloaded (PreloadDevices), the managed ones are taken from that
-// list instead of being listed a second time.
-func (dr *DeviceReconciler) managedDevices() ([]client.Object, error) {
-	if dr.client.ManagedTagID() == 0 {
-		return nil, nil
-	}
-	if all, ok := dr.client.PreloadedDevices(); ok {
-		var managed []client.Object
-		for _, obj := range all {
-			if dr.client.HasManagedTag(obj) {
-				managed = append(managed, obj)
-			}
-		}
-		return managed, nil
-	}
-	managed, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"tag": constants.ManagedTagSlug})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the devices tagged %s: %w", constants.ManagedTagSlug, err)
-	}
-	return managed, nil
-}
-
-// renamedDevice looks, for a device whose name and rename_from matched no
-// managed device, for the managed device no declaration claimed that is it
-// under another name: renamed in the NetBox GUI, or renamed in the YAML
-// without rename_from (D12 rule 2). It returns its ID, or 0 for none.
-//
-// Only what the YAML declares identifies it, tried in this order, and the
-// first that finds a device decides: the asset tag (NetBox keeps it
-// unique), then the serial, then the slot (site, rack, position and face).
-// A device found by its serial whose asset tag differs from a declared one
-// is another device, and so is one in the slot whose device type differs,
-// or whose serial or asset tag differs from a declared one: a device
-// swapped in the rack is a new device, not this one renamed.
-func (dr *DeviceReconciler) renamedDevice(device *models.DeviceConfig, unclaimed []client.Object, s *secondaryMatch) (int, error) {
+	rename := func(d *models.DeviceConfig) string { return d.RenameFrom }
+	cache := dr.client.Cache()
 	differs := func(obj client.Object, field, declared string) bool {
 		have, _ := obj[field].(string)
 		return declared != "" && have != "" && have != declared
 	}
-	if device.AssetTag != "" {
-		var hits []client.Object
-		for _, obj := range unclaimed {
-			if tag, _ := obj["asset_tag"].(string); tag == device.AssetTag {
-				hits = append(hits, obj)
+	in := matchInput[*models.DeviceConfig]{
+		record: dr.client, kind: deviceKind, declared: devices, list: true, report: dr.reportUndeclared,
+		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
+		identities: []identity[*models.DeviceConfig]{
+			func(d *models.DeviceConfig) (string, objectTest) {
+				if d.AssetTag == "" {
+					return "", nil
+				}
+				return "asset tag " + d.AssetTag, func(obj client.Object) (bool, error) { return obj["asset_tag"] == d.AssetTag, nil }
+			},
+			func(d *models.DeviceConfig) (string, objectTest) {
+				if d.Serial == "" {
+					return "", nil
+				}
+				return "serial " + d.Serial, func(obj client.Object) (bool, error) {
+					return obj["serial"] == d.Serial && !differs(obj, "asset_tag", d.AssetTag), nil
+				}
+			},
+			func(d *models.DeviceConfig) (string, objectTest) {
+				siteID, _ := cache.GetGlobalID("sites", d.SiteSlug)
+				rackID, _ := cache.GetSiteID("racks", siteID, d.RackSlug)
+				if d.RackSlug == "" || d.Position <= 0 || d.ParentDevice != "" || siteID == 0 || rackID == 0 {
+					return "", nil
+				}
+				typeID, _ := cache.GetGlobalID("device_types", d.DeviceTypeSlug)
+				face := d.EffectiveFace()
+				return fmt.Sprintf("slot (rack %s, position %d, %s)", d.RackSlug, d.Position, face), func(obj client.Object) (bool, error) {
+					if utils.GetIDFromObject(obj["site"]) != siteID || utils.GetIDFromObject(obj["rack"]) != rackID ||
+						objectPosition(obj) != float64(d.Position) || choiceValue(obj["face"]) != face {
+						return false, nil
+					}
+					why := ""
+					switch {
+					case typeID == 0 || utils.GetIDFromObject(obj["device_type"]) != typeID:
+						why = "its device type is not " + d.DeviceTypeSlug
+					case differs(obj, "serial", d.Serial):
+						why = "its serial is not " + d.Serial
+					case differs(obj, "asset_tag", d.AssetTag):
+						why = "its asset tag is not " + d.AssetTag
+					}
+					if why != "" {
+						dr.logger.Warning("  ⚠ Device %s: the device %s tagged %s in its slot is not taken for it: %s, so it is another device",
+							d.Name, deviceKind.describe([]client.Object{obj}), constants.ManagedTagSlug, why)
+					}
+					return why == "", nil
+				}
+			},
+		},
+		adopt: func(d *models.DeviceConfig) []adoptLookup {
+			if siteID, _ := cache.GetGlobalID("sites", d.SiteSlug); siteID != 0 {
+				return []adoptLookup{{filter: map[string]interface{}{"name": d.Name, "site_id": siteID}, where: "at site " + d.SiteSlug}}
+			}
+			return nil
+		},
+		previousLookup: func(d *models.DeviceConfig) map[string]interface{} {
+			if d.RenameFrom != "" && d.RenameFrom != d.Name {
+				return map[string]interface{}{"name": d.RenameFrom}
+			}
+			return nil
+		},
+		placed: func(d *models.DeviceConfig) string {
+			if d.SiteSlug == "" {
+				return ""
+			}
+			return "site " + d.SiteSlug
+		},
+	}
+	// Every device preloaded (PreloadDevices): the managed ones are taken
+	// from that list instead of being listed a second time.
+	if all, ok := dr.client.PreloadedDevices(); ok && dr.client.ManagedTagID() != 0 {
+		in.list = false
+		for _, obj := range all {
+			if dr.client.HasManagedTag(obj) {
+				in.managed = append(in.managed, obj)
 			}
 		}
-		if len(hits) > 0 {
-			return s.pick(device.Name, "asset tag "+device.AssetTag, hits)
-		}
 	}
-	if device.Serial != "" {
-		var hits []client.Object
-		for _, obj := range unclaimed {
-			if serial, _ := obj["serial"].(string); serial == device.Serial && !differs(obj, "asset_tag", device.AssetTag) {
-				hits = append(hits, obj)
-			}
-		}
-		if len(hits) > 0 {
-			return s.pick(device.Name, "serial "+device.Serial, hits)
-		}
+	res, err := in.decide()
+	if err != nil {
+		return err
 	}
-	if device.RackSlug == "" || device.Position <= 0 || device.ParentDevice != "" {
-		return 0, nil
+	dr.matched = make(map[*models.DeviceConfig]int, len(devices))
+	for i, device := range devices {
+		dr.matched[device] = res.ids[i]
 	}
-	siteID, ok := dr.client.Cache().GetGlobalID("sites", device.SiteSlug)
-	if !ok || siteID == 0 {
-		return 0, nil
-	}
-	rackID, ok := dr.client.Cache().GetSiteID("racks", siteID, device.RackSlug)
-	if !ok || rackID == 0 {
-		return 0, nil
-	}
-	typeID, _ := dr.client.Cache().GetGlobalID("device_types", device.DeviceTypeSlug)
-	face := device.EffectiveFace()
-	var hits []client.Object
-	for _, obj := range unclaimed {
-		if utils.GetIDFromObject(obj["site"]) != siteID || utils.GetIDFromObject(obj["rack"]) != rackID ||
-			objectPosition(obj) != float64(device.Position) || choiceValue(obj["face"]) != face {
-			continue
-		}
-		var why string
-		switch {
-		case typeID == 0 || utils.GetIDFromObject(obj["device_type"]) != typeID:
-			why = "its device type is not " + device.DeviceTypeSlug
-		case differs(obj, "serial", device.Serial):
-			why = "its serial is not " + device.Serial
-		case differs(obj, "asset_tag", device.AssetTag):
-			why = "its asset tag is not " + device.AssetTag
-		}
-		if why != "" {
-			dr.logger.Warning("  ⚠ Device %s: the device %s tagged %s in its slot is not taken for it: %s, so it is another device",
-				device.Name, deviceKind.describe([]client.Object{obj}), constants.ManagedTagSlug, why)
-			continue
-		}
-		hits = append(hits, obj)
-	}
-	return s.pick(device.Name, fmt.Sprintf("slot (rack %s, position %d, %s)", device.RackSlug, device.Position, face), hits)
+	return nil
 }
 
 // objectPosition reads a device's rack position as NetBox renders it (a
@@ -2150,27 +2082,4 @@ func choiceValue(v interface{}) string {
 	}
 	s, _ := v.(string)
 	return s
-}
-
-// unmanagedDeviceAtSite looks a device that no managed one matched up by name
-// at its declared site, and returns the ID of the one NetBox holds there, or
-// 0. A site that does not exist yet holds no device.
-func (dr *DeviceReconciler) unmanagedDeviceAtSite(device *models.DeviceConfig) (int, error) {
-	siteID, ok := dr.client.Cache().GetGlobalID("sites", device.SiteSlug)
-	if !ok || siteID == 0 {
-		return 0, nil
-	}
-	found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": device.Name, "site_id": siteID})
-	if err != nil {
-		return 0, fmt.Errorf("failed to look up device %s at site %s: %w", device.Name, device.SiteSlug, err)
-	}
-	return deviceKind.fallbackID(device.Name, "at site "+device.SiteSlug, found)
-}
-
-// objectSiteSlug returns the slug of an object's site as NetBox nests it;
-// "" when the response holds only the site's ID.
-func objectSiteSlug(obj client.Object) string {
-	site, _ := obj["site"].(map[string]interface{})
-	slug, _ := site["slug"].(string)
-	return slug
 }

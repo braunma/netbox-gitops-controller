@@ -62,7 +62,7 @@ type matchInput[T any] struct {
 	// is taken; several, or one an earlier declaration took, are an error.
 	identities []identity[T]
 	// adopt returns the lookups of an untagged object, tried in order until
-	// one finds objects that no declaration has under its key: one is
+	// one finds objects that no other declaration has under its key: one is
 	// adopted, several are an error.
 	adopt func(T) []adoptLookup
 	// previousLookup is the filter that finds a declaration under its
@@ -358,7 +358,7 @@ func (in matchInput[T]) decide() (matchResult, error) {
 			}
 			var free []client.Object
 			for _, obj := range objs {
-				if !c.HasManagedTag(obj) || !keys[in.objectKey(obj)] {
+				if key := in.objectKey(obj); !c.HasManagedTag(obj) || !keys[key] || key == in.key(d) {
 					free = append(free, obj)
 				}
 			}
