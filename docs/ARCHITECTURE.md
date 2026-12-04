@@ -184,8 +184,10 @@ differently:
    apply ran from and is not declared now (compared by key, D6). The merge
    request that removed it showed the delete in its plan; `--prune` deletes
    it as today. The last applied commit is kept in NetBox (the sync state the
-   change-based sync already writes). Without it (first run, rewritten
-   history) nothing falls into this group, so nothing is deleted.
+   change-based sync already writes; the base is the commit of the last
+   *pruning* run, `pruned=`, because a change-based run advances the commit
+   without deleting). Without it (first run, rewritten history) nothing
+   falls into this group, so nothing is deleted.
 2. **Never declared, or no longer found.** Made or renamed in the GUI, or not
    matched by the tool (a bug). The sync never deletes these. It reports
    them, and `drift --write` proposes a merge request that adds them to the
@@ -242,7 +244,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | done |
 | 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | done |
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
-| 14b | D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list | open |
+| 14b | [D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list; ≤ +450 lines](plan/14b-delete-on-review.md) | in progress |
 | 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
 | 15c | Bulk reads instead of per-object reads, ordered by the benchmark (D11); target: converged full run of the large dataset far below 3,376 requests / 10 min | open |
 | 15d | Caches merged (D10) | open |
