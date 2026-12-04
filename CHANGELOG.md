@@ -298,6 +298,56 @@ are about to run before applying a sync with pruning enabled.
   undeclared `gitops`-tagged ranges in one info line and deletes nothing.
   The plan and the log name a matched range by its declared addresses,
   `<start>-<end>`, instead of `id=<id>`.
+- **IP addresses are matched by VRF and host, not by host and mask.** A mask
+  changed in the YAML, a VRF changed in the YAML or in NetBox, and an address
+  moved to another interface of the same device or VM update the existing
+  address instead of creating a second one, and so does an address moved to
+  another device or VM. A primary address that moves is released on its old
+  device or VM first, as NetBox requires. For a VRF change, exactly one
+  unclaimed `gitops` address with the same host in another VRF on the same
+  device or VM is taken as the one that moved; two such addresses stop the
+  run before an address is written. An address or prefix whose `vrf` does not resolve is
+  skipped with a warning and its kind is not pruned in that run; before, the
+  VRF was dropped and the address looked up without one.
+- **Cables are identified by the type and ID of both ends.** An interface and
+  a front port with the same ID were taken for each other, so a cable on the
+  wrong port could be kept or deleted. The cables of a run's devices are read
+  in batches of 50 devices instead of two reads per port. A correct cable is
+  now checked like any other object, so a type, colour or length edited in
+  NetBox is set back. A cable on a port with more than one termination on a
+  side is not the declared cable and is replaced, as other blocking cables
+  are. A failed cable read stops that cable instead of counting as "no
+  cable".
+- **A changed slug updates the object instead of stopping the run.** Sites,
+  tags, roles, platforms, tenants, tenant groups, cluster types and groups,
+  RIRs, VLAN groups and device types whose slug changed (in the YAML without
+  `rename_from`, or in NetBox) are found by their name (a device type by
+  manufacturer and model) and updated; the create used to collide with the
+  unique name. Two objects with that name, or one whose slug another entry
+  declares, stop the run before it is written. VLAN groups are keyed by
+  scope and slug, so the same slug in two scopes is two groups.
+- **A rack moved to another site is moved, not created again.** The rack
+  keeps its devices; `rename_from` and a site change in one commit work
+  together. The rack's power feeds are matched on the rack and renamed or
+  moved to the new site's panel in place, so their cables stay. Racks are
+  read in one listing and feeds in batches, so a converged run asks less.
+  Two `gitops` racks with the same name at other sites stop the run before a
+  rack is written.
+- **A device, VM or VLAN renamed in NetBox is renamed back.** When the name
+  (or a VLAN's VID) no longer matches, the sync takes the one unclaimed
+  `gitops` object with the same asset tag, then serial, then rack position
+  (device; refused when the device type, serial or asset tag differ), the
+  same `vmid` in the cluster (VM), or the same name in the group or site
+  (VLAN), and sets it back to the YAML. Before, a second object was created
+  and the edited one was pruned with its interfaces, addresses and cables.
+  Two candidates stop the run. Only fields the YAML declares are used.
+- **`--prune` decides from one record.** Every object the sync writes,
+  finds unchanged or matches is recorded as declared, and every object a
+  declared one points at is kept, by an explicit table of which field refers
+  to which kind (an IPAM role was read as a device role; types, groups,
+  panels, module bays and parents were not followed). A full, unrestricted
+  sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
+  addresses and racks in one info line each.
 - **Ambiguous lookups now stop the run.** When the lookup of a declared
   object (a site, prefix, interface, template or any other type) finds more
   than one object in NetBox, the run stops with an error that names the

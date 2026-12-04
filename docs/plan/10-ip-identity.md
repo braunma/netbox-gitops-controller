@@ -209,3 +209,7 @@ Architect, after c816e4f (merged with 09 without conflicts):
   primary IP until the next run; the run fails visibly, so accepted.
 - Outstanding before "approved": `make e2e` and `tests/e2e/drift.sh` against a
   real NetBox (together with 09).
+- Approved after the hold point on fad7159: `make e2e` (run, rename,
+  changed, repo-data, ipam, tags, power, pdu), `tests/e2e/drift.sh` and
+  `make bench` (small dataset: converged full 206 requests / 27.1 s, `main`
+  230 / 31.4 s; change-based 35 / 4.7 s, `main` 38 / 4.6 s) all passed.

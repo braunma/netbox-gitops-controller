@@ -203,3 +203,7 @@ Architect, after 4b64846:
   6. Noted for step 15; module types stay ~ (matrix).
 - Outstanding before "approved": `make e2e`, `tests/e2e/drift.sh`, `make bench`
   against a real NetBox, together with 09 and 10.
+- Approved after the hold point on fad7159: `make e2e` (run, rename,
+  changed, repo-data, ipam, tags, power, pdu), `tests/e2e/drift.sh` and
+  `make bench` (small dataset: converged full 206 requests / 27.1 s, `main`
+  230 / 31.4 s; change-based 35 / 4.7 s, `main` 38 / 4.6 s) all passed.

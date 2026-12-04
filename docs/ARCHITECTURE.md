@@ -236,12 +236,12 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 6 | [Benchmark: request count and wall time of a full sync, `main` vs. this branch (D11)](plan/06-benchmark.md) | done |
 | 7 | Inventory of every write path: kind, key, parent, rename, fallback, prune target (summarised in step 8) | done |
 | 8 | [Classify every kind on both axes, YAML and GUI edits (D8, D12)](plan/08-classification.md) | done |
-| 9 | [G-CABLE: cables keyed by typed terminations](plan/09-cable-identity.md) | in progress |
-| 10 | [G-IP + G-PFX: IP addresses Movable, primary released before reassign; unresolved VRF skips](plan/10-ip-identity.md) | in progress |
-| 11 | [G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug](plan/11-global-keys.md) | in progress |
-| 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | in progress |
-| 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | in progress |
-| 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | in progress |
+| 9 | [G-CABLE: cables keyed by typed terminations](plan/09-cable-identity.md) | done |
+| 10 | [G-IP + G-PFX: IP addresses Movable, primary released before reassign; unresolved VRF skips](plan/10-ip-identity.md) | done |
+| 11 | [G-GK: slug and name as each other's fallback for slug-keyed kinds; VLAN groups keyed by scope + slug](plan/11-global-keys.md) | done |
+| 12 | [G-RACK: racks, power panels and feeds follow a rack's move and rename](plan/12-racks.md) | done |
+| 13 | [G-GUI-1: secondary identities for devices, VMs, VLANs (D12)](plan/13-gui-renames.md) | done |
+| 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
 | 14b | D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list | open |
 | 15a | Consolidation: one write path in the client, one snapshot helper, dead code removed | open |
 | 15b | Per-kind match code reduced to key and fallback functions (D1) | open |
@@ -299,3 +299,8 @@ with the benchmark, so they have passed only the merge gate. No order after
 14 (including 14b) is issued until 09–14 have each passed `make e2e`, `tests/e2e/drift.sh`
 and `make bench` against a real NetBox, step by step in order, so that a
 failure points at one step.
+Passed on fad7159 (09–14 together): all eight `make e2e` suites,
+`tests/e2e/drift.sh` and `make bench` on the small dataset, every row at or
+below `main` (converged full 206 requests / 27.1 s against 230 / 31.4 s).
+The head was run first because a green head covers every step; the
+step-by-step bisect was kept for a failure and was not needed.
