@@ -20,6 +20,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 : "${NETBOX_URL:?NETBOX_URL must be set}"
+source "${REPO_ROOT}/tests/e2e/guard.sh"
 : "${NETBOX_TOKEN:?NETBOX_TOKEN must be set}"
 export E2E_WORK="${E2E_WORK:-$(mktemp -d)}"
 export E2E_BIN="${E2E_WORK}/netbox-gitops"

@@ -43,6 +43,18 @@ So it runs in the ordinary quality-check jobs on every branch, not behind
 make e2e-ingest
 ```
 
+## Which NetBox they run against
+
+Every script that writes to NetBox sources `tests/e2e/guard.sh` first. They
+create and prune every `gitops`-tagged object, so they refuse to run (exit 2,
+before any request) unless the host of `NETBOX_URL` is `127.0.0.1`,
+`localhost` or `::1`. For a disposable NetBox elsewhere, such as the GitLab
+e2e job's service container, set `E2E_ALLOW_REMOTE_NETBOX=yes` explicitly:
+
+```bash
+E2E_ALLOW_REMOTE_NETBOX=yes NETBOX_URL=http://netbox:8080 tests/e2e/run.sh
+```
+
 ## The three scripts
 
 | Script | Data | What it proves |

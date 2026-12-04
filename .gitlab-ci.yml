@@ -467,6 +467,9 @@ e2e:
     # production. A shell export outranks every variable source, so this cannot
     # be inherited away.
     - export NETBOX_URL="http://netbox:8080"
+    # The e2e scripts refuse a NetBox that is not on this machine
+    # (tests/e2e/guard.sh); the service container is disposable, so allow it.
+    - export E2E_ALLOW_REMOTE_NETBOX=yes
     - export NETBOX_TOKEN="nbt_${SUPERUSER_API_KEY}.${SUPERUSER_API_TOKEN}"
     # Fail closed if that ever stops being true (an edit above, a future
     # GitLab change): these scripts must only ever see the throwaway service.

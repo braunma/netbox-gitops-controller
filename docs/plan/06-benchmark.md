@@ -239,6 +239,21 @@ converged `--full` are the sync state tag (withdraw, record).
   on the large dataset (0 errors; warnings are the `ip-outside-prefix` kind
   the small datasets have too).
 
+### Review fix R1
+
+- `tests/e2e/guard.sh` (new, sourced): every e2e script that writes to NetBox
+  (bench, changed, drift, export, export-more, ipam, pdu, power, rename,
+  repo-data, run, scan, tags, tidy) exits 2 before any request unless the host
+  of `NETBOX_URL` is `127.0.0.1`, `localhost` or `::1`, or
+  `E2E_ALLOW_REMOTE_NETBOX=yes` is set. The GitLab e2e job exports it next to
+  its service URL and keeps its own check of that URL. Documented in
+  `tests/e2e/README.md`.
+- Verified: `NETBOX_URL=http://netbox.example.com` makes `run.sh`, `bench.sh`
+  and `changed.sh` exit 2 at once; host parsing accepts `[::1]:8000`,
+  `user:pass@127.0.0.1`, `LOCALHOST` and refuses `netbox:8080`,
+  `127.0.0.1.evil.com`, `localhost.example.com`. `run.sh` against the local
+  NetBox: all checks passed. Merge gate passes.
+
 ### Reading
 
 - **D11 is far from met on both binaries.** A converged full sync of the
