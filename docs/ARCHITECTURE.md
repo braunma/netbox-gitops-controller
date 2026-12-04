@@ -191,8 +191,9 @@ differently:
 2. **Never declared, or no longer found.** Made or renamed in the GUI, or not
    matched by the tool (a bug). The sync never deletes these. It reports
    them, and `drift --write` proposes a merge request that adds them to the
-   YAML (rendered as `export` does), with "probably renamed from X" where a
-   pair is likely. The reviewer keeps them (adopted on merge) or moves them
+   YAML (rendered as `export` does). (A "probably renamed from X" hint was
+   dropped in 14b: step 13 already reverts GUI renames by secondary
+   identity, and a guessed hint is not worth its code.) The reviewer keeps them (adopted on merge) or moves them
    to a deletion list in the repository; the next apply deletes exactly what
    that list names, if it is still managed and undeclared.
 
