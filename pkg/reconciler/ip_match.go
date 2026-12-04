@@ -292,110 +292,66 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		}
 	}
 
-	var active []*ipDecl
-	index := make(map[*ipDecl]int, len(decls))
-	for i, d := range decls {
-		index[d] = i
-		if !p.matches[i].skip {
-			active = append(active, d)
-		}
-	}
-	// moved holds the address in another VRF a declared one took over, by
-	// declaration; taken the IDs taken so.
-	moved := make(map[*ipDecl]client.Object)
-	taken := make(map[int]*ipDecl)
-	fallback := func(d *ipDecl, unclaimed []client.Object) (int, error) {
-		i := index[d]
-		m := p.matches[i]
-		if !d.anyVRF || m.hasVRF {
-			var hits []client.Object
-			for _, obj := range unclaimed {
-				id := utils.GetIDFromObject(obj)
-				if ipObjectHost(obj) != m.host || ipObjectKey(obj) == m.key || taken[id] != nil {
-					continue
-				}
-				same, err := sameParent(c, obj, d.parent)
-				if err != nil {
-					return 0, err
-				}
-				if same {
-					hits = append(hits, obj)
-				}
+	// An address whose key missed is the one managed address with its host
+	// in another VRF on the same device or VM that no declaration has under
+	// its key; else one NetBox holds without the tag under the key.
+	res, err := matchInput[int]{
+		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed,
+		key:       func(i int) string { return p.matches[i].key },
+		objectKey: ipObjectKey,
+		name:      func(i int) string { return decls[i].address + " " + decls[i].where },
+		skipped:   func(i int) bool { return p.matches[i].skip },
+		identities: []identity[int]{func(i int) (string, objectTest) {
+			d, m := decls[i], p.matches[i]
+			if d.anyVRF && !m.hasVRF {
+				return "", nil
 			}
-			switch len(hits) {
-			case 1:
-				id := utils.GetIDFromObject(hits[0])
-				taken[id] = d
-				moved[d] = hits[0]
-				return id, nil
-			case 0:
-			default:
-				return 0, fmt.Errorf("IP address %s %s is held in other VRFs by %d IP addresses tagged %s that no"+
-					" declaration has under their VRF (%s), so it is not clear which of them it is; nothing was changed in"+
-					" the IP address phase. Delete in NetBox the ones that are not meant, or remove their %s tag",
-					d.address, d.where, len(hits), constants.ManagedTagSlug, ipKind.describe(hits), constants.ManagedTagSlug)
+			return "host address in another VRF", func(obj client.Object) (bool, error) {
+				if ipObjectHost(obj) != m.host {
+					return false, nil
+				}
+				return sameParent(c, obj, d.parent)
 			}
-		}
-		// None: one NetBox holds without the tag under the key is adopted.
-		var free []client.Object
-		for _, obj := range found[i] {
-			if c.HasManagedTag(obj) {
-				continue
-			}
-			if m.hasVRF || !d.anyVRF {
-				if ipObjectKey(obj) != m.key {
-					continue
+		}},
+		adopt: func(i int) []adoptLookup {
+			d, m := decls[i], p.matches[i]
+			var free []client.Object
+			for _, obj := range found[i] {
+				if !c.HasManagedTag(obj) && ((d.anyVRF && !m.hasVRF) || ipObjectKey(obj) == m.key) {
+					free = append(free, obj)
 				}
 			}
-			free = append(free, obj)
-		}
-		where := "in the global table"
-		switch {
-		case m.hasVRF:
-			where = "in VRF " + d.vrf
-		case d.anyVRF:
-			where = "in NetBox"
-		}
-		return ipKind.fallbackID(d.address, where, free)
-	}
-	res, err := matchObjects(matchInput[*ipDecl]{
-		record:            c,
-		kind:              ipKind,
-		declared:          active,
-		managed:           managed,
-		key:               func(d *ipDecl) string { return p.matches[index[d]].key },
-		objectKey:         ipObjectKey,
-		fallbackUnclaimed: fallback,
-	})
+			where := "in the global table"
+			switch {
+			case m.hasVRF:
+				where = "in VRF " + d.vrf
+			case d.anyVRF:
+				where = "in NetBox"
+			}
+			return []adoptLookup{{objs: free, where: where}}
+		},
+		moved: func(i int, old client.Object, id int) string {
+			return ipKind.movedText(old, id, "the "+placementOfVRF(decls[i].vrf)+" "+decls[i].where)
+		},
+	}.decide()
 	if err != nil {
 		return nil, err
 	}
-	if len(res.duplicates) > 0 {
-		return nil, ipKind.duplicatesError(res.duplicates)
-	}
 
 	// Two declarations are one address only when they have one key.
-	keyOf := make(map[int]*ipDecl)
-	for k, d := range active {
-		id := res.ids[k]
+	keyOf := make(map[int]int)
+	for i, d := range decls {
+		id := res.ids[i]
 		if id <= 0 {
 			continue
 		}
-		if other, ok := keyOf[id]; ok && p.matches[index[other]].key != p.matches[index[d]].key {
+		if j, ok := keyOf[id]; ok && p.matches[j].key != p.matches[i].key {
 			return nil, fmt.Errorf("IP addresses %s %s and %s %s are both the IP address %s, so it is not clear which"+
 				" declaration it is; nothing was changed in the IP address phase. Declare the VRF of both",
-				other.address, other.where, d.address, d.where, ipKind.describe([]client.Object{read[id]}))
+				decls[j].address, decls[j].where, d.address, d.where, ipKind.describe([]client.Object{read[id]}))
 		}
-		keyOf[id] = d
-		m := p.matches[index[d]]
-		m.id, m.obj = id, read[id]
-		switch {
-		case moved[d] != nil:
-			logger.Info("  ⟳ Moving IP address %s (ID: %d) from the %s to the %s %s", ipObjectName(moved[d]), id,
-				rangeKind.placement(moved[d]), placementOfVRF(d.vrf), d.where)
-		case res.adopted[k]:
-			logger.Debug("  IP address %s (ID: %d) is not tagged %s yet; it is adopted", d.address, id, constants.ManagedTagSlug)
-		}
+		keyOf[id] = i
+		p.matches[i].id, p.matches[i].obj = id, read[id]
 	}
 	p.release = c.KeepAddresses(all)
 	return p, nil
