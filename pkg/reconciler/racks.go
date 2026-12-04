@@ -151,9 +151,12 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 // listed in batches by rack, not one by one.
 func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []rackPlacement, rackIDs []int) ([][]int, []client.Object, error) {
 	out := make([][]int, len(racks))
+	powered := func(i int) bool {
+		return placements[i].ok && rackIDs[i] > 0 && racks[i].Power != nil && len(racks[i].Power.Feeds) > 0
+	}
 	var ids []int
-	for i, r := range racks {
-		if placements[i].ok && rackIDs[i] > 0 && r.Power != nil && len(r.Power.Feeds) > 0 {
+	for i := range racks {
+		if powered(i) {
 			ids = append(ids, rackIDs[i])
 		}
 	}
@@ -176,61 +179,70 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		all = append(all, objs...)
 	}
 
-	var dups []matchDuplicate
+	// One match over every declared feed, keyed by rack ID and name.
+	type feed struct {
+		rack int
+		name string
+	}
+	var decls []feed
+	var managed []client.Object
+	untagged := map[int][]client.Object{}
 	panels := map[string]int{} // declared panel by site and name, see feedsOnDeclaredPanel
 	for i, r := range racks {
-		if !placements[i].ok || rackIDs[i] <= 0 || r.Power == nil || len(r.Power.Feeds) == 0 {
+		if !powered(i) {
 			continue
 		}
-		var managed, untagged []client.Object
+		var tagged []client.Object
 		for _, obj := range byRack[rackIDs[i]] {
 			if fr.client.HasManagedTag(obj) {
-				managed = append(managed, obj)
+				tagged = append(tagged, obj)
 			} else {
-				untagged = append(untagged, obj)
+				untagged[i] = append(untagged[i], obj)
 			}
 		}
-		managed, err := fr.feedsOnDeclaredPanel(r, placements[i].siteID, managed, panels)
+		tagged, err := fr.feedsOnDeclaredPanel(r, placements[i].siteID, tagged, panels)
 		if err != nil {
 			return nil, nil, err
 		}
-		rack := r
-		in := matchInput[string]{
-			record:    fr.client,
-			kind:      feedKind,
-			declared:  r.Power.Feeds,
-			managed:   managed,
-			key:       func(feed string) string { return models.FeedName(rack.Name, feed) },
-			objectKey: objectName,
-			fallback: func(feed string) (int, error) {
-				name := models.FeedName(rack.Name, feed)
-				var hits []client.Object
-				for _, obj := range untagged {
-					if objectName(obj) == name {
-						hits = append(hits, obj)
-					}
-				}
-				return feedKind.fallbackID(name, "on rack "+rack.Name, hits)
-			},
+		managed = append(managed, tagged...)
+		for _, f := range r.Power.Feeds {
+			decls = append(decls, feed{i, f})
 		}
-		if r.RenameFrom != "" {
-			in.previous = func(feed string) string { return models.FeedName(rack.RenameFrom, feed) }
-		}
-		res, err := matchObjects(in)
-		if err != nil {
-			return nil, nil, err
-		}
-		dups = append(dups, res.duplicates...)
-		for j, feed := range r.Power.Feeds {
-			if res.renamed[j] {
-				fr.logger.Info("  ⟳ Renaming power feed %s → %s (ID: %d)",
-					models.FeedName(r.RenameFrom, feed), models.FeedName(r.Name, feed), res.ids[j])
-			}
-		}
-		out[i] = res.ids
 	}
-	if len(dups) > 0 {
-		return nil, nil, feedKind.duplicatesError(dups)
+	feedKey := func(rackID int, name string) string { return fmt.Sprintf("%d/%s", rackID, name) }
+	name := func(d feed) string { return models.FeedName(racks[d.rack].Name, d.name) }
+	renameFrom := func(d feed) string {
+		if racks[d.rack].RenameFrom == "" {
+			return ""
+		}
+		return models.FeedName(racks[d.rack].RenameFrom, d.name)
+	}
+	res, err := matchInput[feed]{
+		record: fr.client, kind: feedKind, declared: decls, managed: managed,
+		key:       func(d feed) string { return feedKey(rackIDs[d.rack], name(d)) },
+		objectKey: func(obj client.Object) string { return feedKey(utils.GetIDFromObject(obj["rack"]), objectName(obj)) },
+		previous: func(d feed) string {
+			if renameFrom(d) == "" {
+				return ""
+			}
+			return feedKey(rackIDs[d.rack], renameFrom(d))
+		},
+		name: name, renameFrom: renameFrom,
+		adopt: func(d feed) []adoptLookup {
+			var hits []client.Object
+			for _, obj := range untagged[d.rack] {
+				if objectName(obj) == name(d) {
+					hits = append(hits, obj)
+				}
+			}
+			return []adoptLookup{{objs: hits, where: "on rack " + racks[d.rack].Name}}
+		},
+	}.decide()
+	if err != nil {
+		return nil, nil, err
+	}
+	for k, d := range decls {
+		out[d.rack] = append(out[d.rack], res.ids[k])
 	}
 	return out, all, nil
 }
