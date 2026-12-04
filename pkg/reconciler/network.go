@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -1125,126 +1124,51 @@ var rangeKind = matchKind{
 		}
 		return rangeObjectName(obj) + " " + where
 	},
-	name: rangeObjectName,
+	name:     rangeObjectName,
+	notMeant: "NetBox refuses it next to the others. Delete or shrink in NetBox the ranges that are not meant",
 }
 
 // matchIPRanges pairs every declared range of the run with the NetBox range
-// it is, before any range is written (see matchObjects), and returns, per
-// range in order, its ID or 0 for one that is created.
+// it is, before any range is written (see decide), and returns, per range in
+// order, its ID or 0 for one that is created.
 //
 // A range has no name: its key is its VRF and its two addresses. When the
-// addresses change, the key changes, and the range it was is found by the
-// fallback: among the managed ranges of the same VRF that no declaration has
-// under its key, the one that overlaps the declared range. NetBox refuses
-// two overlapping ranges in one VRF, so that range can only be the declared
-// one at its old addresses, and it is moved in place. Two declared ranges
-// overlapping one such range, or one declared range overlapping several,
-// stop the run. A range for which no managed one
-// is found this way is looked up as it always was, by its addresses in its
-// VRF: an untagged one there is adopted.
+// addresses change, the key changes, and the range it was is the one
+// managed range of the same VRF that no declaration has under its key and
+// that overlaps the declared range. NetBox refuses two overlapping ranges in
+// one VRF, so that range can only be the declared one at its old addresses,
+// and it is moved in place. A range found neither way is looked up as it
+// always was, by its addresses in its VRF, and adopted. A range whose VRF
+// does not resolve is skipped; one only planned in this --dry-run is new.
 func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements []rangePlacement) ([]int, error) {
-	managed, err := nr.managedIPRanges()
-	if err != nil {
-		return nil, err
-	}
-	index := make(map[*models.IPRange]int, len(ranges))
-	for i, r := range ranges {
-		index[r] = i
-	}
-	key := func(r *models.IPRange) string {
-		p := placements[index[r]]
-		if !p.ok {
-			return ""
-		}
-		return rangeKey(p.vrfKey(), r.StartAddress, r.EndAddress)
-	}
-	// overlappedBy is the first declared range found to overlap an
-	// unclaimed managed range, by that range's ID; moved the managed range
-	// a declared range takes, by its ID.
-	overlappedBy := make(map[int]*models.IPRange)
-	moved := make(map[int]client.Object)
-	fallback := func(r *models.IPRange, unclaimed []client.Object) (int, error) {
-		p := placements[index[r]]
-		if !p.ok || p.planned() {
-			return 0, nil
-		}
-		var hits []client.Object
-		for _, obj := range unclaimed {
-			if rangeObjectVRF(obj) != p.vrfKey() || !rangesOverlap(r, obj) {
-				continue
+	res, err := matchInput[int]{
+		record: nr.client, kind: rangeKind, declared: seq(len(ranges)), list: true, report: nr.reportUndeclared,
+		key: func(i int) string {
+			if !placements[i].ok {
+				return ""
 			}
-			id := utils.GetIDFromObject(obj)
-			if other, ok := overlappedBy[id]; ok {
-				return 0, fmt.Errorf("IP ranges %s and %s both overlap the IP range %s tagged %s, which no declaration"+
-					" has under its addresses, so it is not clear which of them it is; nothing was changed in the IP range"+
-					" phase. Declare one of them with the range's current addresses first, or delete the range or remove"+
-					" its %s tag in NetBox",
-					rangeName(other), rangeName(r), rangeKind.describe([]client.Object{obj}), constants.ManagedTagSlug, constants.ManagedTagSlug)
+			return rangeKey(placements[i].vrfKey(), ranges[i].StartAddress, ranges[i].EndAddress)
+		},
+		objectKey: rangeObjectKey,
+		name:      func(i int) string { return rangeName(ranges[i]) },
+		skipped:   func(i int) bool { return !placements[i].ok },
+		identities: []identity[int]{func(i int) (string, objectTest) {
+			if placements[i].planned() {
+				return "", nil
 			}
-			overlappedBy[id] = r
-			hits = append(hits, obj)
-		}
-		switch {
-		case len(hits) == 1:
-			id := utils.GetIDFromObject(hits[0])
-			moved[id] = hits[0]
-			return id, nil
-		case len(hits) > 1:
-			return 0, fmt.Errorf("IP range %s overlaps %d IP ranges tagged %s that no declaration has under their"+
-				" addresses (%s), so it is not clear which of them it is, and NetBox refuses it next to the others;"+
-				" nothing was changed in the IP range phase. Delete or shrink in NetBox the ranges that are not meant",
-				rangeName(r), len(hits), constants.ManagedTagSlug, rangeKind.describe(hits))
-		}
-		// None: the range is looked up by its addresses, as it always was.
-		found, err := nr.client.Filter("ipam", "ip-ranges", p.lookup)
-		if err != nil {
-			return 0, fmt.Errorf("failed to look up IP range %s: %w", rangeName(r), err)
-		}
-		return rangeKind.fallbackID(rangeName(r), "in its VRF", found)
-	}
-	res, err := matchObjects(matchInput[*models.IPRange]{
-		record:            nr.client,
-		kind:              rangeKind,
-		declared:          ranges,
-		managed:           managed,
-		key:               key,
-		objectKey:         rangeObjectKey,
-		fallbackUnclaimed: fallback,
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(res.duplicates) > 0 {
-		return nil, rangeKind.duplicatesError(res.duplicates)
-	}
-
-	for i, r := range ranges {
-		id := res.ids[i]
-		if id <= 0 || !res.adopted[i] {
-			continue
-		}
-		if old, ok := moved[id]; ok {
-			nr.logger.Info("  ⟳ Moving IP range %s to %s (ID: %d)", rangeObjectName(old), rangeName(r), id)
-		} else {
-			nr.logger.Debug("  IP range %s (ID: %d) is not tagged %s yet; it is adopted", rangeName(r), id, constants.ManagedTagSlug)
-		}
-	}
-	if nr.reportUndeclared {
-		rangeKind.reportUndeclared(nr.client)
-	}
-	return res.ids, nil
-}
-
-// managedIPRanges lists every IP range that carries the managed tag, once
-// per run. A NetBox that does not have the tag yet (a first --dry-run) has
-// none.
-func (nr *NetworkReconciler) managedIPRanges() ([]client.Object, error) {
-	if nr.client.ManagedTagID() == 0 {
-		return nil, nil
-	}
-	managed, err := nr.client.Filter("ipam", "ip-ranges", map[string]interface{}{"tag": constants.ManagedTagSlug})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the IP ranges tagged %s: %w", constants.ManagedTagSlug, err)
-	}
-	return managed, nil
+			return "overlapping addresses", func(obj client.Object) (bool, error) {
+				return rangeObjectVRF(obj) == placements[i].vrfKey() && rangesOverlap(ranges[i], obj), nil
+			}
+		}},
+		adopt: func(i int) []adoptLookup {
+			if placements[i].planned() {
+				return nil
+			}
+			return []adoptLookup{{filter: placements[i].lookup, where: "in its VRF"}}
+		},
+		moved: func(i int, old client.Object, id int) string {
+			return fmt.Sprintf("IP range %s to %s (ID: %d)", rangeObjectName(old), rangeName(ranges[i]), id)
+		},
+	}.decide()
+	return res.ids, err
 }
