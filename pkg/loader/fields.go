@@ -670,39 +670,6 @@ func (r numRange) at(i int) string {
 	return fmt.Sprintf("%s%d%s", r.prefix, r.from+i, r.suffix)
 }
 
-// ExpandRange returns the names a `{a-b}` range in a name stands for, in
-// order. ok is false for a name without a (valid) range.
-func ExpandRange(name string) (names []string, ok bool) {
-	r, isRange, err := parseRange(name)
-	if err != nil || !isRange {
-		return nil, false
-	}
-	names = make([]string, 0, r.count())
-	for i := 0; i < r.count(); i++ {
-		names = append(names, r.at(i))
-	}
-	return names, true
-}
-
-// SplitRange takes one name out of a ranged name and returns what is left on
-// either side of it, each again as a range (or a plain name when one is
-// left, or "" when none is): "Eth1/{1-48}" without "Eth1/10" is
-// "Eth1/{1-9}" and "Eth1/{11-48}". Anything that rewrites one entry of a
-// ranged list uses it, so the other entries keep their single declaration.
-func SplitRange(name, without string) (before, after string, ok bool) {
-	r, isRange, err := parseRange(name)
-	if err != nil || !isRange {
-		return "", "", false
-	}
-	for i := 0; i < r.count(); i++ {
-		if r.at(i) != without {
-			continue
-		}
-		return r.span(0, i-1), r.span(i+1, r.count()-1), true
-	}
-	return "", "", false
-}
-
 // RangeIndex returns where one name sits in a ranged name, and how many
 // names the range stands for. ok is false when name holds no range or does
 // not stand for that name.

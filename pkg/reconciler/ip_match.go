@@ -8,50 +8,55 @@ import (
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// An IP address is written by three phases: the network phase (addresses on
-// no interface), the device phase and the virtualization phase (addresses on
-// an interface). All three find an address the same way, here.
-//
-// Its key is its VRF (or the global table) and its host address, without the
-// mask: the mask and the assignment are attributes, changed by an update.
-// Each phase pairs its declared addresses with NetBox ones (matchObjects)
-// before it writes the first one:
-//
-//  1. by key, among the addresses tagged gitops;
-//  2. an address whose VRF changed (in the YAML, or by hand in NetBox) is
-//     found as the one address tagged gitops with the same host in another
-//     VRF that no declaration of the phase has under its key, on the same
-//     device or VM (on no interface, for an address on no interface). More
-//     than one is an error before anything is written;
-//  3. else an address NetBox holds without the tag under the key is adopted.
-//
-// An address on an interface that declares no VRF is looked up in every VRF,
-// as it always was: the one tagged address with its host is it, whatever its
-// VRF; two are an error. An address on no interface without a VRF is in the
-// global table.
-//
-// The addresses are read per host address, one request each, or from the
-// routing tables a phase preloads (PreloadAddresses), so a run that changes
-// nothing costs what it did before. A declared address whose VRF does not
-// resolve is skipped, and its endpoint is not pruned.
+// The network, device and virtualization phases find an IP address the same
+// way, here, on decide. Its key is its VRF (or the global table) and its host
+// address; mask and assignment are attributes. An address whose VRF changed
+// is the managed one of its host in another VRF on the same device or VM (on
+// no interface for one on none). On an interface without a VRF it is the one
+// managed address of its host in any VRF. Addresses are read per host or
+// from the preloaded routing tables. One whose VRF does not resolve is
+// skipped and its endpoint not pruned.
 
-// ipDecl is one IP address a phase declares.
-type ipDecl struct {
-	// address is the declared address, with its mask; vrf the declared
-	// VRF's name, "" for none.
-	address string
-	vrf     string
-	// anyVRF says what no VRF means: every VRF for an address on an
-	// interface, the global table for one on no interface.
-	anyVRF bool
-	// parent is the device or VM whose interface the address is on; the
-	// zero value for an address on no interface.
+// ifaceAddresses is the addresses of one interface of a device or VM.
+type ifaceAddresses struct {
 	parent ipParent
-	// where names the declaration in messages, e.g. "on sw-01 eth0".
-	where string
+	where  string
+	ips    []*models.IPConfig
+}
+
+// matchInterfaceAddresses matches the addresses on a phase's interfaces.
+func matchInterfaceAddresses(c *client.NetBoxClient, ifaces []ifaceAddresses) (*ipPhase, map[*models.IPConfig]*ipMatch, error) {
+	var decls []*ipDecl
+	var ips []*models.IPConfig
+	for _, f := range ifaces {
+		for _, ip := range f.ips {
+			ips = append(ips, ip)
+			decls = append(decls, &ipDecl{address: ip.Address, vrf: ip.VRF, anyVRF: true, parent: f.parent, where: f.where})
+		}
+	}
+	p, err := matchIPAddresses(c, decls)
+	if err != nil {
+		return nil, nil, err
+	}
+	of := make(map[*models.IPConfig]*ipMatch, len(ips))
+	for i, ip := range ips {
+		of[ip] = p.matches[i]
+	}
+	return p, of, nil
+}
+
+// ipDecl is one IP address a phase declares: address with its mask, VRF
+// name ("" for none: every VRF with anyVRF, else the global table), the
+// device or VM it is on (zero for none), where ("on sw-01 eth0").
+type ipDecl struct {
+	address, vrf string
+	anyVRF       bool
+	parent       ipParent
+	where        string
 }
 
 // ipParent is a device or VM an address is assigned to, through one of its
@@ -76,20 +81,14 @@ func (p ipParent) label() string {
 	return "device"
 }
 
-// ipMatch is what the match decided for one declared address.
+// ipMatch is what the match decided for one declared address: skip for an
+// unresolved VRF; the VRF's ID (0 when only planned in --dry-run); the
+// NetBox address it is (0 new) as the match read it.
 type ipMatch struct {
-	// skip marks an address whose VRF does not resolve; it is not written.
-	skip bool
-	// hasVRF says the address declares a VRF; vrfID is its ID, 0 for one
-	// only planned in this --dry-run.
-	hasVRF bool
-	vrfID  int
-	host   string
-	key    string
-	// id is the NetBox address it is, 0 for a new one; obj is that address
-	// as the match read it.
-	id  int
-	obj client.Object
+	skip, hasVRF bool
+	vrfID, id    int
+	host, key    string
+	obj          client.Object
 }
 
 // setVRF puts the declared VRF into a payload. A VRF only planned in this
@@ -175,35 +174,14 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		m.key = table + "/" + m.host
 	}
 
-	// Read: the routing table when it is preloaded, else the host address
-	// in every VRF, once per host.
+	// Read the preloaded routing table when it holds the address under its
+	// key, else the host in every VRF, once per host.
 	byHost := make(map[string][]client.Object)
-	lookupHost := func(host string) ([]client.Object, error) {
-		if objs, ok := byHost[host]; ok {
-			return objs, nil
-		}
-		objs, err := c.Filter("ipam", "ip-addresses", map[string]interface{}{"address": host})
-		if err != nil {
-			return nil, fmt.Errorf("failed to look up IP address %s: %w", host, err)
-		}
-		byHost[host] = objs
-		return objs, nil
-	}
 	found := make([][]client.Object, len(decls))
-	// everyVRF marks the addresses whose found holds the host in every VRF.
-	everyVRF := make([]bool, len(decls))
 	read := make(map[int]client.Object)
-	keep := func(objs []client.Object) {
-		for _, obj := range objs {
-			if id := utils.GetIDFromObject(obj); id != 0 {
-				read[id] = obj
-			}
-		}
-	}
 	for i, d := range decls {
 		m := p.matches[i]
-		if m.skip || (m.hasVRF && m.vrfID == 0) {
-			// A VRF only planned in this --dry-run holds nothing yet.
+		if m.skip {
 			continue
 		}
 		var table interface{}
@@ -213,46 +191,29 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		case !d.anyVRF:
 			table = "null"
 		}
-		if table != nil {
-			if objs, ok := c.PreloadedAddresses(table); ok {
-				for _, obj := range objs {
-					if ipObjectHost(obj) == m.host {
-						found[i] = append(found[i], obj)
-					}
-				}
-				keep(found[i])
-				continue
-			}
-		}
-		objs, err := lookupHost(m.host)
-		if err != nil {
-			return nil, err
-		}
-		found[i], everyVRF[i] = objs, true
-		keep(objs)
-	}
-	// An address its table does not hold under its key may have moved from
-	// another VRF: read its host in every VRF.
-	for i := range decls {
-		m := p.matches[i]
-		if m.skip || everyVRF[i] {
-			continue
-		}
 		hit := false
-		for _, obj := range found[i] {
-			if c.HasManagedTag(obj) && ipObjectKey(obj) == m.key {
-				hit = true
+		if objs, ok := c.PreloadedAddresses(table); ok && table != nil && table != 0 {
+			for _, obj := range objs {
+				if ipObjectHost(obj) == m.host {
+					found[i] = append(found[i], obj)
+					hit = hit || (c.HasManagedTag(obj) && ipObjectKey(obj) == m.key)
+				}
 			}
 		}
-		if hit {
-			continue
+		if objs, ok := byHost[m.host]; !hit && ok {
+			found[i] = objs
+		} else if !hit {
+			objs, err := c.Filter("ipam", "ip-addresses", map[string]interface{}{"address": m.host})
+			if err != nil {
+				return nil, fmt.Errorf("failed to look up IP address %s: %w", m.host, err)
+			}
+			found[i], byHost[m.host] = objs, objs
 		}
-		objs, err := lookupHost(m.host)
-		if err != nil {
-			return nil, err
+		for _, obj := range found[i] {
+			if id := utils.GetIDFromObject(obj); id != 0 {
+				read[id] = obj
+			}
 		}
-		found[i], everyVRF[i] = objs, true
-		keep(objs)
 	}
 
 	ids := make([]int, 0, len(read))
@@ -292,9 +253,6 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		}
 	}
 
-	// An address whose key missed is the one managed address with its host
-	// in another VRF on the same device or VM that no declaration has under
-	// its key; else one NetBox holds without the tag under the key.
 	res, err := matchInput[int]{
 		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed,
 		key:       func(i int) string { return p.matches[i].key },

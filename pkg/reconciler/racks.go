@@ -80,18 +80,12 @@ func (fr *FoundationReconciler) resolveRackPlacements(racks []*models.Rack) []ra
 }
 
 // matchRacks pairs every declared rack with the NetBox rack it is, before any
-// rack is written (see decide), and returns, per rack in order, its ID or 0
-// for one that is created, and the NetBox racks it read, which answer the
-// apply by ID.
-//
-// The key is the name within the site. rename_from is the previous name at
-// the declared site. A rack no managed one matches that way was moved: the
-// one managed rack that no declaration has under its key and has the
-// declared name or the rename_from name (at another site) is the rack, and
-// it is updated to its new site and name. A rack found neither way is
-// looked up as it always was, by name at its site, and adopted. A managed
-// rack whose name a rack skipped for its site holds is not taken: it may be
-// that rack's own.
+// rack is written (see decide), and returns per rack its ID (0 for a new
+// one) and the racks it read, which answer the apply by ID. The key is the
+// name within the site; rename_from is the previous name there. A rack that
+// moved is the unclaimed managed rack of its name or rename_from at another
+// site. Adopted: an untagged rack of the name at the site. A rack of a name
+// a rack skipped for its site holds is not taken: it may be that one's.
 func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []rackPlacement) ([]int, []client.Object, error) {
 	keyOf := func(i int, name string) string {
 		if !placements[i].ok || name == "" {
@@ -139,16 +133,12 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 // matchFeeds pairs the feeds every rack's power block declares with the
 // power feeds NetBox holds on that rack, before any rack is written, and
 // returns per rack the ID of each declared feed (0 for one the apply looks up
-// as it always did, by panel and name), and the feeds it read, which answer
-// the apply by ID.
-//
-// A feed's key is its rack and its name, which is derived from the rack name
-// (models.FeedName); the panel is an attribute. The rack's ID survives a
-// rename and a move, so a feed is found on it under its name, or under the
-// name rename_from gives it; it is then updated in place, with its new name
-// and panel, and its cable stays. Only managed feeds are renamed; an untagged
-// feed on the rack under its own name is adopted. The feeds of the racks are
-// listed in batches by rack, not one by one.
+// by panel and name) and the feeds it read, which answer the apply by ID.
+// The key is the rack's ID and the feed name (models.FeedName); the panel is
+// an attribute. The rack's ID survives a rename and a move, so a feed is
+// found under its name or the one rename_from gives it, and updated in
+// place with its cable. An untagged feed of the name on the rack is adopted.
+// The feeds are listed in batches by rack.
 func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []rackPlacement, rackIDs []int) ([][]int, []client.Object, error) {
 	out := make([][]int, len(racks))
 	powered := func(i int) bool {

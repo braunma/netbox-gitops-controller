@@ -1159,33 +1159,16 @@ func (dr *DeviceReconciler) lookupDeviceInterface(deviceID int, name string) (in
 }
 
 // matchAddresses pairs every address on the interfaces of the declared
-// devices with the NetBox address it is (see matchIPAddresses). An address
-// that declares no VRF is looked up in every VRF, as it always was.
-func (dr *DeviceReconciler) matchAddresses(devices []*models.DeviceConfig) error {
-	var decls []*ipDecl
-	var ips []*models.IPConfig
+// devices with the NetBox address it is (see matchInterfaceAddresses).
+func (dr *DeviceReconciler) matchAddresses(devices []*models.DeviceConfig) (err error) {
+	var ifaces []ifaceAddresses
 	for _, device := range devices {
 		for _, iface := range device.Interfaces {
-			for _, ip := range iface.Addresses() {
-				ips = append(ips, ip)
-				decls = append(decls, &ipDecl{
-					address: ip.Address, vrf: ip.VRF, anyVRF: true,
-					parent: ipParent{field: "device", id: dr.matched[device]},
-					where:  "on " + device.Name + " " + iface.Name,
-				})
-			}
+			ifaces = append(ifaces, ifaceAddresses{ipParent{"device", dr.matched[device]}, "on " + device.Name + " " + iface.Name, iface.Addresses()})
 		}
 	}
-	phase, err := matchIPAddresses(dr.client, decls)
-	if err != nil {
-		return err
-	}
-	dr.addresses = phase
-	dr.addressOf = make(map[*models.IPConfig]*ipMatch, len(ips))
-	for i, ip := range ips {
-		dr.addressOf[ip] = phase.matches[i]
-	}
-	return nil
+	dr.addresses, dr.addressOf, err = matchInterfaceAddresses(dr.client, ifaces)
+	return err
 }
 
 // reconcileIPAddress reconciles one IP address of an interface, and makes it
@@ -1947,20 +1930,13 @@ var deviceKind = matchKind{
 	},
 }
 
-// matchDevices pairs every declared device of the run with the NetBox
-// device it is, before any device is written (see decide).
-//
-// A device is found by its name among the managed devices, at whatever
-// site: the lint keeps device names unique in the repository, and the name
-// holds nothing the YAML moves. A device renamed in the GUI or in the YAML
-// without rename_from is found by its asset tag (NetBox keeps it unique),
-// else its serial, else its slot (site, rack, position and face), only by
-// what the YAML declares (D12). A device found by its serial whose asset
-// tag differs from a declared one is another device, and so is one in the
-// slot whose device type, serial or asset tag differs: a device swapped in
-// the rack is a new device. A device found none of these ways is looked up
-// as it always was, by name at its declared site, and adopted; an untagged
-// device of that name at another site may be something unrelated.
+// matchDevices pairs every declared device with the NetBox device it is,
+// before any device is written (see decide). The key is the name, unique in
+// the repository, at whatever site. A device renamed in the GUI or in the
+// YAML without rename_from is found by what the YAML declares of its asset
+// tag, else serial, else slot (D12); a device whose type, serial or asset
+// tag differs is another device. Adopted: an untagged device of the name at
+// the declared site, not elsewhere.
 func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 	name := func(d *models.DeviceConfig) string { return d.Name }
 	rename := func(d *models.DeviceConfig) string { return d.RenameFrom }

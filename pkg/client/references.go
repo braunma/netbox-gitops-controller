@@ -3,7 +3,6 @@
 package client
 
 import (
-	"sort"
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -350,32 +349,6 @@ func ReferenceItemField(consumer, field, item string) (target string, known bool
 	}
 	sub, ok := ref.items[item]
 	return sub.target, ok
-}
-
-// ReferenceEntry is one entry of the reference table: a field of a kind
-// that points at objects of Target.
-type ReferenceEntry struct {
-	Consumer, Field, Target string
-}
-
-// ReferenceEntries lists every entry of the reference table that points at
-// a fixed endpoint, sorted, for tests that walk the table.
-func ReferenceEntries() []ReferenceEntry {
-	var out []ReferenceEntry
-	for consumer, fields := range referenceTable {
-		for field, ref := range fields {
-			if ref.target != "" {
-				out = append(out, ReferenceEntry{consumer, field, ref.target})
-			}
-		}
-	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Consumer != out[j].Consumer {
-			return out[i].Consumer < out[j].Consumer
-		}
-		return out[i].Field < out[j].Field
-	})
-	return out
 }
 
 // markReferenced records every object reference an outgoing payload of the

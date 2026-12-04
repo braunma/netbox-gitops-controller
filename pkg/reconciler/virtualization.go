@@ -426,20 +426,13 @@ var vmKind = matchKind{
 	},
 }
 
-// matchVMs pairs every declared VM of the run with the NetBox VM it is,
-// before any VM is written (see decide), and returns, per VM in order, its
-// ID or 0 for one that is created.
-//
-// A VM is found by its name among the managed VMs, in whatever cluster: the
-// lint keeps VM names unique in the repository, and the name holds nothing
-// the YAML moves. A VM renamed in the GUI or in the YAML without rename_from
-// is found by the vmid it declares within the cluster it declares: the
-// hypervisor keeps a VMID unique in its cluster, not beyond (D12). A VM
-// found neither way is looked up as it always was, by name in its declared
-// cluster (by name alone without one), and adopted; an untagged VM of that
-// name in another cluster may be something unrelated. A VM skipped for an
-// unresolved cluster and site takes part only so that its managed
-// counterpart is not reported as undeclared.
+// matchVMs pairs every declared VM with the NetBox VM it is, before any VM
+// is written (see decide), and returns per VM its ID, 0 for a new one. The
+// key is the name, unique in the repository, in whatever cluster. A VM
+// renamed in the GUI or in the YAML without rename_from is found by its
+// vmid within its declared cluster (D12). Adopted: an untagged VM of the
+// name in its declared cluster (anywhere without one). A VM skipped for an
+// unresolved cluster and site only keeps its object from the report.
 func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements []vmPlacement) ([]int, error) {
 	name := func(i int) string { return vms[i].Name }
 	rename := func(i int) string { return vms[i].RenameFrom }
@@ -635,31 +628,15 @@ func (vr *VirtualizationReconciler) reconcileVMMAC(ifaceID int, ifaceObj client.
 // matchAddresses pairs every address on the interfaces of the declared VMs
 // with the NetBox address it is (see matchIPAddresses). matched holds the
 // VMs' IDs, as matchVMs returned them.
-func (vr *VirtualizationReconciler) matchAddresses(vms []*models.VMConfig, matched []int) error {
-	var decls []*ipDecl
-	var ips []*models.IPConfig
+func (vr *VirtualizationReconciler) matchAddresses(vms []*models.VMConfig, matched []int) (err error) {
+	var ifaces []ifaceAddresses
 	for i, vm := range vms {
 		for _, iface := range vm.Interfaces {
-			for _, ip := range iface.Addresses() {
-				ips = append(ips, ip)
-				decls = append(decls, &ipDecl{
-					address: ip.Address, vrf: ip.VRF, anyVRF: true,
-					parent: ipParent{field: "virtual_machine", id: max(matched[i], 0)},
-					where:  "on VM " + vm.Name + " " + iface.Name,
-				})
-			}
+			ifaces = append(ifaces, ifaceAddresses{ipParent{"virtual_machine", max(matched[i], 0)}, "on VM " + vm.Name + " " + iface.Name, iface.Addresses()})
 		}
 	}
-	phase, err := matchIPAddresses(vr.client, decls)
-	if err != nil {
-		return err
-	}
-	vr.addresses = phase
-	vr.addressOf = make(map[*models.IPConfig]*ipMatch, len(ips))
-	for i, ip := range ips {
-		vr.addressOf[ip] = phase.matches[i]
-	}
-	return nil
+	vr.addresses, vr.addressOf, err = matchInterfaceAddresses(vr.client, ifaces)
+	return err
 }
 
 // reconcileVMIP reconciles an IP address bound to a VM interface, and

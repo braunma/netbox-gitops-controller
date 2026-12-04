@@ -407,22 +407,14 @@ var vlanKind = matchKind{
 	},
 }
 
-// matchVLANs pairs every declared VLAN of the run with the NetBox VLAN it
-// is, before any VLAN is written (see decide), and returns, per VLAN in
-// order, its ID or 0 for one that is created.
-//
-// A VLAN has no name that identifies it: its key is its VID within its group
-// (NetBox keeps that unique), or within its site for a VLAN without a group.
-// So a VLAN in a group is found at whatever site it is now, and one without a
-// group stays bound to its site. rename_from holds the previous VID, in the
-// same scope. A VLAN whose VID was changed in the GUI or in the YAML without
-// rename_from is found by its name within its group, or within its site
-// without a group, where NetBox keeps it unique (D12). A VLAN found neither
-// way is looked up as it always was, by VID in its group, then at its site,
-// and adopted (a VLAN that gains a group is found at its site this way),
-// unless it is the managed VLAN another declaration's key names. A VLAN
-// whose site does not resolve is skipped and has no key; a site or group
-// only planned in this --dry-run holds no VLAN.
+// matchVLANs pairs every declared VLAN with the NetBox VLAN it is, before
+// any VLAN is written (see decide), and returns per VLAN its ID, 0 for a new
+// one. The key is the VID within the group (at whatever site), or within the
+// site without a group; rename_from is the previous VID. A VID changed in
+// the GUI or in the YAML without rename_from is found by the name within the
+// group or site (D12). Adopted: a VLAN of the VID in its group, then at its
+// site (a VLAN that gains a group), unless another declaration's key names
+// it. A VLAN whose site does not resolve is skipped.
 func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanPlacement) ([]int, error) {
 	res, err := matchInput[int]{
 		record: nr.client, kind: vlanKind, declared: seq(len(vlans)), list: true, report: nr.reportUndeclared,
@@ -1128,18 +1120,13 @@ var rangeKind = matchKind{
 	notMeant: "NetBox refuses it next to the others. Delete or shrink in NetBox the ranges that are not meant",
 }
 
-// matchIPRanges pairs every declared range of the run with the NetBox range
-// it is, before any range is written (see decide), and returns, per range in
-// order, its ID or 0 for one that is created.
-//
-// A range has no name: its key is its VRF and its two addresses. When the
-// addresses change, the key changes, and the range it was is the one
-// managed range of the same VRF that no declaration has under its key and
-// that overlaps the declared range. NetBox refuses two overlapping ranges in
-// one VRF, so that range can only be the declared one at its old addresses,
-// and it is moved in place. A range found neither way is looked up as it
-// always was, by its addresses in its VRF, and adopted. A range whose VRF
-// does not resolve is skipped; one only planned in this --dry-run is new.
+// matchIPRanges pairs every declared range with the NetBox range it is,
+// before any range is written (see decide), and returns per range its ID, 0
+// for a new one. The key is the VRF and the two addresses. A range whose
+// addresses changed is the unclaimed managed range of its VRF it overlaps:
+// NetBox refuses overlapping ranges in a VRF, so it can only be this one,
+// and it is moved in place. Adopted: an untagged range of the addresses in
+// the VRF. A range whose VRF does not resolve is skipped.
 func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements []rangePlacement) ([]int, error) {
 	res, err := matchInput[int]{
 		record: nr.client, kind: rangeKind, declared: seq(len(ranges)), list: true, report: nr.reportUndeclared,

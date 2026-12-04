@@ -359,30 +359,6 @@ func (cm *CacheManager) GetSiteID(resource string, siteID int, identifier string
 	return id, ok
 }
 
-// Resources returns a list of cached resources
-func (cm *CacheManager) Resources() []string {
-	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-
-	resources := make([]string, 0, len(cm.cache))
-	for resource := range cm.cache {
-		resources = append(resources, resource)
-	}
-	return resources
-}
-
-// Size returns the number of cached items for a resource
-func (cm *CacheManager) Size(resource string) int {
-	cm.mu.RLock()
-	defer cm.mu.RUnlock()
-
-	if cm.cache[resource] == nil {
-		return 0
-	}
-
-	return len(cm.cache[resource])
-}
-
 // splitPath splits a path like "dcim/sites" into ["dcim", "sites"]
 func splitPath(path string) []string {
 	var parts []string
