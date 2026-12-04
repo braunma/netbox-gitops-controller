@@ -115,18 +115,6 @@ func (d *detector) ref(endpoint string, value interface{}, field string) string 
 	return ""
 }
 
-// choiceText reads a choice in either form.
-func choiceText(value interface{}) string {
-	switch v := value.(type) {
-	case string:
-		return v
-	case map[string]interface{}:
-		s, _ := v["value"].(string)
-		return s
-	}
-	return ""
-}
-
 var kinds = []*kind{
 	{
 		typ: "dcim.site", label: "site", endpoint: "dcim/sites",
@@ -358,8 +346,6 @@ func findEntry(list interface{}, name string) map[string]interface{} {
 	}
 	return nil
 }
-
-func itoa(n int) string { return strconv.Itoa(n) }
 
 // vlanKey is a VLAN's identity: site/vid, or site/group/vid in a group.
 func vlanKey(site, group, vid string) string {

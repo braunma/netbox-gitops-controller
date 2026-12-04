@@ -133,12 +133,6 @@ func (d *detector) declaredBy(id objectID) *declared {
 	return nil
 }
 
-// atStake reports whether a sync would undo something on an object.
-func (d *detector) atStake(id objectID) bool {
-	fields, deletes := d.plannedFor(id).changes()
-	return deletes || len(fields) > 0
-}
-
 // recreated returns the record with which a sync would create again an
 // object a person deleted: a planned create whose lookup the deleted object
 // answered to.
@@ -427,10 +421,9 @@ func (v Violation) String() string {
 // that the second plan would still set back.
 func Prove(rep *Report, before, after []client.ChangeRecord) []Violation {
 	type key struct {
-		action       client.ChangeAction
-		ep, object   string
-		id           int
-		lookupObject string
+		action     client.ChangeAction
+		ep, object string
+		id         int
 	}
 	had := map[key]map[string]bool{}
 	index := func(r client.ChangeRecord) key {

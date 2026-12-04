@@ -42,7 +42,6 @@ type deriver struct {
 	rackSite     map[string]string // rack slug -> site slug
 	deviceByName map[string]*models.DeviceConfig
 	vlanSites    map[string][]string // VLAN name -> sites it is declared at
-	vlanAtSite   map[string]map[string]bool
 	groupsAtSite map[string][]string
 	prefixes     []declaredPrefix
 }

@@ -31,8 +31,8 @@ type drawPlan struct {
 
 // drawEdit is what --write-power did for one device.
 type drawEdit struct {
-	path, name string
-	fields     string
+	name   string
+	fields string
 	// skipped says why nothing was written; "" when the values are in.
 	skipped string
 }

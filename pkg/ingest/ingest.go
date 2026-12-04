@@ -368,17 +368,6 @@ func vmEdit(m VMMatch) (objectEdit, bool) {
 	return edit, len(edit.Scalars) > 0
 }
 
-// sameValue compares a declared YAML value with a discovered fact on what they
-// mean rather than on their Go type: the decoder may hand back an int, an
-// int64 or a float64 for the same number, and a value quoted in YAML is the
-// same fact as one that is not.
-func sameValue(declared, found interface{}) bool {
-	if declared == nil {
-		return false
-	}
-	return fmt.Sprintf("%v", declared) == fmt.Sprintf("%v", found)
-}
-
 // planGeneratedVMs renders the guests no file in this repository declares.
 //
 // Every VM the repository declares anywhere — including in a parked file, and
