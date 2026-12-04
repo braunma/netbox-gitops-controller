@@ -247,8 +247,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
 | 14b | [D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list; ≤ +600 lines](plan/14b-delete-on-review.md) | done (45,133 lines, +595) |
 | 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
-| 15c | Bulk reads instead of per-object reads, ordered by the benchmark (D11); target: converged full run of the large dataset far below 3,376 requests / 10 min | open |
-| 15d | Caches merged (D10) | open |
+| 15c | [One read store filled by chunked bulk listings (D10, D11); takes in 15d; ≤ 44,833 lines; large converged full ≤ 600 requests (today 2,601)](plan/15c-bulk-reads.md) | in progress |
 | 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (today 10 min vs. 4 s); otherwise it stays | open |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
 
@@ -313,3 +312,7 @@ one order: one match driver, per kind only what differs.
 After 15a: 44,538 lines (−662), 2,889 above `main`; the request counts of
 the benchmark are unchanged. After 14b: 45,133 lines (+595 for D13), 3,484
 above `main`; 15c, 15d and 16 have to bring this back below `main`.
+Sizing for 15c on 5e740dd, large dataset: a converged full run makes 2,601
+requests (396 s), 2,323 of them per-object reads of addresses, modules,
+module bays, interfaces and front ports; the four caches of the client do
+not know each other. 15d (caches merged) is therefore part of 15c.

@@ -2,14 +2,30 @@
 
 Branch: integrate into `claude/gallant-sagan-363p8o` · Decisions: D10, D11, size budget · Takes in the former 15d (caches merged)
 
-**Draft, not issued:** waits for the large-dataset benchmark on 5e740dd (LARGE_TABLE, EXPECTED).
-
 ## Problem
 A converged full run reads almost everything one object or one parent at a
 time. Requests of a converged `--full` run per endpoint and filter, measured
 with `make bench` (`tests/e2e/bench.sh`), the request log split by path:
 
-LARGE_TABLE
+Large dataset (`DATASET=1:30`: 397 devices, 436 modules, 891 interface
+IPs, 30 VMs; 3,948 objects), 5e740dd: converged full **2,601 requests,
+395.6 s** (`main`: 3,403 / 588.4 s); change-based 33 / 3.7 s; initial
+12,693 / 2,390.6 s.
+
+| requests | read | grows with |
+|---:|---|---|
+| 907 | `ipam/ip-addresses?address=` | interface IPs |
+| 436 | `dcim/modules?device_id&module_bay_id` | modules |
+| 436 | `dcim/module-bays?device_id&name` | modules |
+| 394 | `dcim/interfaces?device_id` | devices |
+| 150 | `dcim/front-ports?device_id&name` | patch panel ports |
+| 34 | `dcim/device-roles?slug` (roles are listed whole) | devices |
+| 32 | `virtualization/clusters?name` (clusters are listed whole) | devices, VMs |
+| 30 | `virtualization/virtual-machines?id` | VMs |
+| 16 | `virtualization/interfaces?virtual_machine_id` | VMs |
+| 166 | everything else (chunked listings, templates, sites, VLANs, …) | mostly fixed |
+
+The first five rows are 2,323 of 2,601 requests (89 %).
 
 Small dataset (`DATASET=1`, 5e740dd, 206 requests, 23.2 s), the same
 pattern at small size: 16 × `ip-addresses?address=`, 12 × `interfaces?device_id=`,
@@ -59,7 +75,21 @@ There are two kinds of waste:
   object outside a listed scope, `rename_from` checks, and every write.
 
 ## Expected effect (to be confirmed by the bench)
-EXPECTED
+- Large dataset, converged full: the five rows above become chunked
+  listings, 8 chunks of 50 devices each, a few pages more for interfaces
+  (about 50 requests instead of 2,323). The roles, clusters and VMs after
+  their listing go to 0. Expected **≤ 400 requests** (from 2,601). Required:
+  **≤ 600 requests**; the order is not done above that.
+- Small dataset, converged full: expected about 120 (from 206); required
+  ≤ 206.
+- Time follows less clearly, because a page of 1,000 interfaces costs more
+  than a lookup. Required: no row slower than on 5e740dd beyond the ±2 s
+  noise of step 06; the Report gives the bench of both datasets.
+- Change-based (33 / 35) must not change: it touches a handful of objects
+  and must not list in bulk for all of them.
+- This decides step 16: if the large converged full run stays far above the
+  change-based run (minutes against seconds), the change-based sync stays
+  and 16 is dropped.
 
 ## Line budget
 - Production code ends at **≤ 44,833 lines** (−300 from 45,133): one store
@@ -96,7 +126,8 @@ into an update of the wrong object. Therefore:
   that goes *up* is a defect.
 - **Nothing gets slower.** Every row of `make bench` (initial, converged
   full, dry run, change-based, one change full) makes at most as many
-  requests as on 5e740dd, on both datasets. A bulk listing that is never
+  requests as on 5e740dd, on both datasets (the architect runs the large one;
+  it takes about 1.5 h). A bulk listing that is never
   used (for example, the change-based run touches one device) must not be
   made: list in bulk for the objects the phase will work on, not for all.
 - Do not edit `CHANGELOG.md`. Do not use the NetBox at 127.0.0.1:8000; the
