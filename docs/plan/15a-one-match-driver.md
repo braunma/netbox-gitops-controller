@@ -279,3 +279,8 @@ Architect, after c66bb13:
      placement text; it appears only when an identity, not the key, matched,
      so a converged run cannot log it.
 - **Approved.**
+
+**Open question 2 closed: `matchesEndpoint` stays.** It is a one-line
+wrapper around `cableSide` and `term()`, which the cable match uses, and
+`TestMatchesEndpoint` is the only test of `cableSide` on its own. Deleting
+it would save 6 lines and lose that test; not worth it.
