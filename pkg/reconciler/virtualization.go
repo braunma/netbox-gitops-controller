@@ -427,146 +427,60 @@ var vmKind = matchKind{
 }
 
 // matchVMs pairs every declared VM of the run with the NetBox VM it is,
-// before any VM is written (see matchObjects), and returns, per VM in
-// order, its ID or 0 for one that is created.
+// before any VM is written (see decide), and returns, per VM in order, its
+// ID or 0 for one that is created.
 //
-// A VM is found by its name among the VMs that carry the managed tag, in
-// whatever cluster: the lint keeps VM names unique in the repository, and
-// the name holds nothing the YAML moves, so a VM moved to another cluster,
-// or renamed with rename_from and moved in the same run, is updated rather
-// than created a second time. Two managed VMs of one name stop the run. A
-// VM no managed one matches is looked up as it always was, by name in its
-// declared cluster (by name alone without one): one NetBox holds there
-// without the tag is adopted. An untagged VM of that name in another
-// cluster is not touched; it may be something unrelated.
-//
-// A VM skipped for an unresolved cluster and site takes part only so that
-// its managed counterpart is not reported as undeclared: it gets no
-// fallback lookup and no rename_from check.
+// A VM is found by its name among the managed VMs, in whatever cluster: the
+// lint keeps VM names unique in the repository, and the name holds nothing
+// the YAML moves. A VM renamed in the GUI or in the YAML without rename_from
+// is found by the vmid it declares within the cluster it declares: the
+// hypervisor keeps a VMID unique in its cluster, not beyond (D12). A VM
+// found neither way is looked up as it always was, by name in its declared
+// cluster (by name alone without one), and adopted; an untagged VM of that
+// name in another cluster may be something unrelated. A VM skipped for an
+// unresolved cluster and site takes part only so that its managed
+// counterpart is not reported as undeclared.
 func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements []vmPlacement) ([]int, error) {
-	managed, err := vr.managedVMs()
-	if err != nil {
-		return nil, err
-	}
-	index := make(map[*models.VMConfig]int, len(vms))
-	for i, vm := range vms {
-		index[vm] = i
-	}
-	name := func(vm *models.VMConfig) string { return vm.Name }
-	secondary := newSecondaryMatch(vmKind)
-	res, err := matchObjects(matchInput[*models.VMConfig]{
-		record:    vr.client,
-		kind:      vmKind,
-		declared:  vms,
-		managed:   managed,
-		key:       name,
-		objectKey: objectName,
-		previous:  func(vm *models.VMConfig) string { return vm.RenameFrom },
-		fallbackUnclaimed: func(vm *models.VMConfig, unclaimed []client.Object) (int, error) {
-			p := placements[index[vm]]
-			if id, err := renamedVM(vm, p, unclaimed, secondary); id != 0 || err != nil {
-				return id, err
+	name := func(i int) string { return vms[i].Name }
+	rename := func(i int) string { return vms[i].RenameFrom }
+	// A cluster only planned in this --dry-run holds no VM.
+	inCluster := func(i int) bool { return placements[i].hasCluster && placements[i].clusterID != 0 }
+	res, err := matchInput[int]{
+		record: vr.client, kind: vmKind, declared: seq(len(vms)), list: true, report: vr.reportUndeclared,
+		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
+		skipped: func(i int) bool { return placements[i].skipped() },
+		identities: []identity[int]{func(i int) (string, objectTest) {
+			vm, p := vms[i], placements[i]
+			if vm.VMID <= 0 || !inCluster(i) {
+				return "", nil
 			}
-			return vr.unmanagedVM(vm, p)
+			return fmt.Sprintf("vmid %d in cluster %s", vm.VMID, vm.Cluster), func(obj client.Object) (bool, error) {
+				return utils.GetIDFromObject(obj["cluster"]) == p.clusterID && customFieldInt(obj, "vmid") == vm.VMID, nil
+			}
+		}},
+		adopt: func(i int) []adoptLookup {
+			switch {
+			case inCluster(i):
+				return []adoptLookup{{filter: placements[i].lookup(vms[i].Name), where: "in cluster " + vms[i].Cluster}}
+			case !placements[i].hasCluster:
+				return []adoptLookup{{filter: placements[i].lookup(vms[i].Name), where: "in NetBox"}}
+			}
+			return nil
 		},
-	})
-	if err != nil {
-		return nil, err
-	}
-	if len(res.duplicates) > 0 {
-		return nil, vmKind.duplicatesError(res.duplicates)
-	}
-	renamable := func(vm *models.VMConfig) string {
-		if placements[index[vm]].skipped() {
-			return ""
-		}
-		return vm.RenameFrom
-	}
-	if err := checkUnmanagedRenames(vr.client, vmKind, vms, res, name, renamable); err != nil {
-		return nil, err
-	}
-
-	for i, vm := range vms {
-		id := res.ids[i]
-		if id <= 0 || placements[i].skipped() {
-			continue
-		}
-		switch {
-		case res.renamed[i]:
-			vr.logger.Info("  ⟳ Renaming VM %s → %s (ID: %d)", vm.RenameFrom, vm.Name, id)
-		case res.adopted[i] && secondary.taken[id] != nil:
-			old, by := secondary.was(id)
-			vr.logger.Info("  ⟳ VM %s (ID: %d) is called %s in NetBox (found by its %s): renamed in NetBox, reverted",
-				vm.Name, id, objectName(old), by)
-		case res.adopted[i]:
-			vr.logger.Debug("  VM %s (ID: %d) is not tagged %s yet; it is adopted", vm.Name, id, constants.ManagedTagSlug)
-		case vm.RenameFrom != "" && vm.RenameFrom != vm.Name && objectNamed(managed, vm.RenameFrom) != nil:
-			vr.logger.Warning("  ⚠ VM %s declares rename_from %s, but managed VMs exist under both names;"+
-				" renaming nothing. Delete the stale one in NetBox, then drop rename_from", vm.Name, vm.RenameFrom)
-		}
-		p := placements[i]
-		if obj := objectByID(managed, id); obj != nil && p.hasCluster && p.clusterID != 0 {
-			if from := utils.GetIDFromObject(obj["cluster"]); from != p.clusterID {
-				vr.logger.Info("  ⟳ Moving VM %s (ID: %d) from %s to cluster %s", vm.Name, id, vmKind.placement(obj), vm.Cluster)
+		previousLookup: func(i int) map[string]interface{} {
+			if prev := vms[i].RenameFrom; prev != "" && prev != vms[i].Name {
+				return map[string]interface{}{"name": prev}
 			}
-		}
-	}
-
-	if vr.reportUndeclared {
-		vmKind.reportUndeclared(vr.client)
-	}
-	return res.ids, nil
-}
-
-// managedVMs lists every VM that carries the managed tag. A NetBox that does
-// not have the tag yet (a first --dry-run) has none.
-func (vr *VirtualizationReconciler) managedVMs() ([]client.Object, error) {
-	if vr.client.ManagedTagID() == 0 {
-		return nil, nil
-	}
-	managed, err := vr.client.Filter("virtualization", "virtual-machines", map[string]interface{}{"tag": constants.ManagedTagSlug})
-	if err != nil {
-		return nil, fmt.Errorf("failed to list the VMs tagged %s: %w", constants.ManagedTagSlug, err)
-	}
-	return managed, nil
-}
-
-// renamedVM looks, for a VM whose name and rename_from matched no managed
-// VM, for the managed VM no declaration claimed that is it under another
-// name: renamed in the NetBox GUI, or renamed in the YAML without
-// rename_from (D12 rule 2). A VM is identified so only by the vmid the YAML
-// declares, within the cluster it declares: the hypervisor keeps a VMID
-// unique in its cluster, not beyond. It returns the VM's ID, or 0 for none.
-func renamedVM(vm *models.VMConfig, p vmPlacement, unclaimed []client.Object, s *secondaryMatch) (int, error) {
-	if vm.VMID <= 0 || !p.hasCluster || p.clusterID == 0 {
-		return 0, nil
-	}
-	var hits []client.Object
-	for _, obj := range unclaimed {
-		if utils.GetIDFromObject(obj["cluster"]) == p.clusterID && customFieldInt(obj, "vmid") == vm.VMID {
-			hits = append(hits, obj)
-		}
-	}
-	return s.pick(vm.Name, fmt.Sprintf("vmid %d in cluster %s", vm.VMID, vm.Cluster), hits)
-}
-
-// unmanagedVM looks a VM that no managed one matched up as it always was, by
-// name in its declared cluster or by name alone without one, and returns the
-// ID of the one NetBox holds there, or 0. A skipped VM is not looked up, and
-// a cluster only planned in this --dry-run holds no VM.
-func (vr *VirtualizationReconciler) unmanagedVM(vm *models.VMConfig, p vmPlacement) (int, error) {
-	if p.skipped() || (p.hasCluster && p.clusterID == 0) {
-		return 0, nil
-	}
-	where := "in NetBox"
-	if p.hasCluster {
-		where = "in cluster " + vm.Cluster
-	}
-	found, err := vr.client.Filter("virtualization", "virtual-machines", p.lookup(vm.Name))
-	if err != nil {
-		return 0, fmt.Errorf("failed to look up VM %s %s: %w", vm.Name, where, err)
-	}
-	return vmKind.fallbackID(vm.Name, where, found)
+			return nil
+		},
+		placed: func(i int) string {
+			if !inCluster(i) {
+				return ""
+			}
+			return "cluster " + vms[i].Cluster
+		},
+	}.decide()
+	return res.ids, err
 }
 
 // reconcileVMInterfaces reconciles a VM's interfaces, including site-scoped
