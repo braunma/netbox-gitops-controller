@@ -5,6 +5,7 @@ package changeset
 import (
 	"bytes"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -76,6 +77,37 @@ var keyPairs = map[string]struct {
 		[]obj{{"parent_object_type": "virtualization.virtualmachine", "parent": named("name", "d"), "name": "ssh"},
 			{"parent_object_type": "dcim.device", "parent": named("name", "e"), "name": "ssh"},
 			{"parent_object_type": "dcim.device", "parent": named("name", "d"), "name": "http"}}},
+	"dcim/power-panels": {obj{"site": named("slug", "s"), "name": "p"},
+		[]obj{{"site": named("slug", "t"), "name": "p"}, {"site": named("slug", "s"), "name": "q"}}},
+	"dcim/power-feeds": {obj{"rack": named("name", "r"), "name": "r-A"},
+		[]obj{{"rack": named("name", "q"), "name": "r-A"}, {"rack": named("name", "r"), "name": "r-B"}}},
+	"dcim/module-types": {obj{"manufacturer": named("slug", "acme"), "model": "m"},
+		[]obj{{"manufacturer": named("slug", "other"), "model": "m"}, {"manufacturer": named("slug", "acme"), "model": "n"}}},
+	"dcim/cables": {cableObj(end("dcim.interface", "d", "eth0"), end("dcim.interface", "e", "eth0")),
+		[]obj{cableObj(end("dcim.frontport", "d", "eth0"), end("dcim.interface", "e", "eth0")),
+			cableObj(end("dcim.interface", "f", "eth0"), end("dcim.interface", "e", "eth0")),
+			cableObj(end("dcim.interface", "d", "eth1"), end("dcim.interface", "e", "eth0")),
+			cableObj(end("dcim.interface", "d", "eth0"), end("dcim.rearport", "e", "eth0"))}},
+}
+
+// end is a cable end as NetBox returns it.
+func end(typ, device, port string) obj {
+	return obj{"object_type": typ, "object": obj{"device": named("name", device), "name": port}}
+}
+
+// cableObj is a cable with one end on each side.
+func cableObj(a, b obj) obj {
+	return obj{"a_terminations": []interface{}{a}, "b_terminations": []interface{}{b}}
+}
+
+// A cable's key is the pair of its ends in either order.
+func TestCableKeyIsUnordered(t *testing.T) {
+	a, b := end("dcim.interface", "d", "eth0"), end("dcim.frontport", "pp", "1")
+	k1, _, err1 := NetBoxKey("dcim/cables", cableObj(a, b))
+	k2, _, err2 := NetBoxKey("dcim/cables", cableObj(b, a))
+	if err1 != nil || err2 != nil || k1 != k2 || k1 != "dcim.frontport pp[1] <-> dcim.interface d[eth0]" {
+		t.Errorf("keys %q, %q (%v, %v)", k1, k2, err1, err2)
+	}
 }
 
 // Two objects that differ in one part of the key get different keys; the
@@ -108,13 +140,20 @@ func TestUnreadableKeysAreErrors(t *testing.T) {
 		"ipam/vlan-groups": {"scope_type": "dcim.region", "scope": named("slug", "eu"), "slug": "g"},
 		"ipam/services":    {"name": "ssh"},
 		"dcim/devices":     {"name": ""},
+		"dcim/power-feeds": {"name": "a"},
+		"dcim/cables":      cableObj(end("dcim.powerport", "d", "PSU1"), end("dcim.powerfeed", "", "r-A")),
 	} {
 		if key, _, err := NetBoxKey(kind, o); err == nil {
 			t.Errorf("%s %v: key %q, want an error", kind, o, key)
 		}
 	}
-	if _, ok, _ := NetBoxKey("dcim/power-feeds", obj{"name": "a"}); ok {
-		t.Error("power feeds have a key")
+	two := cableObj(end("dcim.interface", "d", "eth0"), end("dcim.interface", "e", "eth0"))
+	two["a_terminations"] = append(two["a_terminations"].([]interface{}), end("dcim.interface", "d", "eth1"))
+	if key, _, err := NetBoxKey("dcim/cables", two); err == nil {
+		t.Errorf("a cable with two ends on a side: key %q, want an error", key)
+	}
+	if _, ok, _ := NetBoxKey("dcim/console-ports", obj{"name": "a"}); ok {
+		t.Error("console ports have a key")
 	}
 }
 
@@ -133,7 +172,9 @@ func decide(gone []Key, kind string, managed ...client.Object) []string {
 // no commit removed, a key two managed objects share, a key it cannot read
 // and a kind without keys.
 func TestGateDecides(t *testing.T) {
-	gone := []Key{{"dcim/devices", "a"}, {"dcim/devices", "dup"}, {"dcim/interfaces", "d\x00eth0"}, {"dcim/power-feeds", "f"}}
+	removed := cableObj(end("dcim.interface", "x", "eth9"), end("dcim.interface", "d", "eth0"))
+	cableGone, _, _ := NetBoxKey("dcim/cables", removed)
+	gone := []Key{{"dcim/devices", "a"}, {"dcim/devices", "dup"}, {"dcim/interfaces", "d\x00eth0"}, {"dcim/cables", cableGone}}
 	got := decide(gone, "dcim/devices", client.Object{"name": "a"}, client.Object{"name": "b"},
 		client.Object{"name": "dup"}, client.Object{"name": "dup"}, client.Object{"name": 7.5e-1})
 	want := []string{"a: ", "b: not removed by a commit; see drift",
@@ -145,25 +186,83 @@ func TestGateDecides(t *testing.T) {
 	if got := decide(gone, "dcim/interfaces", client.Object{"device": float64(1), "name": "eth0"}); !strings.Contains(got[0], "cannot be read") {
 		t.Errorf("unreadable: %q", got)
 	}
-	if got := decide(gone, "dcim/power-feeds", client.Object{"name": "f"}); !strings.Contains(got[0], "no key") {
-		t.Errorf("power feed: %q", got)
+	if got := decide(gone, "dcim/console-ports", client.Object{"name": "f"}); !strings.Contains(got[0], "no key") {
+		t.Errorf("console port: %q", got)
 	}
-	end := func(dev, name string) []interface{} {
-		return []interface{}{obj{"object_type": "dcim.interface", "object": obj{"device": named("name", dev), "name": name}}}
-	}
-	got = decide(gone, "dcim/cables",
-		client.Object{"a_terminations": end("x", "eth9"), "b_terminations": end("d", "eth0")},
-		client.Object{"a_terminations": end("x", "eth9"), "b_terminations": end("d", "eth1")},
-		client.Object{"a_terminations": []interface{}{obj{"object_type": "dcim.interface", "object_id": float64(4)}}})
-	want = []string{"at d/eth0: ", ": no port at its ends was removed by a commit", ": no port at its ends was removed by a commit"}
+	// A cable goes when a commit removed it (its link, a port or a device at
+	// an end); between ends that stay, and a power cable, it stays.
+	got = decide(gone, "dcim/cables", client.Object(removed),
+		client.Object(cableObj(end("dcim.interface", "x", "eth9"), end("dcim.interface", "d", "eth1"))),
+		client.Object(cableObj(end("dcim.powerport", "d", "PSU1"), end("dcim.poweroutlet", "pdu", "1"))))
+	want = []string{"dcim.interface d[eth0] <-> dcim.interface x[eth9]: ",
+		"dcim.interface d[eth1] <-> dcim.interface x[eth9]: not removed by a commit; see drift",
+		": its key cannot be read (an end of type dcim.powerport is no data port)"}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("cables: %q, want %q", got, want)
 	}
 }
 
+// Power panels and feeds and cables are gone when no rack or link declares
+// them any more: a panel two racks share stays with one of them, a cable is
+// the same cable when an end was renamed, and the type of a patch panel's
+// port follows the roles as the sync picks it.
+func TestGoneElsewhere(t *testing.T) {
+	power := func(feeds ...string) *models.RackPower {
+		return &models.RackPower{Panel: "P1", Feeds: feeds, Voltage: 230, Watts: 3000}
+	}
+	ds := func() *loader.Dataset {
+		d := dataset()
+		d.Racks = []*models.Rack{{Name: "A01", SiteSlug: "berlin", Power: power("A", "B")}, {Name: "A02", SiteSlug: "berlin", Power: power("A")}}
+		d.Devices = append(d.Devices, &models.DeviceConfig{Name: "pp-01", RoleSlug: models.PatchPanelRole,
+			RearPorts: []models.RearPortConfig{{Name: "1", Link: &models.LinkConfig{PeerDevice: "pp-02", PeerPort: "1"}}}},
+			&models.DeviceConfig{Name: "pp-02", RoleSlug: models.PatchPanelRole},
+			&models.DeviceConfig{Name: "leaf", Interfaces: []models.InterfaceConfig{{Name: "e1", Link: &models.LinkConfig{PeerDevice: "pp-02", PeerPort: "2"}}}})
+		return d
+	}
+	gone := func(base, head *loader.Dataset) []string {
+		var out []string
+		for _, k := range Compare(base, head, nil).Gone {
+			if k.Kind != "dcim/devices" && k.Kind != "dcim/interfaces" && k.Kind != "dcim/rear-ports" {
+				out = append(out, k.Kind+" "+Display(k.Key))
+			}
+		}
+		sort.Strings(out)
+		return out
+	}
+	head := ds()
+	head.Racks[0].Power = nil
+	head.Racks[1].Power.Feeds = nil
+	device(head, "pp-01").RearPorts = nil
+	device(head, "leaf").Interfaces = nil
+	want := []string{
+		"dcim/cables dcim.frontport pp-02[2] <-> dcim.interface leaf[e1]",
+		"dcim/cables dcim.rearport pp-01[1] <-> dcim.rearport pp-02[1]",
+		"dcim/power-feeds A01/A01-A", "dcim/power-feeds A01/A01-B", "dcim/power-feeds A02/A02-A",
+	}
+	if got := gone(ds(), head); !reflect.DeepEqual(got, want) {
+		t.Errorf("gone =\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
+	}
+	head.Racks[1].Power = nil
+	if got := gone(ds(), head); !slices.Contains(got, "dcim/power-panels berlin/P1") {
+		t.Errorf("the panel no rack declares is not gone: %q", got)
+	}
+	renamed := ds()
+	renamed.Devices[len(renamed.Devices)-2].Name, renamed.Devices[len(renamed.Devices)-2].RenameFrom = "pp-02b", "pp-02"
+	for _, d := range renamed.Devices {
+		for _, l := range links(d) {
+			if l.PeerDevice == "pp-02" {
+				l.PeerDevice = "pp-02b"
+			}
+		}
+	}
+	if got := gone(ds(), renamed); len(got) != 0 {
+		t.Errorf("a rename removes %q", got)
+	}
+}
+
 // Gone is Removed by kind and key: a removed device or VM brings every part,
-// a part removed from a device that stays comes alone; tags, cables and
-// moves do not count.
+// a part removed from a device that stays comes alone (a link with it); tags
+// and moves do not count.
 func TestGoneListsRemovedKeys(t *testing.T) {
 	base, head := dataset(), dataset()
 	head.Devices = head.Devices[:2] // sw-01, srv-01
@@ -179,6 +278,7 @@ func TestGoneListsRemovedKeys(t *testing.T) {
 	}
 	sort.Strings(got)
 	want := []string{
+		"dcim/cables dcim.interface srv-01[eth1] <-> dcim.interface sw-01[Eth1]",
 		"dcim/devices blade-01", "dcim/devices chassis-01", "dcim/devices srv-02",
 		"dcim/interfaces srv-01/eth1",
 		"dcim/mac-addresses web-01/eth0/02:00:00:00:00:01",

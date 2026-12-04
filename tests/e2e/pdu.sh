@@ -14,8 +14,8 @@
 #   5. a server on the feeds moves behind the PDUs when its YAML says so;
 #   6. an outlet added to the PDU's device type reaches the PDUs, and a
 #      server whose power block is removed comes off its outlets at once;
-#   7. a full --prune with the power declarations removed keeps the cables
-#      and feeds, and reports them (D13: they have no key).
+#   7. a full --prune with the power declarations removed in a commit takes
+#      the cables and feeds away.
 #
 #   NETBOX_URL     base URL, e.g. http://127.0.0.1:8000
 #   NETBOX_TOKEN   API token
@@ -59,7 +59,15 @@ count() { q "$1" 'len(r)'; }
 id_of() { q "$1" 'r[0]["id"] if len(r) == 1 else ""'; }
 is() { if [ "$2" = "$3" ]; then ok "$1" "$2"; else fail "$1" "got '$2', want '$3'"; fi; }
 
-sync() { local log="$1"; shift; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
+# D13: a prune deletes what a commit removed, so the data directory is a git
+# repository and every sync runs on a commit of what it holds.
+commit_data() {
+  git -C "${DIR}" init -q 2>/dev/null
+  git -C "${DIR}" add -A
+  git -C "${DIR}" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m "$1" >/dev/null
+}
+sync() { local log="$1"; shift; commit_data "${log}"; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
 summary() { grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted, [0-9]+ unchanged' "${WORK}/$1.log" | tail -1; }
 
 converged() { # converged <label>
@@ -260,10 +268,8 @@ echo "==> the power declarations removed"
 sed -i 's/, power: {[^}]*}//; /^ *power: {/d; /# Power/d' "${DIR}/definitions/racks/racks.yaml" \
   "${DIR}/inventory/hardware/passive/pdus.yaml" "${DIR}/inventory/hardware/active/servers.yaml"
 sync removed --full --prune || { fail "sync after removing power" "exit $?"; tail -20 "${WORK}/removed.log"; }
-# D13: feeds, panels and power cables have no key a commit could remove, so
-# they stay and are reported.
-[ -n "$(outlets)" ] && ok "the outlet cables are kept" || fail "the outlet cables are kept" "none left"
-grep -q "not deleted: power-feeds" "${WORK}/removed.log" && ok "the run reports the feeds" || fail "the run reports the feeds" "no 'not deleted: power-feeds' in removed.log"
+is "the outlet cables pruned" "$(outlets)" ""
+is "feeds and panel pruned" "$(count 'dcim/power-feeds/?site=pdu-lab')/$(count 'dcim/power-panels/?site=pdu-lab')" "0/0"
 is "the devices stay" "$(count 'dcim/devices/?site=pdu-lab')" "5"
 
 # ---------------------------------------------------------------------------

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -222,7 +223,10 @@ func runDrift(cmd *cobra.Command, args []string) error {
 			return err
 		}
 	}
-	if err := proposeKept(c, head, planned, patterns); err != nil {
+	replan := func(ds *loader.Dataset) ([]client.ChangeRecord, error) {
+		return planFullSync(netboxURL, netboxToken, ds, gate.Decide)
+	}
+	if err := proposeKept(c, head, planned, patterns, load, replan, logger); err != nil {
 		return err
 	}
 
@@ -295,8 +299,12 @@ func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 	return gate
 }
 
-// proposeKept writes, with --write, what the planned prune keeps (D13) into the YAML.
-func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.ChangeRecord, patterns []string) error {
+// proposeKept writes, with --write, what the planned prune keeps (D13) into
+// the YAML, and checks it as proveWrite checks the findings: the repository
+// must still load, and the plan of a sync after the write may only be
+// smaller. Otherwise every file is put back as it was.
+func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.ChangeRecord, patterns []string,
+	load func() (*loader.Dataset, error), replan func(*loader.Dataset) ([]client.ChangeRecord, error), logger *utils.Logger) error {
 	ids, kept := map[string]bool{}, false
 	for _, r := range planned {
 		ids[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = r.Action != client.ActionDelete
@@ -310,7 +318,45 @@ func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.
 	if err != nil {
 		return err
 	}
-	return writeExport(os.Stderr, dataDir, dataDir, res, false, false, false)
+	files, err := planExport(dataDir, dataDir, res, false, false)
+	if err != nil {
+		return err
+	}
+	originals := map[string][]byte{} // nil for a file the write creates
+	for _, f := range files {
+		p := filepath.Join(dataDir, f.path)
+		content, err := os.ReadFile(p) // #nosec G304 -- a path of the export under the data directory
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		originals[p] = content
+	}
+	if err := writeExport(os.Stderr, dataDir, dataDir, res, false, false, false); err != nil {
+		return err
+	}
+	var again []client.ChangeRecord
+	after, err := load()
+	if err == nil {
+		again, err = replan(after)
+	}
+	why := ""
+	if v := drift.Prove(&drift.Report{}, planned, again); err != nil {
+		why = err.Error()
+	} else if len(v) > 0 {
+		why = v[0].String()
+	} else {
+		return nil
+	}
+	logger.Warning("What the prune keeps was not written into the YAML, every file was put back: %s", why)
+	var errs []error
+	for p, content := range originals {
+		if content == nil {
+			errs = append(errs, os.Remove(p))
+		} else {
+			errs = append(errs, os.WriteFile(p, content, 0o644)) // #nosec G306 -- repository file
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // plannedOnly hides what the plan deletes and what is neither planned nor

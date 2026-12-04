@@ -282,15 +282,21 @@ undeclared and says why: the data directory is not in a git repository, NetBox
 holds no commit yet, the data has uncommitted changes, the YAML at that commit
 does not load, or the commit is not in the clone. A CI job that prunes needs
 the full history: set `GIT_DEPTH: 0` (GitLab) or `fetch-depth: 0` (GitHub).
-A dry run on a branch that left the main line before that commit compares
-against the point where it left.
+The base only moves forward: a run whose checked-out commit does not descend
+from it (a side branch, or rewritten history) deletes nothing undeclared,
+warns, and leaves it where it is. A dry run on such a branch compares against
+the point where it left the main line.
 
 A key decides what was removed: a slug or name, a site and name for a rack, a
 VRF and prefix or address, a site, group and VID for a VLAN, the owner's name
 and the part's own for a device or VM part. A removed device or VM takes all its
-parts along. Power feeds, power panels and module types have no such key and
-are never deleted by a prune; a cable goes only when a port at one of its ends
-was removed (alone or with its device), not when only the `link:` was taken out.
+parts along. A power panel is its site and name, a power feed its rack and
+name (a rack's `power:` block removed takes its feeds, and the panel once no
+rack names it), a module type its manufacturer and model, and a cable the pair
+of its ends, each the port's type, device and name: a cable goes when its
+`link:` was taken out, also between two ports that stay. Power cables have no
+such key; the sync takes a device off its feeds and outlets itself, and a
+cable left without an end is swept at the end of the run.
 
 ```bash
 # Preview what pruning would delete (no changes applied)

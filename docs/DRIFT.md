@@ -179,7 +179,9 @@ A managed object the planned prune would keep (D13: undeclared, and no
 commit removed it) is written into the YAML too, through the same renderer as
 `export`, with a comment above it: keep it by committing it, or move it to
 `deletions.yaml` (see USAGE.md, Pruning Orphans) to have the next pruning run
-delete it.
+delete it. It is checked like the findings: unless the repository still loads
+and the plan of a sync after the write is no larger than before, every file
+the write touched is put back as it was.
 
 Every edited file is then **loaded back and checked**: the object must now
 read what NetBox holds, and nothing else in the repository may have changed.

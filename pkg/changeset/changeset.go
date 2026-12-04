@@ -217,8 +217,14 @@ var definitionKinds = []kind{
 	}, "ipam/ip-addresses"},
 
 	{"module type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
-		return each(ds.ModuleTypes, moduleTypeKey,
+		objs := each(ds.ModuleTypes, moduleTypeKey,
 			func(m *models.ModuleType) string { return m.RenameFrom })
+		for i, m := range ds.ModuleTypes {
+			// NetBox's identity: the manufacturer (by the slug the sync
+			// gives it) and the model.
+			objs[i].prune = utils.Slugify(m.Manufacturer) + "\x00" + m.Model
+		}
+		return objs
 	}, "dcim/module-types"},
 	{"device type", GroupDeviceTypes, func(ds *loader.Dataset, f forward) []object {
 		return each(ds.DeviceTypes, func(d *models.DeviceType) string { return d.Slug },
@@ -352,6 +358,7 @@ func Compare(base, head *loader.Dataset, touched map[string]bool) Result {
 	compareVMs(base, head, changedTypes["cluster"], &res, add)
 
 	removedParts(base, head, &res)
+	res.goneElsewhere(base, head)
 	sort.Strings(res.Removed)
 	return res
 }

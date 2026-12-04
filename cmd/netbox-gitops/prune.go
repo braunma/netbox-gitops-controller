@@ -13,8 +13,9 @@ import (
 )
 
 // pruneGate returns what --prune asks before deleting (D13); deletions.yaml
-// counts only with a base. advance: this run may become the next base, not
-// while the base is missing from the clone or the data uncommitted (retried).
+// counts only with a base. advance says whether this run may become the next
+// base: not while the base is missing from the clone, the data is not
+// committed, or the checked-out commit does not descend from the base.
 func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head *loader.Dataset, logger *utils.Logger) (gate *changeset.Gate, advance bool) {
 	base, why, retry := pruneBase(repo, paths, state)
 	if why != "" {
@@ -44,7 +45,9 @@ func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base
 		// A plan for a branch that left the main line before that commit
 		// plans what the branch removes, from where it left (as decideScope).
 		if resolved, err = repo.MergeBase(resolved, repo.Head); !dryRun || err != nil {
-			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (rewritten history?)", false
+			// The base only moves forward: a run from a side branch must not
+			// make what the branch never declared "removed" for the main line.
+			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (a side branch, or rewritten history); the base stays at it", true
 		}
 	}
 	ds, err := loadBase(repo, resolved, paths)

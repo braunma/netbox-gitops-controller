@@ -4,36 +4,54 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
+	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
+
+// netBoxWith serves objs at every list endpoint named in it, and nothing
+// anywhere else.
+func netBoxWith(t *testing.T, objs map[string][]client.Object) *client.NetBoxClient {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		list := objs[strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/"), "/")]
+		if list == nil {
+			list = []client.Object{}
+		}
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"count": len(list), "next": nil, "results": list})
+	}))
+	t.Cleanup(srv.Close)
+	c, err := client.NewClient(srv.URL, "test-token", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+var managedTag = []interface{}{map[string]interface{}{"slug": "gitops"}}
 
 // drift --write proposes what the planned prune keeps (D13), and no more:
 // what the plan deletes and an undeclared object without the managed tag
 // (a hand-made tag, say) stay out of the export's view; what the plan keeps
 // or syncs, and what is managed but not planned, stay in it.
 func TestPlannedOnlyShowsWhatIsKept(t *testing.T) {
-	managed := []interface{}{map[string]interface{}{"slug": "gitops"}}
-	objs := []client.Object{
-		{"id": 1, "name": "kept", "tags": managed},
-		{"id": 2, "name": "deleted", "tags": managed},
+	c := netBoxWith(t, map[string][]client.Object{"dcim/devices": {
+		{"id": 1, "name": "kept", "tags": managedTag},
+		{"id": 2, "name": "deleted", "tags": managedTag},
 		{"id": 3, "name": "declared"},
 		{"id": 4, "name": "hand-made"},
-		{"id": 5, "name": "managed, not planned", "tags": managed},
-	}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{"count": len(objs), "next": nil, "results": objs})
-	}))
-	defer srv.Close()
-	c, err := client.NewClient(srv.URL, "test-token", true)
-	if err != nil {
-		t.Fatal(err)
-	}
+		{"id": 5, "name": "managed, not planned", "tags": managedTag},
+	}})
 	ids := map[string]bool{"dcim/devices#1": true, "dcim/devices#2": false, "dcim/devices#3": true}
 	got, err := plannedOnly{c, ids}.List("/api/dcim/devices/", nil)
 	if err != nil {
@@ -41,12 +59,66 @@ func TestPlannedOnlyShowsWhatIsKept(t *testing.T) {
 	}
 	var names []string
 	for _, o := range got {
-		names = append(names, o["name"].(string)+"#"+string(rune('0'+utils.GetIDFromObject(o))))
+		names = append(names, o["name"].(string)+"#"+strconv.Itoa(utils.GetIDFromObject(o)))
 	}
 	if want := []string{"kept#1", "declared#3", "managed, not planned#5"}; !reflect.DeepEqual(names, want) {
 		t.Errorf("shown %q, want %q", names, want)
 	}
-	if err := proposeKept(c, nil, []client.ChangeRecord{{Action: client.ActionUpdate}}, nil); err != nil {
+}
+
+// What drift --write adds for the kept objects stays only when the
+// repository still loads and the plan after it is no larger; otherwise every
+// file is as it was before, a new one gone and an existing one restored.
+func TestProposeKeptIsCheckedLikeTheFindings(t *testing.T) {
+	oldDir, oldWrite := dataDir, driftWrite
+	t.Cleanup(func() { dataDir, driftWrite = oldDir, oldWrite })
+	driftWrite = true
+	c := netBoxWith(t, map[string][]client.Object{"dcim/sites": {{"id": 1, "name": "Kept", "slug": "kept", "tags": managedTag}}})
+	planned := []client.ChangeRecord{{Action: client.ActionKeep, App: "dcim", Endpoint: "sites", Object: "slug=kept", ID: 1}}
+	files := func() []string {
+		var out []string
+		_ = filepath.WalkDir(dataDir, func(p string, d os.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				content, _ := os.ReadFile(p) // #nosec G304 -- the test's own directory
+				out = append(out, strings.TrimPrefix(p, dataDir)+": "+string(content))
+			}
+			return err
+		})
+		return out
+	}
+	load := func() (*loader.Dataset, error) { return &loader.Dataset{}, nil }
+	for name, tc := range map[string]struct {
+		load   func() (*loader.Dataset, error)
+		replan []client.ChangeRecord
+		stays  bool
+	}{
+		"the plan got smaller": {load, nil, true},
+		"the plan got larger":  {load, []client.ChangeRecord{{Action: client.ActionCreate, App: "dcim", Endpoint: "racks", Object: "name=x"}}, false},
+		"it no longer loads":   {func() (*loader.Dataset, error) { return nil, errors.New("broken") }, nil, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			dataDir = t.TempDir()
+			if err := os.MkdirAll(filepath.Join(dataDir, "definitions", "sites"), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dataDir, "definitions", "sites", "sites.yaml"), []byte("- { name: Other, slug: other }\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			before := files()
+			replan := func(*loader.Dataset) ([]client.ChangeRecord, error) { return tc.replan, nil }
+			if err := proposeKept(c, &loader.Dataset{}, planned, nil, tc.load, replan, utils.NewDiscardLogger()); err != nil {
+				t.Fatal(err)
+			}
+			after := files()
+			if written := strings.Contains(strings.Join(after, "\n"), "slug: kept"); written != tc.stays {
+				t.Errorf("the kept site written: %v, want %v\n%s", written, tc.stays, strings.Join(after, "\n"))
+			}
+			if !tc.stays && !reflect.DeepEqual(after, before) {
+				t.Errorf("files after %q, want %q", after, before)
+			}
+		})
+	}
+	if err := proposeKept(c, nil, []client.ChangeRecord{{Action: client.ActionUpdate}}, nil, nil, nil, nil); err != nil {
 		t.Errorf("nothing kept: %v", err)
 	}
 }

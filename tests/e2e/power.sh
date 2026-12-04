@@ -10,8 +10,8 @@
 #   3. a device whose feeds are turned around has its ports moved, and the
 #      others stay;
 #   4. a port cabled to a PDU outlet by hand is left where it is;
-#   5. with the power blocks removed, a full --prune keeps the feeds, the
-#      panel and their cables.
+#   5. with the power blocks removed in a commit, a full --prune deletes the
+#      feeds, the panel and their cables.
 #
 #   NETBOX_URL    base URL, e.g. http://127.0.0.1:8000
 #   NETBOX_TOKEN  API token
@@ -55,7 +55,15 @@ id_of() { q "$1" 'r[0]["id"] if len(r) == 1 else ""'; }
 created_id() { python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))'; }
 is() { if [ "$2" = "$3" ]; then ok "$1" "$2"; else fail "$1" "got '$2', want '$3'"; fi; }
 
-sync() { local log="$1"; shift; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
+# D13: a prune deletes what a commit removed, so the data directory is a git
+# repository and every sync runs on a commit of what it holds.
+commit_data() {
+  git -C "${DIR}" init -q 2>/dev/null
+  git -C "${DIR}" add -A
+  git -C "${DIR}" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m "$1" >/dev/null
+}
+sync() { local log="$1"; shift; commit_data "${log}"; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
 summary() { grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted, [0-9]+ unchanged' "${WORK}/$1.log" | tail -1; }
 
 converged() { # converged <label>
@@ -190,11 +198,9 @@ echo "==> the power blocks removed"
 sed -i '/power: { panel/d; s/, power: { voltage: 400, phase: "three-phase", amperage: 32 }//' "${DIR}/definitions/racks/racks.yaml"
 sed -i '/^  power: { feeds/d; s/, power: { feeds: [^}]*}//' "${DIR}/inventory/hardware/active/servers.yaml"
 sync removed --full --prune || { fail "sync after removing power" "exit $?"; tail -20 "${WORK}/removed.log"; }
-# D13: feeds and panels have no key a commit could remove, and a power cable
-# ends on no port with one, so all of them stay and are reported.
-is "feeds kept" "$(count 'dcim/power-feeds/?tag=gitops')" "4"
-is "panel kept" "$(count 'dcim/power-panels/?tag=gitops')" "1"
-grep -q "not deleted: power-feeds" "${WORK}/removed.log" && ok "the run reports them" || fail "the run reports them" "no 'not deleted: power-feeds' in removed.log"
+is "feeds pruned" "$(count 'dcim/power-feeds/?tag=gitops')" "0"
+is "panel pruned" "$(count 'dcim/power-panels/?tag=gitops')" "0"
+is "their cables pruned" "$(count 'dcim/cables/?tag=gitops')" "0"
 is "the racks stay" "$(count 'dcim/racks/?tag=gitops&site=power-lab')" "2"
 converged "after removing power"
 

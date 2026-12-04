@@ -13,8 +13,8 @@ import (
 )
 
 // unkeyed are the prune targets without a key function: nothing of theirs
-// is ever deleted as removed by a commit (cables go by their ends).
-var unkeyed = []string{"dcim/cables", "dcim/power-feeds", "dcim/power-panels", "dcim/module-types"}
+// is ever deleted as removed by a commit. Every target has one now.
+var unkeyed []string
 
 // Every prune target has a key function or is listed as having none, and
 // every key function is for a prune target: a new target cannot come in
@@ -96,6 +96,22 @@ func TestPruneBase(t *testing.T) {
 		}
 		if removed, advance := f.gone(t); removed || advance {
 			t.Errorf("removed %v advance %v, want neither", removed, advance)
+		}
+	})
+	t.Run("a side branch does not move the base", func(t *testing.T) {
+		f, first, second := pruneFixture(t)
+		d := "commit=" + second + " settings=" + f.settings() + " pruned=" + second + " at=2026-11-28T12:00:00Z"
+		f.description = &d
+		f.git("checkout", "-q", "-b", "side", first)
+		f.write("inventory/hardware/active/servers.yaml", "[]\n")
+		f.commit("side: remove both")
+		if removed, advance := f.gone(t); removed || advance {
+			t.Errorf("removed %v advance %v, want neither", removed, advance)
+		}
+		dryRun = true
+		sc, _, _ := f.decide()
+		if _, why, _ := pruneBase(sc.repo, sc.paths, sc.state); why != "" {
+			t.Errorf("a dry run on the branch plans from where it left: %s", why)
 		}
 	})
 	t.Run("uncommitted data", func(t *testing.T) {

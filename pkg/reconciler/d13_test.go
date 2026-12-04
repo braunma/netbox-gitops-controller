@@ -131,7 +131,7 @@ func exportedInstance(t *testing.T) loader.Dataset {
 // as NetBox returns it, has the key Compare gives the declaration in Gone,
 // and no two objects share one. Every kind with a key function must be
 // declared here, so a new one cannot go without this check; a cable at a
-// removed port counts as removed.
+// removed device counts as removed.
 func TestPruneKeysRoundTrip(t *testing.T) {
 	ds := exportedInstance(t)
 	ds.ClusterGroups = append(ds.ClusterGroups, &models.ClusterGroup{Name: "Edge", Slug: "edge"})
@@ -139,6 +139,18 @@ func TestPruneKeysRoundTrip(t *testing.T) {
 	pp := ds.Devices[len(ds.Devices)-1]
 	pp.RearPorts = append(pp.RearPorts, models.RearPortConfig{Name: "R9", Type: "8p8c", Positions: 1})
 	pp.FrontPorts = append(pp.FrontPorts, models.FrontPortConfig{Name: "F9", Type: "8p8c", RearPort: "R9"})
+	// The cable to the panel is declared on its front port: the fake leaves a
+	// device's role unnested, so the sync finds the panel's port only from
+	// the panel's side (TestGoneElsewhere covers the other).
+	for _, d := range ds.Devices {
+		for i := range d.Interfaces {
+			if l := d.Interfaces[i].Link; l != nil && l.PeerDevice == pp.Name {
+				pp.FrontPorts[len(pp.FrontPorts)-1].Link = &models.LinkConfig{PeerDevice: d.Name, PeerPort: d.Interfaces[i].Name}
+				d.Interfaces[i].Link = nil
+			}
+		}
+	}
+	ds.Racks[0].Power = &models.RackPower{Panel: "P1", Feeds: []string{"A", "B"}, Voltage: 230, Watts: 3000}
 	f, c := newFakeNetBox(t)
 	f.seed("ipam", "roles", client.Object{"name": "Pools", "slug": "pools"}) // the IP range's role
 	syncDataset(t, c, ds)
@@ -377,4 +389,49 @@ func TestD13DeletionsYAML(t *testing.T) {
 	run.check(t, []string{"virtual-machines name=listed-vm"}, []string{"virtual-machines name=other-vm"})
 	run.noBase = true
 	run.check(t, []string{"virtual-machines name=listed-vm"}, []string{"virtual-machines name=other-vm"})
+}
+
+// Cables (D13): the link a commit took out between two devices that stay is
+// deleted; a managed cable no commit declared stays.
+func TestD13Cable(t *testing.T) {
+	ifaces := func(link bool) []*models.DeviceConfig {
+		eth1 := testInterface("eth1", "1000base-t")
+		if link {
+			eth1 = testInterface("eth1", "1000base-t", linkedTo("sw-02", "eth1", "cat6"))
+		}
+		return []*models.DeviceConfig{
+			testDevice("sw-01", withInterfaces(eth1, testInterface("eth2", "1000base-t"))),
+			testDevice("sw-02", withInterfaces(testInterface("eth1", "1000base-t"), testInterface("eth2", "1000base-t"))),
+		}
+	}
+	base := loader.Dataset{Sites: testSite, Devices: ifaces(true)}
+	head := loader.Dataset{Sites: testSite, Devices: ifaces(false)}
+	never := func(f *fakeNetBox, c *client.NetBoxClient) {
+		var ends []interface{}
+		for _, i := range f.objects("dcim", "interfaces") {
+			if i["name"] == "eth2" {
+				ends = append(ends, []interface{}{map[string]interface{}{"object_type": "dcim.interface", "object_id": i["id"]}})
+			}
+		}
+		f.seed("dcim", "cables", client.Object{"a_terminations": ends[0], "b_terminations": ends[1], "tags": managedTags(c)})
+	}
+	cables := d13Cables(t, base)
+	d13Cases(t, base, head, never, []client.PruneTarget{{App: "dcim", Endpoint: "cables"}},
+		cables, []string{"cables id=12"}) // the fake labels a cable by its ID
+}
+
+// Power (D13): the feeds and the panel of a rack whose power block a commit
+// removed are deleted.
+func TestD13Power(t *testing.T) {
+	rack := func(power bool) *models.Rack {
+		r := &models.Rack{Name: "R01", Slug: "r01", SiteSlug: testSiteSlug}
+		if power {
+			r.Power = &models.RackPower{Panel: "P1", Feeds: []string{"A", "B"}, Voltage: 230, Watts: 3000}
+		}
+		return r
+	}
+	base := loader.Dataset{Sites: testSite, Racks: []*models.Rack{rack(true)}}
+	head := loader.Dataset{Sites: testSite, Racks: []*models.Rack{rack(false)}}
+	d13Cases(t, base, head, nil, []client.PruneTarget{{App: "dcim", Endpoint: "power-feeds"}, {App: "dcim", Endpoint: "power-panels"}},
+		[]string{"power-feeds name=R01-A", "power-feeds name=R01-B", "power-panels name=P1"}, nil)
 }
