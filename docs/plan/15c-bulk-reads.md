@@ -139,7 +139,7 @@ into an update of the wrong object. Therefore:
 
 ## Done when
 - [x] Merge gate: `make check`, `make coverage`, `make build`
-- [ ] Line budget met; before/after per file in the Report
+- [x] Line budget met (44,871; ceiling 44,915 set in review); before/after per file in the Report
 - [x] Store tests: complete vs. incomplete scope, paging, failed page,
       write invalidation (create, update, rename, move between parents,
       delete), ambiguity, concurrent reads and writes
@@ -149,7 +149,9 @@ into an update of the wrong object. Therefore:
 
 ## Open questions
 
-1. **Line budget missed by 82 lines.** Production code ends at 44,915
+1. **Line budget** — decided in review: 44,915 accepted, the cable index
+   stays; step 4 must not raise it. After step 4: 44,871. Original note:
+   missed by 82 lines. Production code ends at 44,915
    (from 45,133: −218), not at ≤ 44,833. The store (770 lines) replaces
    `cache.go` + `components.go` (832) almost one for one, because it has
    to do more than both together (scopes, write rules, side effects, the
@@ -161,18 +163,8 @@ into an update of the wrong object. Therefore:
    a request count that goes up is a defect. I also did not strip
    comments that hold the store's rules. To decide: accept 44,915, or
    move the cable index into the store as a follow-up.
-2. **IP addresses are not listed per device.** The order asks for
-   `ip-addresses?device_id=…`. The address match looks an address up by
-   host in every VRF (`?address=<host>`), and a device-scoped listing
-   cannot decide that: the host may be on another device or on none, so
-   "absent" would not be NetBox's answer. A chunked multi-host listing
-   (`?address=a&address=b…`) would decide it. I tried it and dropped it:
-   it contradicts `TestReconcileFewIPAddressesAreLookedUpOneByOne`, and
-   the test fakes answer only one `address` value, so their answers would
-   have been stored as absence. The per-host lookups (the 907-request row
-   of the large dataset) therefore remain, except where a VRF's routing
-   table is listed (as before, from `addressPreloadMinimum` addresses on).
-   To decide: change that test and the fakes, or keep it.
+2. **IP addresses** — decided in review: listed by host, not by device.
+   Done in step 4 (see Report).
 3. **`Cache()` keeps its name** and returns `*client.Store`. The order
    removes `CacheManager`. The reconcilers and their tests call
    `c.Cache().Register/GetGlobalID/…` in about 100 places, and the tests
@@ -208,8 +200,7 @@ into an update of the wrong object. Therefore:
 10. **rename_from checks and prune always read NetBox** (`filterLive`), as
     the order says. What they return is kept for lookups by ID, until the
     run writes the object.
-11. **The VM IP addresses are not listed per VM**, for the same reason as
-    item 2. The VM interfaces are.
+11. **VM IP addresses** — as item 2, done in step 4.
 12. **Dry runs keep the store as listed.** The write hook runs only for
     requests actually sent: a planned write changes nothing in NetBox, so
     nothing is invalidated.
@@ -224,11 +215,14 @@ into an update of the wrong object. Therefore:
   component snapshots
 - `09ccfd0` 15c (2/3): global kinds answer lookups from their listing
 - `e42fcb1` 15c (3/3): bulk listings per phase, in chunks of 50
-- this report commit
+- `0338fa8` report and open questions
+- `c47dfa4` 15c (4/4): IP addresses listed in host chunks (after review)
+- this report update
 
 ### Lines (production code, `git ls-tree -r --name-only HEAD pkg cmd |
 grep '\.go$' | grep -v _test.go | xargs cat | wc -l`)
-**45,133 → 44,915 (−218); budget 44,833: missed by 82** (Open question 1).
+**45,133 → 44,871 (−262)** after step 4 (44,915 after step 3; the review
+accepted 44,915 as the ceiling, Open question 1). The table is base → HEAD.
 
 | file | before | after | Δ |
 |---|---:|---:|---:|
@@ -242,19 +236,19 @@ grep '\.go$' | grep -v _test.go | xargs cat | wc -l`)
 | pkg/reconciler/ensure.go | 514 | 478 | −36 |
 | pkg/reconciler/power.go | 385 | 376 | −9 |
 | pkg/reconciler/foundation.go | 467 | 458 | −9 |
-| pkg/reconciler/ip_match.go | 449 | 439 | −10 |
+| pkg/reconciler/ip_match.go | 449 | 433 | −16 |
 | pkg/reconciler/racks.go | 320 | 315 | −5 |
 | pkg/reconciler/virtualization.go | 808 | 803 | −5 |
 | pkg/reconciler/cables.go | 631 | 630 | −1 |
-| pkg/reconciler/devices.go | 2,061 | 2,060 | −1 |
-| pkg/reconciler/network.go | 1,161 | 1,160 | −1 |
+| pkg/reconciler/devices.go | 2,061 | 2,045 | −16 |
+| pkg/reconciler/network.go | 1,161 | 1,137 | −24 |
 | pkg/reconciler/match.go | 597 | 597 | 0 |
 | pkg/reconciler/rackpower.go | 551 | 551 | 0 |
 | pkg/reconciler/pducables.go | 416 | 417 | +1 |
 | pkg/reconciler/components.go | 24 | 32 | +8 |
 | pkg/reconciler/device_types.go | 656 | 677 | +21 |
 
-Tests: `store_test.go` +527 (new), `components_test.go` −558 and
+Tests: `store_test.go` +598 (new), `components_test.go` −558 and
 `address_snapshot_test.go` −59 (removed APIs, Open question 4).
 
 ### What comes from the store
@@ -274,15 +268,32 @@ and VMs.
   - A device created in the run is listed on its own once it exists.
   - Power ports and outlets come from the same helper, per reconciled
     device; console ports are tagged by `tagTemplateComponents` as before.
-  - All devices (from 10 on) and the VRF routing tables are listed as
-    before, now into the store. The match takes the managed devices from
-    that listing, and a device looked up by name or ID is answered there.
+  - All devices (from 10 on) are listed as before, now into the store.
+    The match takes the managed devices from that listing, and a device
+    looked up by name or ID is answered there.
 - **Virtualization:** the interfaces of every matched VM
   (`virtualization/interfaces?virtual_machine_id`, chunked). A VM read by
   ID after the match listing is answered from it.
 - **Device and module types:** every template endpoint a declared type
   uses, chunked by `device_type_id` / `module_type_id`, for the types
   NetBox already holds. A type created in the run is listed on its own.
+- **IP addresses (step 4), every phase (network, devices, VMs):** the
+  address match looks each declared host up in every VRF
+  (`ip-addresses?address=<host>`). From `addressPreloadMinimum` (10)
+  distinct hosts in a phase on, the hosts are listed together, 50 per
+  request (`address=a&address=b…`, host without mask, as the single lookup
+  sends it). Each listing that returned every page is a complete scope for
+  exactly that lookup, with every address of the host in every VRF, so the
+  VRF decision sees the same objects as with the per-host lookup. Below 10
+  hosts (the change-based run) they are looked up one by one as before.
+  This replaces the per-VRF routing-table preload in network.go and
+  devices.go, and the table-hit logic in ip_match.go.
+  - A failed or cut chunk stores nothing, so its hosts are looked up one by
+    one.
+  - A write that gives an address another host marks both host scopes
+    (old: member written to; new: grown, its host stale). A write that
+    gives it another VRF marks the address written to. Either way the next
+    lookup of those hosts goes to NetBox.
 - **Global kinds:** device types, module types, roles, manufacturers,
   sites, VRFs, platforms, tenant groups, tenants, cluster types, cluster
   groups, clusters and tags are listed whole by `LoadGlobal`. Racks, VLANs
@@ -297,8 +308,8 @@ and VMs.
   the template tagging all use `client.Chunks` (50) or `client.Load`.
 
 ### What still goes to NetBox, and why
-- **IP addresses by host** (`ip-addresses?address=`) outside a listed VRF
-  table: no listing the run takes decides them (Open questions 2 and 11).
+- **IP addresses by host** in a phase with fewer than 10 hosts, or in a
+  chunk whose listing failed.
 - **Lookups the store cannot decide:** a filter on a field it does not
   compare (`vid`, `group_id`, `interface_id`, `q`, …), a value it does not
   reproduce, or a parent no listing covered (no match pairing, or a failed
@@ -324,11 +335,24 @@ and VMs.
 | `TestIPRangeMatchListsTheRangesOnce` (ip_range_match_test.go): range reads by ID | n (one per range) | 0 |
 | `TestReconcileIPAddressesListsEachTableOnce` (ipam_reconcile_test.go): dry-run address listings after a real run on the same client | 2 | 0 (the real run stays 2) |
 
+| `TestReconcileIPAddressesListsEachTableOnce`, real run (step 4): address listings for 80 addresses (40 hosts in two VRFs) | 2 | 1 (one host chunk) |
+
 No pin went up. Commits 2 and 3 changed no test. They add
 `TestStoreAnswersGlobalKindsFromTheirListing` and
 `TestStoreLoadListsInChunks`.
+- Step 4 adds `TestStoreAnswersAddressesByHost` (one host in two VRFs,
+  absent host), `TestStoreFailedHostChunkFallsBack` (failed second page,
+  failed chunk) and `TestStoreAddressWritesKeepHostScopesTrue` (host moved,
+  VRF changed). `TestReconcileFewIPAddressesAreLookedUpOneByOne` is
+  unchanged and passes.
+- **Test fake changes (infrastructure, no assertion):**
+  - `pkg/reconciler/fakenetbox_test.go` `matchesFilters`: a repeated
+    `address` filter without a mask matches any of its hosts, as NetBox
+    does (before, only the first value was compared).
+  - `pkg/client/store_test.go` `storeServer`: `address` matches the whole
+    address or its host.
 
-### Gate (on e42fcb1)
+### Gate (on e42fcb1, and again on c47dfa4: all green, coverage 76.6 %)
 - `make check`: passed. Lint, vet, SPDX, every package `ok` (pkg/client
   86.6 %, pkg/reconciler 85.2 %), e2e-ingest and model validation passed.
 - `make coverage`: passed. `total: (statements) 76.6%`, minimum 65 %.
