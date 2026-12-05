@@ -42,17 +42,12 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 		return nil
 	}
 
-	ports, err := dr.powerPortsOf(deviceID)
+	ports, err := dr.componentsOf("power-ports", deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to list power ports: %w", err)
 	}
-	created, err := dr.createMissingPowerPorts(deviceID, device, templates, ports)
-	if err != nil {
+	if err := dr.createMissingPowerPorts(deviceID, device, templates, ports); err != nil {
 		return err
-	}
-	if created > 0 && !dr.client.IsDryRun() {
-		// The cabling steps read the ports again, with the new ones.
-		dr.forgetPowerPorts(deviceID)
 	}
 	if len(ports) == 0 {
 		// In a dry run the PSU modules this sync would install are not there
@@ -108,7 +103,7 @@ func (dr *DeviceReconciler) reconcilePowerPorts(deviceID int, device *models.Dev
 // with the draw it should hold. They carry the managed tag like every other
 // object of the device; power ports are not pruned.
 func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models.DeviceConfig,
-	templates map[string]models.PowerPortTemplate, existing []client.Object) (created int, err error) {
+	templates map[string]models.PowerPortTemplate, existing []client.Object) error {
 	have := make(map[string]bool, len(existing))
 	for _, p := range existing {
 		have[portName(p)] = true
@@ -149,14 +144,13 @@ func (dr *DeviceReconciler) createMissingPowerPorts(deviceID int, device *models
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
 		if _, err := dr.client.Create("dcim", "power-ports", payload); err != nil {
-			return created, fmt.Errorf("failed to create power port %s: %w", name, err)
+			return fmt.Errorf("failed to create power port %s: %w", name, err)
 		}
-		created++
 		if !dr.client.IsDryRun() { // a dry run has logged the request it did not send
 			dr.logger.Success("  + %s: created power port %s from device type %s", device.Name, name, device.DeviceTypeSlug)
 		}
 	}
-	return created, nil
+	return nil
 }
 
 // reconcilePowerOutlets gives a device the power outlets of its device type.
@@ -171,7 +165,7 @@ func (dr *DeviceReconciler) reconcilePowerOutlets(deviceID int, device *models.D
 	if dt == nil || len(dt.PowerOutlets) == 0 {
 		return nil
 	}
-	existing, err := dr.powerOutletsOf(deviceID)
+	existing, err := dr.componentsOf("power-outlets", deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to list power outlets: %w", err)
 	}
@@ -188,7 +182,7 @@ func (dr *DeviceReconciler) reconcilePowerOutlets(deviceID int, device *models.D
 	if len(missing) == 0 {
 		return nil
 	}
-	ports, err := dr.powerPortsOf(deviceID)
+	ports, err := dr.componentsOf("power-ports", deviceID)
 	if err != nil {
 		return fmt.Errorf("failed to list power ports: %w", err)
 	}
@@ -230,9 +224,6 @@ func (dr *DeviceReconciler) reconcilePowerOutlets(deviceID int, device *models.D
 	}
 	if dr.client.IsDryRun() {
 		dr.plannedOutlets[deviceID] = len(missing)
-	} else {
-		delete(dr.power.outlets, deviceID)
-		delete(dr.power.outletsLoaded, deviceID)
 	}
 	return nil
 }
@@ -249,8 +240,8 @@ func (dr *DeviceReconciler) reconcilePower() error {
 	}
 	// Every reconciled device, not only those with a job: the cabling steps
 	// look at the ports of all of them.
-	dr.loadPowerPorts(dr.reconciledIDs())
-	dr.loadPowerOutlets(withOutlets)
+	loadComponents(dr.client, "dcim", "device_id", dr.reconciledIDs(), "power-ports")
+	loadComponents(dr.client, "dcim", "device_id", withOutlets, "power-outlets")
 	for _, job := range dr.powerJobs {
 		if err := dr.reconcilePowerPorts(job.deviceID, job.device); err != nil {
 			return fmt.Errorf("failed to reconcile device %s: failed to reconcile power ports: %w", job.device.Name, err)

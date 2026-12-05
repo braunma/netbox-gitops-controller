@@ -266,6 +266,15 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	if err := vr.matchAddresses(vms, matched); err != nil {
 		return err
 	}
+	// The interfaces of the VMs the match paired are listed together, a
+	// chunk of VMs per request; a VM created in this run on its own.
+	var withIfaces []int
+	for i, vm := range vms {
+		if len(vm.Interfaces) > 0 {
+			withIfaces = append(withIfaces, matched[i])
+		}
+	}
+	loadComponents(vr.client, "virtualization", "virtual_machine_id", withIfaces, "interfaces")
 
 	// Everything recorded while a VM is reconciled (its interfaces, their
 	// addresses) is recorded for that VM.
@@ -784,24 +793,11 @@ func (vr *VirtualizationReconciler) lookupSiteVLAN(siteID int, name string) (int
 // objects created earlier in the same run are found (the cache is loaded
 // before any reconciliation and is not updated by Apply).
 func (vr *VirtualizationReconciler) lookupID(app, endpoint, slug string) (int, bool) {
-	objs, err := vr.client.Filter(app, endpoint, map[string]interface{}{"slug": slug})
-	if err != nil || len(objs) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(objs[0])
-	return id, id != 0
+	return lookupRef(vr.client, "", app, endpoint, slug, "slug")
 }
 
 // lookupSiteID resolves a site by slug, falling back to its name, mirroring
 // the rack/VLAN reconcilers (the site may have been created this run).
 func (vr *VirtualizationReconciler) lookupSiteID(slug string) (int, bool) {
-	sites, err := vr.client.Filter("dcim", "sites", map[string]interface{}{"slug": slug})
-	if err != nil || len(sites) == 0 {
-		sites, err = vr.client.Filter("dcim", "sites", map[string]interface{}{"name": slug})
-	}
-	if err != nil || len(sites) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(sites[0])
-	return id, id != 0
+	return lookupRef(vr.client, "", "dcim", "sites", slug, "slug", "name")
 }

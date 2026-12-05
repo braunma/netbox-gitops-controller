@@ -144,12 +144,6 @@ func (cs *storeServer) counts() (lists, writes int) {
 	return len(cs.lists), len(cs.writes)
 }
 
-func (cs *storeServer) add(obj Object) {
-	cs.mu.Lock()
-	defer cs.mu.Unlock()
-	cs.objects = append(cs.objects, obj)
-}
-
 func iface(id, device int, name, descr string) Object {
 	return Object{
 		"id": float64(id), "device": float64(device), "name": name, "description": descr,
@@ -500,4 +494,34 @@ func TestStoreAnswersGlobalKindsFromTheirListing(t *testing.T) {
 	cs.requireLists(t, listed, "answered from the listing")
 	find(t, c, "device-roles", map[string]interface{}{"name": "Spine"})
 	cs.requireLists(t, listed+1, "a miss is looked up")
+}
+
+// Load lists in chunks of ListChunk values, skips IDs of planned objects (0)
+// and of no object (-1), lists a stored value only once and one written to
+// since again.
+func TestStoreLoadListsInChunks(t *testing.T) {
+	var objs []Object
+	ids := []int{0, -1}
+	for d := 1; d <= 2*ListChunk+1; d++ {
+		objs = append(objs, iface(d, d, "eth0", "a"))
+		ids = append(ids, d)
+	}
+	cs, c := newStoreServer(t, objs...)
+	c.Load("dcim", "interfaces", "device_id", ids)
+	cs.requireLists(t, 3, "three chunks for 101 devices")
+	for _, q := range cs.lists {
+		if strings.Contains(q, "device_id=0&") || strings.Contains(q, "device_id=-1") {
+			t.Errorf("listed a planned or absent parent: %s", q)
+		}
+	}
+	c.Load("dcim", "interfaces", "device_id", ids)
+	cs.requireLists(t, 3, "stored parents are not listed again")
+	if err := c.Update("dcim", "interfaces", 5, map[string]interface{}{"description": "b"}); err != nil {
+		t.Fatal(err)
+	}
+	c.Load("dcim", "interfaces", "device_id", ids)
+	cs.requireLists(t, 4, "the parent of the written interface is listed again, alone")
+	if got := cs.lists[3]; !strings.Contains(got, "device_id=5") || strings.Count(got, "device_id=") != 1 {
+		t.Errorf("relisting = %s, want device 5 alone", got)
+	}
 }

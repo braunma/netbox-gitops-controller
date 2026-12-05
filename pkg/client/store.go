@@ -5,6 +5,7 @@ package client
 import (
 	"fmt"
 	"net/netip"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -13,61 +14,48 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
 
-// Store is the run's one read store (D10). It holds what a listing returned,
-// per endpoint and per scope: the filter key it was listed with ("" for every
-// object, "device_id" for the children of a set of devices, ...) and, per
-// value of that key, the objects NetBox returned. Filter answers a lookup
-// from it when a complete scope decides the lookup, and asks NetBox
-// otherwise.
+// Store is the run's one read store (D10): per endpoint and per scope (the
+// filter key a listing was made with, "" for every object) the objects each
+// value of the key listed. Filter answers from a complete scope that decides
+// the lookup, and asks NetBox otherwise:
 //
-// The rules that keep an answer the one NetBox would give:
-//
-//   - A scope is stored only when its listing returned every page. A listing
-//     that failed, or whose objects cannot be told apart by value, is not.
-//   - A lookup is answered only from a scope whose key it filters on (or the
-//     scope of every object), with values the scope covers, and only when
-//     each of its other filters is one the store can decide exactly (see
-//     decide). Anything else goes to NetBox.
-//   - Every write the client sends (create, update, rename, delete) drops the
-//     object it touched, so the next lookup of it reads NetBox; the
-//     identifying values it held or is given (name, slug, model, address)
-//     are answered by NetBox from then on, and a scope an object may have
-//     entered answers only lookups by such a value. Writes with known side
-//     effects (installing a module, cabling a port, deleting an object other
-//     objects hang off) drop what they change. See wrote.
-//   - Two objects found are two objects: Apply raises its ambiguity error as
-//     for a live lookup.
+//   - A scope is stored only when its listing returned every page and each
+//     object can be placed under a value.
+//   - A lookup is answered only when the store decides each of its filters
+//     exactly (decide); anything else goes to NetBox.
+//   - Every write the client sends keeps the store true (wrote): the object
+//     written is read from NetBox again, a scope it may have entered answers
+//     only lookups by identifying values (name, slug, model, address) the
+//     run did not write, and a write whose effect is unknown drops the kind.
+//   - Two objects found are two objects: Apply raises its ambiguity error.
 //
 // It also holds the slug and name of every object of the global and site
-// kinds the run resolves references by (LoadGlobal, LoadSite, Register).
+// kinds references resolve to (LoadGlobal, LoadSite, Register).
 type Store struct {
 	client *NetBoxClient
 	mu     sync.Mutex
 	kinds  map[string]*storeKind
-	// names maps a resource ("sites", "vlans", ...) to identifier → ID.
-	// Site-scoped resources use "site-{id}:{identifier}".
+	// names maps a resource ("sites", "vlans", ...) to identifier → ID;
+	// site-scoped ones under "site-{id}:{identifier}".
 	names map[string]map[string]int
 }
 
 type storeKind struct {
-	// objs holds every object a listing of the run returned and the run has
-	// not written to since, by ID.
-	objs map[int]Object
-	// scopes holds the complete listings, by filter key, then by value.
-	scopes map[string]map[string]*storePart
+	objs   map[int]Object                   // every object listed, as last listed
+	dirty  map[int]bool                     // written to since listed
+	in     map[int][]*storePart             // the parts each object is in
+	scopes map[string]map[string]*storePart // key → value → part
 }
 
 type storePart struct {
 	taken []Object // as listed
-	ids   []int    // members in listing order
-	// grown marks a part an object may have entered since it was listed.
-	grown bool
-	// presence marks a listing of the reference kinds (LoadGlobal,
-	// LoadSite): it answers what it holds, and leaves a miss to NetBox.
+	ids   []int
+	grown bool // an object may have entered it since
+	// presence: a listing of a reference kind (LoadGlobal, LoadSite) answers
+	// what it holds and leaves a miss to NetBox.
 	presence bool
-	// stale holds the identifying values ("name=x") the run wrote since it
-	// was listed; a lookup by one goes to NetBox.
-	stale map[string]bool
+	stale    map[string]bool // identifying values ("name=x") written since
+	dirty    map[int]bool    // members written to since
 }
 
 // identityFields are the fields that name an object within a scope.
@@ -78,12 +66,11 @@ func newStore(c *NetBoxClient) *Store {
 }
 
 func (s *Store) kind(key string) *storeKind {
-	k := s.kinds[key]
-	if k == nil {
-		k = &storeKind{objs: map[int]Object{}, scopes: map[string]map[string]*storePart{}}
-		s.kinds[key] = k
+	if s.kinds[key] == nil {
+		s.kinds[key] = &storeKind{objs: map[int]Object{}, dirty: map[int]bool{}, in: map[int][]*storePart{},
+			scopes: map[string]map[string]*storePart{}}
 	}
-	return k
+	return s.kinds[key]
 }
 
 // filterValues turns a filter value into the strings it is sent as; ok is
@@ -95,9 +82,7 @@ func filterValues(v interface{}) ([]string, bool) {
 	case int:
 		return []string{strconv.Itoa(v)}, true
 	case float64:
-		if v == float64(int(v)) {
-			return []string{strconv.Itoa(int(v))}, true
-		}
+		return []string{strconv.Itoa(int(v))}, v == float64(int(v))
 	case []int:
 		out := make([]string, len(v))
 		for i, id := range v {
@@ -111,19 +96,15 @@ func filterValues(v interface{}) ([]string, bool) {
 }
 
 // parentFields are the "<field>_id" filters that compare an object's own
-// reference field; site_id only where the object has a site of its own.
-var parentFields = map[string]bool{
-	"device": true, "virtual_machine": true, "module_bay": true, "module": true, "vrf": true,
-	"device_type": true, "module_type": true, "rack": true,
-}
+// reference field; site_id only for the kinds in siteFieldKinds.
+var parentFields = map[string]bool{"device": true, "virtual_machine": true, "module_bay": true, "module": true,
+	"vrf": true, "device_type": true, "module_type": true, "rack": true}
 
-var siteFieldKinds = map[string]bool{
-	"dcim/devices": true, "dcim/racks": true, "ipam/vlans": true, "dcim/power-panels": true,
-	"virtualization/virtual-machines": true,
-}
+var siteFieldKinds = map[string]bool{"dcim/devices": true, "dcim/racks": true, "ipam/vlans": true,
+	"dcim/power-panels": true, "virtualization/virtual-machines": true}
 
-// hostOf returns an address in netip's spelling, without its mask; mask is
-// its prefix length, -1 for none. ok is false for what does not parse.
+// hostOf returns an address in netip's spelling without its mask, and the
+// mask (-1 for none); ok is false for what does not parse.
 func hostOf(address string) (host string, mask int, ok bool) {
 	if p, err := netip.ParsePrefix(address); err == nil {
 		return p.Addr().String(), p.Bits(), true
@@ -139,15 +120,11 @@ func hostOf(address string) (host string, mask int, ok bool) {
 func decide(kindKey string, obj Object, field string, values []string) (pass, known bool) {
 	switch field {
 	case "id":
-		id := strconv.Itoa(utils.GetIDFromObject(obj))
-		return contains(values, id), true
+		return slices.Contains(values, strconv.Itoa(utils.GetIDFromObject(obj))), true
 	case "name", "slug", "model":
 		v, present := obj[field]
-		if !present {
-			return false, false
-		}
 		s, _ := v.(string)
-		return v != nil && contains(values, s), true
+		return v != nil && slices.Contains(values, s), present
 	case "address":
 		have, _ := obj["address"].(string)
 		hHost, hMask, ok := hostOf(have)
@@ -159,8 +136,7 @@ func decide(kindKey string, obj Object, field string, values []string) (pass, kn
 			if !ok {
 				return false, false
 			}
-			// NetBox compares a value with a mask to the whole address,
-			// one without to the host alone.
+			// A value with a mask is the whole address, one without the host.
 			if host == hHost && (mask < 0 || mask == hMask) {
 				return true, true
 			}
@@ -168,46 +144,29 @@ func decide(kindKey string, obj Object, field string, values []string) (pass, kn
 		return false, true
 	case "tag", "tag__n":
 		tags, ok := obj["tags"].([]interface{})
-		if !ok {
-			return false, false
-		}
 		has := false
 		for _, t := range tags {
-			if m, ok := t.(map[string]interface{}); ok && contains(values, fmt.Sprint(m["slug"])) {
+			if m, ok := t.(map[string]interface{}); ok && slices.Contains(values, fmt.Sprint(m["slug"])) {
 				has = true
 			}
 		}
-		return has == (field == "tag"), true
+		return has == (field == "tag"), ok
 	}
 	ref, isParent := strings.CutSuffix(field, "_id")
-	if !isParent || !(parentFields[ref] || (ref == "site" && siteFieldKinds[kindKey])) {
-		return false, false
-	}
 	v, present := obj[ref]
-	if !present {
+	if !isParent || !present || !(parentFields[ref] || (ref == "site" && siteFieldKinds[kindKey])) {
 		return false, false
 	}
 	if v == nil {
-		return contains(values, "null"), true
+		return slices.Contains(values, "null"), true
 	}
-	return contains(values, strconv.Itoa(utils.GetIDFromObject(v))), true
-}
-
-func contains(values []string, v string) bool {
-	for _, x := range values {
-		if x == v {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, strconv.Itoa(utils.GetIDFromObject(v))), true
 }
 
 // staleKey names an identifying value; addresses by their host.
 func staleKey(field, value string) string {
-	if field == "address" {
-		if host, _, ok := hostOf(value); ok {
-			value = host
-		}
+	if host, _, ok := hostOf(value); ok && field == "address" {
+		value = host
 	}
 	return field + "=" + value
 }
@@ -228,7 +187,7 @@ func (s *Store) answer(app, endpoint string, filters map[string]interface{}) ([]
 		if !ok {
 			return nil, false
 		}
-		identity = identity || contains(identityFields, field)
+		identity = identity || slices.Contains(identityFields, field)
 		norm[field] = values
 	}
 	if ids, ok := norm["id"]; ok && len(norm) == 1 {
@@ -236,7 +195,7 @@ func (s *Store) answer(app, endpoint string, filters map[string]interface{}) ([]
 		for _, raw := range ids {
 			id, _ := strconv.Atoi(raw)
 			obj, ok := k.objs[id]
-			if !ok {
+			if !ok || k.dirty[id] {
 				return nil, false
 			}
 			out = append(out, obj)
@@ -274,7 +233,7 @@ func (k *storeKind) fromScope(kindKey, key string, norm map[string][]string, ide
 			return nil, false
 		}
 		presence = presence || part.presence
-		for _, field := range identityFields {
+		for field := range norm {
 			for _, v := range norm[field] {
 				if part.stale[staleKey(field, v)] {
 					return nil, false
@@ -282,29 +241,25 @@ func (k *storeKind) fromScope(kindKey, key string, norm map[string][]string, ide
 			}
 		}
 		for _, id := range part.ids {
-			obj, ok := k.objs[id]
-			if !ok {
-				// Written to since: its identifying values are stale, so
-				// only a lookup by another one is still answered.
-				if !identity {
-					return nil, false
-				}
-				continue
-			}
 			pass := true
 			for field, want := range norm {
 				if field == key {
 					continue
 				}
-				ok, known := decide(kindKey, obj, field, want)
+				ok, known := decide(kindKey, k.objs[id], field, want)
 				if !known {
 					return nil, false
 				}
 				pass = pass && ok
 			}
+			// A member written to since is NetBox's to say, where it may
+			// pass and where the lookup is not by an identifying value.
+			if part.dirty[id] && (pass || !identity) {
+				return nil, false
+			}
 			if pass && !seen[id] {
 				seen[id] = true
-				out = append(out, obj)
+				out = append(out, k.objs[id])
 			}
 		}
 	}
@@ -318,27 +273,20 @@ func (s *Store) put(app, endpoint, key string, values []string, objs []Object, p
 	kindKey := app + "/" + endpoint
 	parts := make(map[string]*storePart, len(values))
 	for _, v := range values {
-		parts[v] = &storePart{stale: map[string]bool{}, presence: presence}
+		parts[v] = &storePart{stale: map[string]bool{}, dirty: map[int]bool{}, presence: presence}
 	}
 	for _, obj := range objs {
-		id := utils.GetIDFromObject(obj)
-		if id == 0 {
-			return false
-		}
-		placed := false
+		id, placed := utils.GetIDFromObject(obj), false
 		for _, v := range values {
-			if len(values) > 1 {
-				if ok, known := decide(kindKey, obj, key, []string{v}); !known {
-					return false
-				} else if !ok {
-					continue
-				}
+			ok, known := decide(kindKey, obj, key, []string{v})
+			if len(values) > 1 && !known {
+				return false
 			}
-			parts[v].taken = append(parts[v].taken, obj)
-			parts[v].ids = append(parts[v].ids, id)
-			placed = true
+			if ok || len(values) == 1 {
+				parts[v].taken, parts[v].ids, placed = append(parts[v].taken, obj), append(parts[v].ids, id), true
+			}
 		}
-		if !placed {
+		if id == 0 || !placed {
 			return false
 		}
 	}
@@ -346,18 +294,23 @@ func (s *Store) put(app, endpoint, key string, values []string, objs []Object, p
 	defer s.mu.Unlock()
 	k := s.kind(kindKey)
 	for _, obj := range objs {
-		k.objs[utils.GetIDFromObject(obj)] = obj
+		id := utils.GetIDFromObject(obj)
+		k.objs[id] = obj
+		delete(k.dirty, id)
 	}
 	if k.scopes[key] == nil {
 		k.scopes[key] = map[string]*storePart{}
 	}
 	for v, part := range parts {
 		k.scopes[key][v] = part
+		for _, id := range part.ids {
+			k.in[id] = append(k.in[id], part)
+		}
 	}
 	return true
 }
 
-// covered reports whether a value of a scope is stored and not grown.
+// covered reports whether a value of a scope is stored as listed.
 func (s *Store) covered(app, endpoint, key, value string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -366,7 +319,7 @@ func (s *Store) covered(app, endpoint, key, value string) bool {
 		return false
 	}
 	part := k.scopes[key][value]
-	return part != nil && !part.grown
+	return part != nil && !part.grown && len(part.stale) == 0 && len(part.dirty) == 0
 }
 
 // keep adds objects a live lookup returned to the objects answered by ID.
@@ -377,29 +330,50 @@ func (s *Store) keep(app, endpoint string, objs []Object) {
 	for _, obj := range objs {
 		if id := utils.GetIDFromObject(obj); id != 0 {
 			k.objs[id] = obj
+			delete(k.dirty, id)
 		}
 	}
 }
 
-// forget drops one object: lookups of it and of the values it held go to
-// NetBox. Called with s.mu held.
-func (k *storeKind) forget(id int) {
-	if obj, ok := k.objs[id]; ok {
-		k.markStale(obj)
-		delete(k.objs, id)
+// touch marks an object the run writes to: a lookup that finds it goes to
+// NetBox until a listing returns it again. Called with s.mu held.
+func (k *storeKind) touch(id int) {
+	if _, ok := k.objs[id]; ok {
+		k.dirty[id] = true
+		for _, part := range k.in[id] {
+			part.dirty[id] = true
+		}
 	}
 }
 
-func (k *storeKind) markStale(payload map[string]interface{}) {
-	for _, field := range identityFields {
-		if v, ok := payload[field].(string); ok {
-			for _, scope := range k.scopes {
-				for _, part := range scope {
-					part.stale[staleKey(field, v)] = true
+// enter marks the parts an object holding obj's values may be in from now
+// on: they answer only lookups by an identifying value, and none by one in
+// names. Called with s.mu held.
+func (k *storeKind) enter(kindKey string, obj Object, names ...map[string]interface{}) {
+	for key, scope := range k.scopes {
+		for value, part := range scope {
+			if in, known := decide(kindKey, obj, key, []string{value}); key != "" && known && !in {
+				continue
+			}
+			part.grown = true
+			for _, n := range names {
+				for _, field := range identityFields {
+					if v, ok := n[field].(string); ok {
+						part.stale[staleKey(field, v)] = true
+					}
 				}
 			}
 		}
 	}
+}
+
+// refValue is what a field holds, for telling whether a write changes it.
+func refValue(v interface{}) string {
+	switch v.(type) {
+	case map[string]interface{}, int, float64:
+		return strconv.Itoa(utils.GetIDFromObject(v))
+	}
+	return fmt.Sprint(v)
 }
 
 // componentKinds are what installing a module adds to its device.
@@ -421,23 +395,41 @@ func (s *Store) wrote(method, path string, body interface{}) {
 	payload, _ := body.(map[string]interface{})
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	k := s.kinds[kindKey]
 	var old Object
-	if k != nil {
+	if k := s.kinds[kindKey]; k != nil {
 		old = k.objs[id]
-		if (payload == nil && body != nil) || (id == 0 && method != "POST") {
-			delete(s.kinds, kindKey) // a bulk write: nothing of it is known
-			k = nil
+		named := false
+		for _, field := range identityFields {
+			_, has := payload[field]
+			named = named || has
 		}
-	}
-	if k != nil {
-		k.markStale(payload)
-		k.forget(id)
-		if method != "DELETE" {
-			for _, scope := range k.scopes {
-				for _, part := range scope {
-					part.grown = true
+		switch {
+		case (payload == nil && body != nil) || (id == 0 && method != "POST"):
+			delete(s.kinds, kindKey) // a bulk write: nothing of it is known
+		case method == "POST" || (old == nil && method != "DELETE" && named):
+			k.enter(kindKey, payload, payload)
+		case old == nil && method != "DELETE":
+			// An object no listing returned, and nothing says where it goes.
+			delete(s.kinds, kindKey)
+		case old != nil:
+			k.touch(id)
+			merged := Object{}
+			for f, v := range old {
+				merged[f] = v
+			}
+			changed := false
+			for f, v := range payload {
+				placing := slices.Contains(identityFields, f)
+				for key := range k.scopes {
+					placing = placing || f == strings.TrimSuffix(key, "_id") || (key == "tag" && f == "tags")
 				}
+				changed = changed || (placing && refValue(v) != refValue(old[f]))
+				merged[f] = v
+			}
+			if changed && method != "DELETE" {
+				// Moved, renamed or retagged: it may enter a part under its
+				// old names or its new ones.
+				k.enter(kindKey, merged, old, payload)
 			}
 		}
 	}
@@ -448,12 +440,13 @@ func (s *Store) wrote(method, path string, body interface{}) {
 	}
 	switch kindKey {
 	case "dcim/modules":
+		// Installing a module adds the components of its type to the device.
 		device := utils.GetIDFromObject(payload["device"])
 		if device == 0 {
 			device = utils.GetIDFromObject(old["device"])
 		}
 		for _, c := range componentKinds {
-			s.dropParent(c, "device_id", device)
+			s.dropParent(c, device)
 		}
 	case "dcim/cables":
 		// Cabling changes the ports at both ends.
@@ -466,138 +459,94 @@ func (s *Store) wrote(method, path string, body interface{}) {
 			for _, end := range append(listItems(payload[side]), listItems(old[side])...) {
 				typ, _ := end["object_type"].(string)
 				if target, ok := contentTypeEndpoints[strings.ToLower(typ)]; ok && s.kinds[target] != nil {
-					s.kinds[target].forget(utils.GetIDFromObject(end["object_id"]))
+					s.kinds[target].touch(utils.GetIDFromObject(end["object_id"]))
 				}
 			}
 		}
 	case "dcim/device-bays":
+		// Installing a device into a bay changes the device.
 		if d := s.kinds["dcim/devices"]; d != nil {
-			d.forget(utils.GetIDFromObject(payload["installed_device"]))
-			d.forget(utils.GetIDFromObject(old["installed_device"]))
+			d.touch(utils.GetIDFromObject(payload["installed_device"]))
+			d.touch(utils.GetIDFromObject(old["installed_device"]))
 		}
 	}
 }
 
-// dropParent drops what the store holds of one parent's children; parent 0
-// drops the kind.
-func (s *Store) dropParent(kindKey, key string, parent int) {
+// dropParent drops the listing of one device's children of a kind, and every
+// listing of the kind not by device; device 0 drops the kind. Called with
+// s.mu held.
+func (s *Store) dropParent(kindKey string, device int) {
 	k := s.kinds[kindKey]
-	if k == nil {
-		return
-	}
-	if parent == 0 {
+	if k != nil && device == 0 {
 		delete(s.kinds, kindKey)
-		return
-	}
-	value := strconv.Itoa(parent)
-	for _, id := range append([]int(nil), k.scopes[key][value].idsOrNil()...) {
-		k.forget(id)
-	}
-	delete(k.scopes[key], value)
-	field := strings.TrimSuffix(key, "_id")
-	for id, obj := range k.objs {
-		if utils.GetIDFromObject(obj[field]) == parent {
-			k.forget(id)
+	} else if k != nil {
+		for key := range k.scopes {
+			if key != "device_id" {
+				delete(k.scopes, key)
+			}
 		}
+		delete(k.scopes["device_id"], strconv.Itoa(device))
 	}
-	for _, scope := range k.scopes {
-		for _, part := range scope {
-			part.grown = true
-		}
-	}
-}
-
-func (p *storePart) idsOrNil() []int {
-	if p == nil {
-		return nil
-	}
-	return p.ids
 }
 
 // dependentKinds are the kinds whose objects deleting an object of kindKey
 // may change or delete in turn, per the reference table: everything that
 // refers to it, and on.
 func dependentKinds(kindKey string) []string {
+	var targets func(ref reference, target string) bool
+	targets = func(ref reference, target string) bool {
+		hit := ref.target == target
+		for _, t := range contentTypeEndpoints {
+			hit = hit || (ref.typeField != "" && t == target)
+		}
+		for _, sub := range ref.items {
+			hit = hit || targets(sub, target)
+		}
+		return hit
+	}
 	seen := map[string]bool{kindKey: true}
 	queue := []string{kindKey}
-	var out []string
-	for len(queue) > 0 {
-		target := queue[0]
-		queue = queue[1:]
+	for i := 0; i < len(queue); i++ {
 		for consumer, fields := range referenceTable {
-			if seen[consumer] || !refersTo(fields, target) {
-				continue
-			}
-			seen[consumer] = true
-			out = append(out, consumer)
-			queue = append(queue, consumer)
-		}
-	}
-	return out
-}
-
-func refersTo(fields map[string]reference, target string) bool {
-	for _, ref := range fields {
-		if refTargets(ref, target) {
-			return true
-		}
-	}
-	return false
-}
-
-func refTargets(ref reference, target string) bool {
-	if ref.target == target {
-		return true
-	}
-	if ref.typeField != "" {
-		for _, t := range contentTypeEndpoints {
-			if t == target {
-				return true
+			for _, ref := range fields {
+				if !seen[consumer] && targets(ref, queue[i]) {
+					seen[consumer] = true
+					queue = append(queue, consumer)
+				}
 			}
 		}
 	}
-	for _, sub := range ref.items {
-		if refTargets(sub, target) {
-			return true
-		}
-	}
-	return false
+	return queue[1:]
 }
 
 // Load lists app/endpoint for every value of key, a chunk of values per
 // request (ListChunk), and stores each listing that returned every page as
-// a complete scope; key "" lists every object. Values already stored are not
-// listed again. A failed listing stores nothing: its lookups go to NetBox.
+// a complete scope; key "" lists every object. Values already stored, and IDs
+// below 1 (planned or new objects), are not listed. A failed listing stores
+// nothing: its lookups go to NetBox.
 func (c *NetBoxClient) Load(app, endpoint, key string, values ...interface{}) {
+	todo, seen := []string{}, map[string]bool{}
 	if key == "" {
-		if c.reads().covered(app, endpoint, "", "") {
-			return
-		}
-		objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), nil)
-		if err == nil && c.reads().put(app, endpoint, "", []string{""}, objs, false) {
-			return
-		}
-		c.logger.Debug("  → could not list every %s, looking them up one by one: %v", endpoint, err)
-		return
+		values = []interface{}{""}
 	}
-	var todo []string
-	seen := map[string]bool{}
 	for _, v := range values {
-		strs, ok := filterValues(v)
-		if !ok {
-			continue
-		}
+		strs, _ := filterValues(v)
 		for _, s := range strs {
-			if s != "0" && s != "" && !seen[s] && !c.reads().covered(app, endpoint, key, s) {
+			id, err := strconv.Atoi(s)
+			if (key == "" || (s != "" && (err != nil || id > 0))) && !seen[s] && !c.reads().covered(app, endpoint, key, s) {
 				seen[s] = true
 				todo = append(todo, s)
 			}
 		}
 	}
 	for _, chunk := range Chunks(todo) {
-		objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), map[string]interface{}{key: chunk})
+		var filters map[string]interface{}
+		if key != "" {
+			filters = map[string]interface{}{key: chunk}
+		}
+		objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), filters)
 		if err != nil || !c.reads().put(app, endpoint, key, chunk, objs, false) {
-			c.logger.Debug("  → could not list the %s of %d %s values at once, looking them up one by one: %v", endpoint, len(chunk), key, err)
+			c.logger.Debug("  → could not list the %s of %d %q values at once, looking them up one by one: %v", endpoint, len(chunk), key, err)
 		}
 	}
 }
@@ -605,17 +554,13 @@ func (c *NetBoxClient) Load(app, endpoint, key string, values ...interface{}) {
 // Listed returns the objects the listing of app/endpoint with key=value
 // returned, as NetBox returned them then; ok is false when it is not stored.
 func (c *NetBoxClient) Listed(app, endpoint, key string, value interface{}) ([]Object, bool) {
-	c.reads().mu.Lock()
-	defer c.reads().mu.Unlock()
-	k := c.reads().kinds[app+"/"+endpoint]
-	if k == nil {
-		return nil, false
+	s := c.reads()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if k := s.kinds[app+"/"+endpoint]; k != nil && k.scopes[key][fmt.Sprint(value)] != nil {
+		return k.scopes[key][fmt.Sprint(value)].taken, true
 	}
-	part := k.scopes[key][fmt.Sprint(value)]
-	if part == nil {
-		return nil, false
-	}
-	return part.taken, true
+	return nil, false
 }
 
 // ListChunk is how many values one listing names: they go into the URL.
@@ -642,10 +587,10 @@ type cacheLoad struct {
 	siteID         int
 }
 
-// loadAll fetches every load concurrently, at most cacheLoadConcurrency at a
-// time. If any fails, the error returned is that of the first failed load in
-// the order given, so a failing run reports the same error every time.
-func (s *Store) loadAll(loads []cacheLoad) []error {
+// loadAll fetches every load, at most cacheLoadConcurrency at a time, and
+// returns the error of the first failed load in the order given, so a
+// failing run reports the same error every time.
+func (s *Store) loadAll(loads []cacheLoad) error {
 	errs := make([]error, len(loads))
 	sem := make(chan struct{}, cacheLoadConcurrency)
 	var wg sync.WaitGroup
@@ -655,39 +600,36 @@ func (s *Store) loadAll(loads []cacheLoad) []error {
 		go func(i int, l cacheLoad) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			errs[i] = s.loadResource(l)
+			if err := s.loadResource(l); err != nil {
+				errs[i] = fmt.Errorf("failed to load %s: %w", l.resource, err)
+			}
 		}(i, l)
 	}
 	wg.Wait()
-	return errs
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
-// globalResources are the kinds LoadGlobal lists whole.
-var globalResources = map[string]string{
-	"device_types": "dcim/device-types", "module_types": "dcim/module-types", "roles": "dcim/device-roles",
-	"manufacturers": "dcim/manufacturers", "sites": "dcim/sites", "vrfs": "ipam/vrfs", "platforms": "dcim/platforms",
-	"tenant_groups": "tenancy/tenant-groups", "tenants": "tenancy/tenants",
-	"cluster_types": "virtualization/cluster-types", "cluster_groups": "virtualization/cluster-groups",
-	"clusters": "virtualization/clusters", "tags": "extras/tags",
+// globalResources are the kinds LoadGlobal lists whole, in the order their
+// errors are reported.
+var globalResources = []cacheLoad{
+	{resource: "cluster_groups", path: "virtualization/cluster-groups"},
+	{resource: "cluster_types", path: "virtualization/cluster-types"},
+	{resource: "clusters", path: "virtualization/clusters"},
+	{resource: "device_types", path: "dcim/device-types"}, {resource: "manufacturers", path: "dcim/manufacturers"},
+	{resource: "module_types", path: "dcim/module-types"}, {resource: "platforms", path: "dcim/platforms"},
+	{resource: "roles", path: "dcim/device-roles"}, {resource: "sites", path: "dcim/sites"},
+	{resource: "tags", path: "extras/tags"}, {resource: "tenant_groups", path: "tenancy/tenant-groups"},
+	{resource: "tenants", path: "tenancy/tenants"}, {resource: "vrfs", path: "ipam/vrfs"},
 }
 
 // LoadGlobal lists the global kinds whole.
 func (s *Store) LoadGlobal() error {
-	names := make([]string, 0, len(globalResources))
-	for resource := range globalResources {
-		names = append(names, resource)
-	}
-	sort.Strings(names)
-	loads := make([]cacheLoad, 0, len(names))
-	for _, resource := range names {
-		loads = append(loads, cacheLoad{resource: resource, path: globalResources[resource]})
-	}
-	for i, err := range s.loadAll(loads) {
-		if err != nil {
-			return fmt.Errorf("failed to load %s: %w", loads[i].resource, err)
-		}
-	}
-	return nil
+	return s.loadAll(globalResources)
 }
 
 // LoadSite lists the VLANs, racks and VLAN groups of a site, and the VLAN
@@ -695,8 +637,8 @@ func (s *Store) LoadGlobal() error {
 func (s *Store) LoadSite(siteSlug string) error {
 	siteID, ok := s.GetGlobalID("sites", siteSlug)
 	if !ok {
-		if err := s.loadResource(cacheLoad{resource: "sites", path: "dcim/sites"}); err != nil {
-			return fmt.Errorf("failed to load sites: %w", err)
+		if err := s.loadAll([]cacheLoad{{resource: "sites", path: "dcim/sites"}}); err != nil {
+			return err
 		}
 		if siteID, ok = s.GetGlobalID("sites", siteSlug); !ok {
 			return fmt.Errorf("site %s not found", siteSlug)
@@ -707,30 +649,25 @@ func (s *Store) LoadSite(siteSlug string) error {
 	if siteID == 0 {
 		return nil
 	}
-	loads := []cacheLoad{
-		{resource: "racks", path: "dcim/racks", filters: map[string]interface{}{"site_id": siteID}, siteID: siteID},
-		{resource: "vlan_groups", path: "ipam/vlan-groups", filters: map[string]interface{}{"site_id": siteID}, siteID: siteID},
-		{resource: "vlans", path: "ipam/vlans", filters: map[string]interface{}{"site_id": siteID}, siteID: siteID},
-		// Global VLAN groups under plain keys, the site's under composite ones.
-		{resource: "vlan_groups", path: "ipam/vlan-groups", filters: map[string]interface{}{"site_id": "null"}},
+	site := map[string]interface{}{"site_id": siteID}
+	if err := s.loadAll([]cacheLoad{
+		{resource: "racks", path: "dcim/racks", filters: site, siteID: siteID},
+		{resource: "vlan_groups", path: "ipam/vlan-groups", filters: site, siteID: siteID},
+		{resource: "vlans", path: "ipam/vlans", filters: site, siteID: siteID},
+	}); err != nil {
+		return err
 	}
-	errs := s.loadAll(loads)
-	for i, err := range errs[:len(errs)-1] {
-		if err != nil {
-			return fmt.Errorf("failed to load %s: %w", loads[i].resource, err)
-		}
-	}
-	if err := errs[len(errs)-1]; err != nil {
+	// Global VLAN groups under plain keys, the site's under composite ones.
+	if err := s.loadResource(cacheLoad{resource: "vlan_groups", path: "ipam/vlan-groups",
+		filters: map[string]interface{}{"site_id": "null"}}); err != nil {
 		s.client.logger.Warning("Failed to load global VLAN groups: %v", err)
 	}
 	return nil
 }
 
-// loadResource lists one resource and indexes its objects by slug, name (or
-// model, or label) and, for types, "<manufacturer slug>/<slugified model>".
-//
-// The listing is stored as a complete scope, so a lookup of these kinds by
-// slug, name or ID is answered from it.
+// loadResource lists one resource into the store, as a complete scope, and
+// indexes its objects by slug, name (or model, or label) and, for types,
+// "<manufacturer slug>/<slugified model>".
 func (s *Store) loadResource(l cacheLoad) error {
 	app, endpoint, _ := strings.Cut(l.path, "/")
 	key, value := "", ""
@@ -750,32 +687,28 @@ func (s *Store) loadResource(l cacheLoad) error {
 		s.names[l.resource] = make(map[string]int)
 	}
 	for _, obj := range objects {
-		id := utils.GetIDFromObject(obj)
-		if id == 0 {
-			continue
+		slug, _ := obj["slug"].(string)
+		name, _ := obj["name"].(string)
+		model, _ := obj["model"].(string)
+		label, _ := obj["label"].(string)
+		mfg, _ := obj["manufacturer"].(map[string]interface{})
+		mfgSlug, _ := mfg["slug"].(string)
+		ids := []string{slug, name}
+		if name == "" {
+			ids[1] = model
 		}
-		store := func(identifier string) {
-			if l.siteID > 0 {
-				identifier = fmt.Sprintf("site-%d:%s", l.siteID, identifier)
-			}
-			s.names[l.resource][identifier] = id
-		}
-		if slug, ok := obj["slug"].(string); ok {
-			store(slug)
-		}
-		if name, ok := obj["name"].(string); ok {
-			store(name)
-		} else if model, ok := obj["model"].(string); ok {
-			store(model)
-		} else if label, ok := obj["label"].(string); ok {
-			store(label)
+		if name == "" && model == "" {
+			ids[1] = label
 		}
 		// A module type has no slug, and two vendors can ship one model name.
-		if model, ok := obj["model"].(string); ok {
-			if mfg, ok := obj["manufacturer"].(map[string]interface{}); ok {
-				if mfgSlug, ok := mfg["slug"].(string); ok && mfgSlug != "" {
-					store(mfgSlug + "/" + utils.Slugify(model))
-				}
+		if model != "" && mfgSlug != "" {
+			ids = append(ids, mfgSlug+"/"+utils.Slugify(model))
+		}
+		for _, identifier := range ids {
+			if id := utils.GetIDFromObject(obj); id != 0 && identifier != "" && l.siteID > 0 {
+				s.names[l.resource][fmt.Sprintf("site-%d:%s", l.siteID, identifier)] = id
+			} else if id != 0 && identifier != "" {
+				s.names[l.resource][identifier] = id
 			}
 		}
 	}
@@ -812,13 +745,11 @@ func (s *Store) Unregister(resource string, identifiers ...string) {
 // RegisterSite is Register for a site-scoped object (GetSiteID). Callers pass
 // a real (non-zero) id.
 func (s *Store) RegisterSite(resource string, siteID, id int, identifiers ...string) {
-	keys := make([]string, 0, len(identifiers))
 	for _, identifier := range identifiers {
 		if identifier != "" {
-			keys = append(keys, fmt.Sprintf("site-%d:%s", siteID, identifier))
+			s.Register(resource, id, fmt.Sprintf("site-%d:%s", siteID, identifier))
 		}
 	}
-	s.Register(resource, id, keys...)
 }
 
 // GetGlobalID resolves a global resource by an identifier.
@@ -832,11 +763,8 @@ func (s *Store) GetGlobalID(resource, identifier string) (int, bool) {
 // GetSiteID resolves a site-scoped resource by an identifier, falling back to
 // a plain key.
 func (s *Store) GetSiteID(resource string, siteID int, identifier string) (int, bool) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if id, ok := s.names[resource][fmt.Sprintf("site-%d:%s", siteID, identifier)]; ok {
+	if id, ok := s.GetGlobalID(resource, fmt.Sprintf("site-%d:%s", siteID, identifier)); ok {
 		return id, true
 	}
-	id, ok := s.names[resource][identifier]
-	return id, ok
+	return s.GetGlobalID(resource, identifier)
 }

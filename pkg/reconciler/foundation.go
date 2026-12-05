@@ -362,12 +362,7 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 // lookupTenantGroupID resolves a tenant group slug to its ID with a live API
 // lookup, so groups created earlier in the same run are found.
 func (fr *FoundationReconciler) lookupTenantGroupID(slug string) (int, bool) {
-	groups, err := fr.client.Filter("tenancy", "tenant-groups", map[string]interface{}{"slug": slug})
-	if err != nil || len(groups) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(groups[0])
-	return id, id != 0
+	return lookupRef(fr.client, "", "tenancy", "tenant-groups", slug, "slug")
 }
 
 // ReconcileCustomFields reconciles custom field definitions. Custom fields are

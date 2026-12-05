@@ -92,6 +92,11 @@ func (dtr *DeviceTypeReconciler) reconcileComponentTemplates(owner templateOwner
 // ports resolve rear ports, and outlets power ports, through the same
 // snapshots.
 func (dtr *DeviceTypeReconciler) preloadTemplates(owner templateOwner, c componentTemplates) {
+	loadComponents(dtr.client, "dcim", owner.filter, []int{owner.id}, templateEndpoints(c)...)
+}
+
+// templateEndpoints are the template kinds a declaration uses.
+func templateEndpoints(c componentTemplates) []string {
 	var endpoints []string
 	add := func(endpoint string, n int) {
 		if n > 0 {
@@ -106,7 +111,20 @@ func (dtr *DeviceTypeReconciler) preloadTemplates(owner templateOwner, c compone
 	add("power-port-templates", len(c.PowerPorts)+len(c.PowerOutlets))
 	add("power-outlet-templates", len(c.PowerOutlets))
 	add("module-bay-templates", len(c.ModuleBays))
-	loadComponents(dtr.client, "dcim", owner.filter, []int{owner.id}, endpoints...)
+	return endpoints
+}
+
+// moduleTypeTemplates and deviceTypeTemplates: a type's templates.
+func moduleTypeTemplates(mt *models.ModuleType) componentTemplates {
+	return componentTemplates{Interfaces: mt.Interfaces, FrontPorts: mt.FrontPorts, RearPorts: mt.RearPorts,
+		ConsolePorts: mt.ConsolePorts, ConsoleServerPorts: mt.ConsoleServerPorts, PowerPorts: mt.PowerPorts,
+		PowerOutlets: mt.PowerOutlets, ModuleBays: mt.ModuleBays}
+}
+
+func deviceTypeTemplates(dt *models.DeviceType) componentTemplates {
+	return componentTemplates{Interfaces: dt.Interfaces, FrontPorts: dt.FrontPorts, RearPorts: dt.RearPorts,
+		ConsolePorts: dt.ConsolePorts, ConsoleServerPorts: dt.ConsoleServerPorts, PowerPorts: dt.PowerPorts,
+		PowerOutlets: dt.PowerOutlets, ModuleBays: dt.ModuleBays}
 }
 
 // componentTemplates is the set of templates shared by device types and module
@@ -179,6 +197,18 @@ func (dtr *DeviceTypeReconciler) ReconcileModuleTypes(moduleTypes []*models.Modu
 			dtr.client.Cache().Unregister("module_types", mt.Slug, mt.Model)
 		}
 	}
+
+	// The templates of the module types NetBox holds are listed together, a
+	// chunk of types per request; one created in this run on its own.
+	var ids []int
+	var endpoints [][]string
+	for _, mt := range moduleTypes {
+		key := utils.Slugify(mt.Manufacturer) + "/" + utils.Slugify(mt.Model)
+		if id, ok := dtr.client.Cache().GetGlobalID("module_types", key); ok {
+			ids, endpoints = append(ids, id), append(endpoints, templateEndpoints(moduleTypeTemplates(mt)))
+		}
+	}
+	loadParents(dtr.client, "dcim", "module_type_id", ids, endpoints)
 
 	// Everything recorded for a type (its templates) is recorded for it.
 	defer dtr.client.Recorder().SetSubject(nil)
@@ -267,16 +297,7 @@ func (dtr *DeviceTypeReconciler) ReconcileModuleTypes(moduleTypes []*models.Modu
 		// names may contain the literal "{module}" placeholder, which NetBox
 		// substitutes with the bay position when the module is installed, so
 		// they are sent through unchanged.
-		if err := dtr.reconcileComponentTemplates(moduleTypeOwner(mtID), componentTemplates{
-			Interfaces:         mt.Interfaces,
-			FrontPorts:         mt.FrontPorts,
-			RearPorts:          mt.RearPorts,
-			ConsolePorts:       mt.ConsolePorts,
-			ConsoleServerPorts: mt.ConsoleServerPorts,
-			PowerPorts:         mt.PowerPorts,
-			PowerOutlets:       mt.PowerOutlets,
-			ModuleBays:         mt.ModuleBays,
-		}, mt.Model); err != nil {
+		if err := dtr.reconcileComponentTemplates(moduleTypeOwner(mtID), moduleTypeTemplates(mt), mt.Model); err != nil {
 			return err
 		}
 	}
@@ -291,9 +312,21 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 	// Everything recorded for a type (its templates) is recorded for it.
 	defer dtr.client.Recorder().SetSubject(nil)
 	declared := declaredKeys{}
+	// The templates of the device types NetBox holds are listed together, a
+	// chunk of types per request; one created in this run on its own.
+	var ids []int
+	var endpoints [][]string
 	for _, dt := range deviceTypes {
 		declared.add(dt.Model, dt.Slug, renamedSlug(dt.RenameFrom))
+		if id, ok := dtr.client.Cache().GetGlobalID("device_types", dt.Slug); ok {
+			e := templateEndpoints(deviceTypeTemplates(dt))
+			if len(dt.DeviceBays) > 0 {
+				e = append(e, "device-bay-templates")
+			}
+			ids, endpoints = append(ids, id), append(endpoints, e)
+		}
 	}
+	loadParents(dtr.client, "dcim", "device_type_id", ids, endpoints)
 	for _, dt := range deviceTypes {
 		dtr.client.Recorder().SetSubject(dt)
 		mfgID, err := ensureManufacturer(dtr.client, dt.Manufacturer)
@@ -367,16 +400,7 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 		}
 
 		owner := deviceTypeOwner(dtID)
-		if err := dtr.reconcileComponentTemplates(owner, componentTemplates{
-			Interfaces:         dt.Interfaces,
-			FrontPorts:         dt.FrontPorts,
-			RearPorts:          dt.RearPorts,
-			ConsolePorts:       dt.ConsolePorts,
-			ConsoleServerPorts: dt.ConsoleServerPorts,
-			PowerPorts:         dt.PowerPorts,
-			PowerOutlets:       dt.PowerOutlets,
-			ModuleBays:         dt.ModuleBays,
-		}, dt.Model); err != nil {
+		if err := dtr.reconcileComponentTemplates(owner, deviceTypeTemplates(dt), dt.Model); err != nil {
 			return err
 		}
 

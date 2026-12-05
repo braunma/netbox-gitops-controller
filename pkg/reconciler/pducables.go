@@ -91,27 +91,28 @@ func (dr *DeviceReconciler) planPDUCables() error {
 	for _, id := range dr.reconciledIDs() {
 		// Only where the ports were listed with everyone else's: this is
 		// tidying up, not worth a request per device.
-		if dr.noPowerWish[id] && dr.power.portsLoaded[id] {
+		if ports, ok := dr.client.Listed("dcim", "power-ports", "device_id", id); ok && dr.noPowerWish[id] {
 			unwished = append(unwished, id)
-			note(dr.power.ports[id])
+			note(ports)
 		}
 	}
 	for _, wish := range dr.pduWishes {
 		if wish.deviceID == 0 {
 			continue
 		}
-		ports, err := dr.powerPortsOf(wish.deviceID)
+		ports, err := dr.componentsOf("power-ports", wish.deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to list the power ports of %s: %w", wish.device.Name, err)
 		}
 		note(ports)
 	}
-	dr.loadCables(cableIDs)
+	dr.client.Load("dcim", "cables", "id", cableIDs)
 
 	// What is no longer declared.
 	freed := map[int]bool{}
 	for _, deviceID := range unwished {
-		for _, port := range sortedPorts(dr.power.ports[deviceID]) {
+		ports, _ := dr.client.Listed("dcim", "power-ports", "device_id", deviceID)
+		for _, port := range sortedPorts(ports) {
 			cableID := utils.GetIDFromObject(port["cable"])
 			peers, _ := port["link_peers"].([]interface{})
 			if cableID == 0 || len(peers) == 0 {
@@ -149,7 +150,7 @@ func (dr *DeviceReconciler) planPDUCables() error {
 			dr.logger.DryRun("CREATE", "Power cables: %s to PDUs %s", device.Name, strings.Join(device.Power.PDUs, ", "))
 			continue
 		}
-		ports, err := dr.powerPortsOf(wish.deviceID)
+		ports, err := dr.componentsOf("power-ports", wish.deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to list the power ports of %s: %w", device.Name, err)
 		}
@@ -249,7 +250,7 @@ func (dr *DeviceReconciler) planPDUCables() error {
 		if _, ok := outlets[cand.plan.pduID]; ok {
 			continue
 		}
-		list, err := dr.powerOutletsOf(cand.plan.pduID)
+		list, err := dr.componentsOf("power-outlets", cand.plan.pduID)
 		if err != nil {
 			return fmt.Errorf("failed to list the outlets of PDU %s: %w", cand.plan.pdu, err)
 		}

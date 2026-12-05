@@ -213,9 +213,8 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		ids = append(ids, id)
 	}
 	sort.Ints(ids)
-	var managed, all []client.Object
+	var managed []client.Object
 	for _, id := range ids {
-		all = append(all, read[id])
 		if c.HasManagedTag(read[id]) {
 			managed = append(managed, read[id])
 		}

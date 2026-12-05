@@ -229,8 +229,7 @@ func (cr *CableReconciler) LoadCables(deviceIDs []int) {
 		}
 	}
 	sort.Ints(todo)
-	for start := 0; start < len(todo); start += powerChunk {
-		chunk := todo[start:min(start+powerChunk, len(todo))]
+	for _, chunk := range client.Chunks(todo) {
 		cables, err := cr.client.Filter("dcim", "cables", map[string]interface{}{"device_id": chunk})
 		if err != nil {
 			cr.logger.Debug("  → could not list the cables of %d devices at once, reading them port by port: %v", len(chunk), err)

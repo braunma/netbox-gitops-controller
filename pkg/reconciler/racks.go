@@ -154,16 +154,14 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		return out, nil
 	}
 	sort.Ints(ids)
+	fr.client.Load("dcim", "power-feeds", "rack_id", ids)
 	byRack := map[int][]client.Object{}
-	for _, chunk := range client.Chunks(ids) {
-		objs, err := fr.client.Filter("dcim", "power-feeds", map[string]interface{}{"rack_id": chunk})
+	for _, id := range ids {
+		objs, err := fr.client.Filter("dcim", "power-feeds", map[string]interface{}{"rack_id": id})
 		if err != nil {
-			return nil, fmt.Errorf("failed to list the power feeds of %d racks: %w", len(chunk), err)
+			return nil, fmt.Errorf("failed to list the power feeds of rack %d: %w", id, err)
 		}
-		for _, obj := range objs {
-			rackID := utils.GetIDFromObject(obj["rack"])
-			byRack[rackID] = append(byRack[rackID], obj)
-		}
+		byRack[id] = objs
 	}
 
 	// One match over every declared feed, keyed by rack ID and name.

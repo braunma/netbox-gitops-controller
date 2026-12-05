@@ -304,20 +304,31 @@ type reference struct {
 // warns, marks the consuming endpoint's reconcile incomplete, and returns
 // ok=false so the caller skips the object instead of failing the run.
 func resolveRef(c *client.NetBoxClient, ref reference) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID(ref.cacheKind, ref.value); ok {
+	if id, ok := lookupRef(c, ref.cacheKind, ref.app, ref.endpoint, ref.value, "slug", "name"); ok {
 		return id, true
-	}
-	objs, err := c.Filter(ref.app, ref.endpoint, map[string]interface{}{"slug": ref.value})
-	if err != nil || len(objs) == 0 {
-		objs, err = c.Filter(ref.app, ref.endpoint, map[string]interface{}{"name": ref.value})
-	}
-	if err == nil && len(objs) > 0 {
-		if id := utils.GetIDFromObject(objs[0]); id != 0 {
-			return id, true
-		}
 	}
 	c.Logger().Warning("%s %s not found for %s %s, skipping", ref.kind, ref.value, ref.forKind, ref.forName)
 	c.MarkReconcileIncomplete(ref.consumerApp, ref.consumerEndpoint)
+	return 0, false
+}
+
+// lookupRef resolves value among the objects of app/endpoint: from the run's
+// reference names (cacheKind, none for ""), else by each of fields in turn,
+// from the read store or NetBox. A hit found by a field is registered under
+// value.
+func lookupRef(c *client.NetBoxClient, cacheKind, app, endpoint, value string, fields ...string) (int, bool) {
+	if id, ok := c.Cache().GetGlobalID(cacheKind, value); ok && cacheKind != "" {
+		return id, true
+	}
+	for _, field := range fields {
+		objs, err := c.Filter(app, endpoint, map[string]interface{}{field: value})
+		if id := 0; err == nil && len(objs) > 0 {
+			if id = utils.GetIDFromObject(objs[0]); id != 0 && cacheKind != "" {
+				c.Cache().Register(cacheKind, id, value)
+			}
+			return id, id != 0
+		}
+	}
 	return 0, false
 }
 
@@ -381,19 +392,7 @@ func setPlatform(c *client.NetBoxClient, payload map[string]interface{}, platfor
 	if platform == "" {
 		return
 	}
-	id, ok := c.Cache().GetGlobalID("platforms", platform)
-	if !ok {
-		for _, field := range []string{"slug", "name"} {
-			objs, err := c.Filter("dcim", "platforms", map[string]interface{}{field: platform})
-			if err == nil && len(objs) > 0 {
-				if id = utils.GetIDFromObject(objs[0]); id != 0 {
-					c.Cache().Register("platforms", id, platform)
-					ok = true
-					break
-				}
-			}
-		}
-	}
+	id, ok := lookupRef(c, "platforms", "dcim", "platforms", platform, "slug", "name")
 	if !ok {
 		c.Logger().Warning("Platform %s not found for %s %s, leaving unset (define it in definitions/platforms)", platform, forKind, forName)
 		return
@@ -409,18 +408,7 @@ func setPlatform(c *client.NetBoxClient, payload map[string]interface{}, platfor
 // (which holds the clusters registered earlier in this run, with ID 0 for
 // one only planned in --dry-run), else live.
 func lookupClusterID(c *client.NetBoxClient, name string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("clusters", name); ok {
-		return id, true
-	}
-	objs, err := c.Filter("virtualization", "clusters", map[string]interface{}{"name": name})
-	if err != nil || len(objs) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(objs[0])
-	if id != 0 {
-		c.Cache().Register("clusters", id, name)
-	}
-	return id, id != 0
+	return lookupRef(c, "clusters", "virtualization", "clusters", name, "name")
 }
 
 // lookupClusterSiteID returns the site NetBox holds a cluster at, or 0 for a
@@ -438,19 +426,7 @@ func lookupClusterSiteID(c *client.NetBoxClient, name string) int {
 // slug and by name. ok is true for a tenant only planned in this --dry-run,
 // with ID 0.
 func resolveTenant(c *client.NetBoxClient, tenant string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("tenants", tenant); ok {
-		return id, true
-	}
-	for _, field := range []string{"slug", "name"} {
-		objs, err := c.Filter("tenancy", "tenants", map[string]interface{}{field: tenant})
-		if err == nil && len(objs) > 0 {
-			if id := utils.GetIDFromObject(objs[0]); id != 0 {
-				c.Cache().Register("tenants", id, tenant)
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	return lookupRef(c, "tenants", "tenancy", "tenants", tenant, "slug", "name")
 }
 
 // setTags resolves an object's declared tags into its payload as tag IDs. A tag
@@ -498,17 +474,5 @@ func setTags(c *client.NetBoxClient, payload map[string]interface{}, slugs []str
 // resolveTag looks a tag up in the run's reference cache, then live by slug and
 // by name. ok is true for a tag only planned in this --dry-run, with ID 0.
 func resolveTag(c *client.NetBoxClient, slug string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("tags", slug); ok {
-		return id, true
-	}
-	for _, field := range []string{"slug", "name"} {
-		objs, err := c.Filter("extras", "tags", map[string]interface{}{field: slug})
-		if err == nil && len(objs) > 0 {
-			if id := utils.GetIDFromObject(objs[0]); id != 0 {
-				c.Cache().Register("tags", id, slug)
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	return lookupRef(c, "tags", "extras", "tags", slug, "slug", "name")
 }
