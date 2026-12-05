@@ -17,9 +17,9 @@ import (
 // address; mask and assignment are attributes. An address whose VRF changed
 // is the managed one of its host in another VRF on the same device or VM (on
 // no interface for one on none). On an interface without a VRF it is the one
-// managed address of its host in any VRF. Addresses are read per host or
-// from the preloaded routing tables. One whose VRF does not resolve is
-// skipped and its endpoint not pruned.
+// managed address of its host in any VRF. Addresses are read by host, in
+// every VRF. One whose VRF does not resolve is skipped and its endpoint not
+// pruned.
 
 // ifaceAddresses is the addresses of one interface of a device or VM.
 type ifaceAddresses struct {
@@ -166,35 +166,29 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		m.key = table + "/" + m.host
 	}
 
-	// Read the preloaded routing table when it holds the address under its
-	// key, else the host in every VRF, once per host.
+	// Read every host in every VRF, once per host: one by one for a few
+	// hosts, listed in chunks of hosts (client.Load) from
+	// addressPreloadMinimum hosts on.
 	byHost := make(map[string][]client.Object)
+	var hosts []string
+	for _, m := range p.matches {
+		if _, dup := byHost[m.host]; !m.skip && !dup {
+			byHost[m.host], hosts = nil, append(hosts, m.host)
+		}
+	}
+	if len(hosts) >= addressPreloadMinimum {
+		c.Load("ipam", "ip-addresses", "address", hosts)
+	}
+	clear(byHost)
 	found := make([][]client.Object, len(decls))
 	read := make(map[int]client.Object)
-	for i, d := range decls {
-		m := p.matches[i]
+	for i, m := range p.matches {
 		if m.skip {
 			continue
 		}
-		var table interface{}
-		switch {
-		case m.hasVRF:
-			table = m.vrfID
-		case !d.anyVRF:
-			table = "null"
-		}
-		hit := false
-		if objs, ok := c.Listed("ipam", "ip-addresses", "vrf_id", table); ok && table != nil && table != 0 {
-			for _, obj := range objs {
-				if ipObjectHost(obj) == m.host {
-					found[i] = append(found[i], obj)
-					hit = hit || (c.HasManagedTag(obj) && ipObjectKey(obj) == m.key)
-				}
-			}
-		}
-		if objs, ok := byHost[m.host]; !hit && ok {
+		if objs, ok := byHost[m.host]; ok {
 			found[i] = objs
-		} else if !hit {
+		} else {
 			objs, err := c.Filter("ipam", "ip-addresses", map[string]interface{}{"address": m.host})
 			if err != nil {
 				return nil, fmt.Errorf("failed to look up IP address %s: %w", m.host, err)

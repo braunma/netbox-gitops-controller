@@ -493,26 +493,11 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 
 	// A run over many devices looks each of them up by name several times
 	// (itself, as a parent, as a cable or power peer) and each interface
-	// address once. List the devices and the routing tables once instead; a
-	// change-based sync with a few devices in scope keeps the single lookups.
+	// address once. List the devices once instead (the addresses by host, in
+	// matchIPAddresses); a change-based sync with a few devices in scope
+	// keeps the single lookups.
 	if len(devices) >= devicePreloadMinimum {
 		dr.client.Load("dcim", "devices", "")
-	}
-	declared := make(map[string]int)
-	for _, device := range devices {
-		for _, iface := range device.Interfaces {
-			for _, ip := range iface.Addresses() {
-				declared[ip.VRF]++
-			}
-		}
-	}
-	for vrf, count := range declared {
-		if vrf == "" || count < addressPreloadMinimum {
-			continue
-		}
-		if vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", vrf); ok {
-			dr.client.Load("ipam", "ip-addresses", "vrf_id", vrfID)
-		}
 	}
 
 	// Every declared device is paired with the NetBox device it is before

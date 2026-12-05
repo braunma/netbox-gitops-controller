@@ -315,8 +315,9 @@ func TestReconcileIPAddressesListsEachTableOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.requireMutationCount(t, 0)
-		// The dry run reads the tables the run before listed from the store.
-		want := 2
+		// The dry run reads the tables the run before listed from the store;
+		// the 40 hosts of both tables are one host chunk.
+		want := 1
 		if dryRun {
 			want = 0
 		}

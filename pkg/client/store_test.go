@@ -83,7 +83,8 @@ func (cs *storeServer) handle(w http.ResponseWriter, r *http.Request) {
 		for _, obj := range cs.objects {
 			name, _ := obj["name"].(string)
 			address, _ := obj["address"].(string)
-			if any("device_id", ref(obj, "device")) && any("name", name) && any("address", address) &&
+			host, _, _ := hostOf(address)
+			if any("device_id", ref(obj, "device")) && any("name", name) && (any("address", address) || any("address", host)) &&
 				any("site_id", ref(obj, "site")) && any("id", ref(obj, "id")) {
 				results = append(results, obj)
 			}
@@ -524,4 +525,74 @@ func TestStoreLoadListsInChunks(t *testing.T) {
 	if got := cs.lists[3]; !strings.Contains(got, "device_id=5") || strings.Count(got, "device_id=") != 1 {
 		t.Errorf("relisting = %s, want device 5 alone", got)
 	}
+}
+
+func ipAddr(id int, address string, vrf int) Object {
+	obj := Object{"id": float64(id), "address": address, "vrf": nil}
+	if vrf != 0 {
+		obj["vrf"] = map[string]interface{}{"id": float64(vrf)}
+	}
+	return obj
+}
+
+// A chunk of hosts is a complete scope for the lookup of a host in every
+// VRF: two addresses of one host in different VRFs are both in it, and a
+// listed host without an address is absent.
+func TestStoreAnswersAddressesByHost(t *testing.T) {
+	cs, c := newStoreServer(t, ipAddr(1, "10.0.0.1/24", 0), ipAddr(2, "10.0.0.1/24", 5), ipAddr(3, "10.0.0.2/32", 0))
+	c.Load("ipam", "ip-addresses", "address", []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"})
+	cs.requireLists(t, 1, "one host chunk")
+	for host, want := range map[string]int{"10.0.0.1": 2, "10.0.0.2": 1, "10.0.0.3": 0} {
+		if got := find(t, c, "ip-addresses", map[string]interface{}{"address": host}); len(got) != want {
+			t.Errorf("host %s = %v, want %d address(es)", host, got, want)
+		}
+	}
+	cs.requireLists(t, 1, "hosts answered from the chunk")
+	find(t, c, "ip-addresses", map[string]interface{}{"address": "10.0.0.4"})
+	cs.requireLists(t, 2, "a host not listed is looked up")
+}
+
+// A host chunk whose listing failed, or lost a page, stores nothing: its
+// hosts are looked up one by one.
+func TestStoreFailedHostChunkFallsBack(t *testing.T) {
+	cs, c := newStoreServer(t, ipAddr(1, "10.0.0.1/24", 0), ipAddr(2, "10.0.0.2/24", 0))
+	cs.pageSize, cs.failPage = 1, 2
+	c.Load("ipam", "ip-addresses", "address", []string{"10.0.0.1", "10.0.0.2"})
+	cs.requireLists(t, 2, "first page, failed second page")
+	cs.failPage = 0
+	if got := find(t, c, "ip-addresses", map[string]interface{}{"address": "10.0.0.2"}); len(got) != 1 {
+		t.Errorf("host after a cut listing = %v, want its address", got)
+	}
+	cs.requireLists(t, 3, "a host of a cut chunk is looked up")
+	cs.failGET = true
+	c.Load("ipam", "ip-addresses", "address", []string{"10.0.0.5", "10.0.0.6"})
+	cs.failGET = false
+	find(t, c, "ip-addresses", map[string]interface{}{"address": "10.0.0.5"})
+	cs.requireLists(t, 5, "a host of a failed chunk is looked up")
+}
+
+// An address given another host leaves its old host and enters the new one,
+// an address given another VRF is read again: both go to NetBox, the
+// untouched host stays answered.
+func TestStoreAddressWritesKeepHostScopesTrue(t *testing.T) {
+	cs, c := newStoreServer(t, ipAddr(1, "10.0.0.1/24", 0), ipAddr(2, "10.0.0.2/24", 0))
+	c.Load("ipam", "ip-addresses", "address", []string{"10.0.0.1", "10.0.0.2", "10.0.0.3"})
+	if err := c.Update("ipam", "ip-addresses", 1, map[string]interface{}{"address": "10.0.0.3/24"}); err != nil {
+		t.Fatal(err)
+	}
+	listed, _ := cs.counts()
+	for host, want := range map[string]int{"10.0.0.1": 0, "10.0.0.3": 1, "10.0.0.2": 1} {
+		if got := find(t, c, "ip-addresses", map[string]interface{}{"address": host}); len(got) != want {
+			t.Errorf("host %s after the move = %v, want %d address(es)", host, got, want)
+		}
+	}
+	cs.requireLists(t, listed+2, "the old and the new host are looked up, the other one is not")
+	if err := c.Update("ipam", "ip-addresses", 2, map[string]interface{}{"vrf": 5}); err != nil {
+		t.Fatal(err)
+	}
+	got := find(t, c, "ip-addresses", map[string]interface{}{"address": "10.0.0.2"})
+	if len(got) != 1 || ref(got[0], "vrf") != "5" {
+		t.Errorf("host after the VRF change = %v, want it in VRF 5", got)
+	}
+	cs.requireLists(t, listed+3, "an address in another VRF is read again")
 }
