@@ -362,3 +362,35 @@ No pin went up. Commits 2 and 3 changed no test. They add
   of both datasets are for the architect's run.
 
 ## Review
+
+Sent back on 0338fa8 for open question 2: the per-host address lookups (907
+of the remaining requests on the large dataset) were left, so the order could
+not reach ≤ 600 requests. Decided: list addresses in chunks of hosts (the
+multi-valued `address` filter matches a host in every VRF, the same question
+the single lookup asks); one by one below `addressPreloadMinimum`. Line
+budget: 44,915 accepted for steps 1–3, step 4 not to add; the cable index
+stays. Done in c47dfa4.
+
+**Approved on 1b59d98 (merge of a308d3e).** Merge gate green (coverage
+76.6 %), 44,871 lines (−262; the original budget of 44,833 missed by 38,
+accepted: the rest would have meant moving the cable index at a request
+risk). Deleted client tests checked: each case of `components_test.go` and
+`address_snapshot_test.go` (exact names, miss to NetBox, failed listing,
+planned parent, rename, delete, failed write, by-ID until written) has a
+counterpart in `store_test.go`; no other assertion changed.
+Against a real NetBox: all eight `make e2e` suites, `tests/e2e/drift.sh`,
+`make bench` on both datasets.
+
+| run | small, 5e740dd | small, 15c | large, 5e740dd | large, 15c |
+|---|---:|---:|---:|---:|
+| initial | 673 / 87.9 s | 550 / 86.2 s | 12,693 / 2,390.6 s | 10,824 / 2,443.9 s |
+| converged full | 206 / 23.2 s | **81 / 8.6 s** | 2,601 / 395.6 s | **135 / 34.4 s** |
+| converged dry run | 204 | 79 | 2,599 | 133 |
+| change-based | 35 / 3.2 s | 33 / 3.0 s | 33 / 3.7 s | 31 / 3.7 s |
+| one change, full | 207 | 82 | 2,602 | 136 |
+
+Every row makes fewer requests. The large initial run took 2.2 % longer
+with 1,869 fewer requests, inside the ~5 % noise of step 06. The required
+≤ 600 requests on the large converged run is met with 135; the remaining
+requests are chunked listings (19 for addresses, 8 per component kind) and
+per-site listings.

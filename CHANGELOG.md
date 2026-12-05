@@ -348,6 +348,14 @@ are about to run before applying a sync with pruning enabled.
   panels, module bays and parents were not followed). A full, unrestricted
   sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
   addresses and racks in one info line each.
+- **A full sync reads in bulk.** Interfaces, ports, module bays, modules,
+  device bays, templates and IP addresses are listed for up to 50 devices,
+  types or hosts per request instead of one request per object, and
+  roles, types, clusters and other global kinds answer lookups from the one
+  listing of them. On a test dataset of 397 devices a converged full run
+  makes 135 requests in 34 s instead of 2,601 in 396 s. What a listing did
+  not read completely is still looked up in NetBox, so a failed or partial
+  listing never makes an existing object look missing.
 - **BREAKING: `--prune` deletes only what a commit removed (D13).** An
   undeclared `gitops` object is deleted only when the YAML that declared it
   was removed by a commit since the last pruning run (`pruned=` in the sync
