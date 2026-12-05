@@ -201,7 +201,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			feedsByRack[rackID] = feeds
 		}
 
-		ports, err := dr.powerPortsOf(wish.deviceID)
+		ports, err := dr.componentsOf("power-ports", wish.deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to list the power ports of %s: %w", device.Name, err)
 		}

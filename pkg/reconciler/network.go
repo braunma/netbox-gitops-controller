@@ -565,29 +565,8 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 // without (see matchIPAddresses). Its assignment is never touched, so an
 // address NetBox has on an interface keeps it; the lint rejects declaring
 // one address both here and on an interface.
-//
-// Finding each address costs a request of its own, which for a thousand
-// addresses is most of a run that changes nothing. So a routing table with
-// addressPreloadMinimum or more declared addresses is listed once up front and
-// the match reads it from that list (see client.PreloadAddresses).
 func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress) error {
 	nr.logger.Info("Reconciling %d IP addresses...", len(addresses))
-
-	declared := make(map[string]int)
-	for _, a := range addresses {
-		declared[a.VRF]++
-	}
-	for _, a := range addresses {
-		if declared[a.VRF] < addressPreloadMinimum {
-			continue
-		}
-		declared[a.VRF] = 0
-		if a.VRF == "" {
-			defer nr.client.PreloadAddresses("null")()
-		} else if vrfID, ok := nr.client.Cache().GetGlobalID("vrfs", a.VRF); ok {
-			defer nr.client.PreloadAddresses(vrfID)()
-		}
-	}
 
 	// Every declared address is paired with the NetBox address it is before
 	// the first one is written.
@@ -599,7 +578,6 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 	if err != nil {
 		return err
 	}
-	defer phase.done()
 
 	for i, a := range addresses {
 		m := phase.matches[i]
@@ -634,11 +612,9 @@ func (nr *NetworkReconciler) ReconcileIPAddresses(addresses []*models.IPAddress)
 	return nil
 }
 
-// addressPreloadMinimum is how many addresses a routing table must declare
-// before its addresses are listed in one go. Listing costs one request per
-// page of the whole table, however few of its addresses are declared, so below
-// this the single lookups are cheaper — the case of a change-based sync that
-// has a handful of addresses in scope.
+// addressPreloadMinimum is how many hosts a phase must declare before they
+// are listed in chunks of hosts rather than looked up one by one, which
+// keeps a change-based sync with a handful of addresses as it was.
 const addressPreloadMinimum = 10
 
 // scopeToVRF ties a range to the routing table it is declared

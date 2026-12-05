@@ -261,10 +261,11 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 		}
 
 		// NetBox matches an address filter without a mask against the host
-		// part of an address, whatever its mask.
+		// part of an address, whatever its mask; a repeated filter
+		// (address=a&address=b) matches any of its hosts.
 		if k == "address" && !strings.Contains(want, "/") {
 			got, _ := obj["address"].(string)
-			if rangeAddr(got) != rangeAddr(want) {
+			if !slices.ContainsFunc(vals, func(v string) bool { return rangeAddr(got) == rangeAddr(v) }) {
 				return false
 			}
 			continue

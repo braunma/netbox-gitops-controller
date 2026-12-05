@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -26,7 +27,9 @@ type NetBoxClient struct {
 	baseURL    string
 	token      string
 	httpClient *http.Client
-	cache      *CacheManager
+	// store is the run's one read store (D10); see reads.
+	store      *Store
+	storeOnce  sync.Once
 	tagManager *TagManager
 	logger     *utils.Logger
 	recorder   *ChangeRecorder
@@ -47,8 +50,6 @@ type NetBoxClient struct {
 	// schemas memoises the OPTIONS response of each endpoint, so live
 	// validation asks the server what it accepts once rather than per object.
 	schemas schemaCache
-	// components holds the per-parent snapshots PreloadComponents takes.
-	components componentIndex
 	// pageSize is the limit sent with every list request.
 	pageSize int
 	// stateTagID is the ID of the sync state tag once ReadSyncState or a
@@ -108,7 +109,6 @@ func NewClient(baseURL, token string, dryRun bool) (*NetBoxClient, error) {
 		pageSize:   pageSize,
 	}
 
-	client.cache = NewCacheManager(client)
 	client.tagManager = NewTagManager(client)
 
 	// Ensure managed tag exists
@@ -320,15 +320,13 @@ func (c *NetBoxClient) Request(method, path string, body interface{}) (Object, e
 		return nil, fmt.Errorf("refusing %s %s: this run only reads NetBox", method, path)
 	}
 
-	statusCode, respBody, err := c.doWithRetry(method, requestURL, jsonBody)
-
-	// A write to an object's detail path may have changed or removed it --
-	// even when it failed, a timeout leaves that unknown -- so a component
-	// snapshot must not answer for it any more. Forgetting is always safe: it
-	// only sends the next lookup of the object to NetBox.
-	if method != "GET" && method != "POST" && method != "OPTIONS" {
-		c.components.forgetPath(path)
+	// Before the request: whether a write succeeds, fails or times out, what
+	// the store holds of what it touches can no longer be trusted.
+	if method != "GET" && method != "OPTIONS" {
+		c.reads().wrote(method, path, body)
 	}
+
+	statusCode, respBody, err := c.doWithRetry(method, requestURL, jsonBody)
 
 	if err != nil {
 		return nil, err
@@ -429,10 +427,31 @@ func (c *NetBoxClient) Get(app, endpoint string, id int) (Object, error) {
 	return c.Request("GET", path, nil)
 }
 
-// Filter retrieves objects matching the given filters
+// Filter retrieves objects matching the given filters: from the read store
+// when a complete listing there decides the filter, else from NetBox.
 func (c *NetBoxClient) Filter(app, endpoint string, filters map[string]interface{}) ([]Object, error) {
-	path := fmt.Sprintf("/api/%s/%s/", app, endpoint)
-	return c.List(path, filters)
+	if objs, ok := c.reads().answer(app, endpoint, filters); ok {
+		return objs, nil
+	}
+	return c.filterLive(app, endpoint, filters)
+}
+
+// filterLive asks NetBox, never the store: for the reads whose answer must
+// be NetBox's as it is now (rename_from checks, prune). What it returns is
+// kept to answer lookups by ID.
+func (c *NetBoxClient) filterLive(app, endpoint string, filters map[string]interface{}) ([]Object, error) {
+	objs, err := c.List(fmt.Sprintf("/api/%s/%s/", app, endpoint), filters)
+	if err == nil {
+		c.reads().keep(app, endpoint, objs)
+	}
+	return objs, err
+}
+
+// reads returns the read store, creating it on first use so that directly
+// constructed clients (e.g. in tests) work without extra setup.
+func (c *NetBoxClient) reads() *Store {
+	c.storeOnce.Do(func() { c.store = newStore(c) })
+	return c.store
 }
 
 // Create creates a new object. The created object is recorded as declared
@@ -454,11 +473,7 @@ func (c *NetBoxClient) Create(app, endpoint string, data map[string]interface{})
 
 // create issues the POST without recording; Apply records with a better label.
 func (c *NetBoxClient) create(app, endpoint string, data map[string]interface{}) (Object, error) {
-	path := fmt.Sprintf("/api/%s/%s/", app, endpoint)
-	// Before the request: whether it succeeds, fails or times out, a list
-	// taken earlier can no longer be trusted to hold every object of that name.
-	c.components.wrote(app, endpoint, data)
-	return c.Request("POST", path, data)
+	return c.Request("POST", fmt.Sprintf("/api/%s/%s/", app, endpoint), data)
 }
 
 // Update updates an existing object. What the payload points at is recorded
@@ -481,10 +496,7 @@ func (c *NetBoxClient) Update(app, endpoint string, id int, data map[string]inte
 
 // update issues the PATCH without recording; Apply records with a better label.
 func (c *NetBoxClient) update(app, endpoint string, id int, data map[string]interface{}) error {
-	path := fmt.Sprintf("/api/%s/%s/%d/", app, endpoint, id)
-	// A rename gives the object a name a snapshot may hold for another.
-	c.components.wrote(app, endpoint, data)
-	_, err := c.Request("PATCH", path, data)
+	_, err := c.Request("PATCH", fmt.Sprintf("/api/%s/%s/%d/", app, endpoint, id), data)
 	return err
 }
 
@@ -598,14 +610,10 @@ func (c *NetBoxClient) apply(app, endpoint string, lookup, payload map[string]in
 	if unresolved, ok := unresolvedReference(lookup); ok {
 		c.logger.Debug("  → %s is scoped by %s, which is only planned in this run; treating as new", endpoint, unresolved)
 	} else {
-		if preloaded, ok := c.components.lookup(app, endpoint, lookup); ok {
-			existing = preloaded
-		} else {
-			var err error
-			existing, err = c.Filter(app, endpoint, lookup)
-			if err != nil {
-				return nil, fmt.Errorf("failed to filter objects: %w", err)
-			}
+		var err error
+		existing, err = c.Filter(app, endpoint, lookup)
+		if err != nil {
+			return nil, fmt.Errorf("failed to filter objects: %w", err)
 		}
 		found := existing
 		if fallback.Select != nil {
@@ -1279,9 +1287,10 @@ func toFloat(v interface{}) (float64, bool) {
 	return 0, false
 }
 
-// Cache returns the cache manager
-func (c *NetBoxClient) Cache() *CacheManager {
-	return c.cache
+// Cache returns the read store, by the name the reconcilers resolve
+// references through.
+func (c *NetBoxClient) Cache() *Store {
+	return c.reads()
 }
 
 // Tags returns the tag manager

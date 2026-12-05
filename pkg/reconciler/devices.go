@@ -49,7 +49,6 @@ type DeviceReconciler struct {
 	// powerJobs are the devices whose power ports and outlets are reconciled
 	// once every device exists; power is what was listed for them.
 	powerJobs []powerJob
-	power     *powerLists
 	// pduDrops are the outlet cables to delete before any is made; leftFeeds
 	// the feeds a device without power.feeds still has a port on.
 	pduDrops  []pduDrop
@@ -163,27 +162,45 @@ func (dr *DeviceReconciler) templateType(device *models.DeviceConfig, kind, name
 	return ""
 }
 
-// preloadDevicePorts snapshots the device's interfaces, rear ports and front
-// ports, each only where the YAML declares some or the device type has
-// template ports that protectTemplatePorts will look for. Front ports need the
-// rear ports too, to resolve what they terminate on.
-func (dr *DeviceReconciler) preloadDevicePorts(deviceID int, device *models.DeviceConfig) func() {
+// componentEndpoints are the component kinds the device phase looks up per
+// component of a device, where the YAML or the device type gives it some
+// (front ports resolve their rear ports; protectTemplatePorts reads ports).
+func (dr *DeviceReconciler) componentEndpoints(device *models.DeviceConfig) []string {
 	var endpoints []string
 	dt := dr.deviceTypes[device.DeviceTypeSlug]
-	var tIfaces, tFronts, tRears int
-	if dt != nil {
-		tIfaces, tFronts, tRears = len(dt.Interfaces), len(dt.FrontPorts), len(dt.RearPorts)
+	if dt == nil {
+		dt = &models.DeviceType{}
 	}
-	if len(device.Interfaces) > 0 || tIfaces > 0 {
-		endpoints = append(endpoints, "interfaces")
+	add := func(endpoint string, n int) {
+		if n > 0 {
+			endpoints = append(endpoints, endpoint)
+		}
 	}
-	if len(device.RearPorts) > 0 || len(device.FrontPorts) > 0 || tRears > 0 {
-		endpoints = append(endpoints, "rear-ports")
+	add("interfaces", len(device.Interfaces)+len(dt.Interfaces))
+	add("rear-ports", len(device.RearPorts)+len(device.FrontPorts)+len(dt.RearPorts))
+	add("front-ports", len(device.FrontPorts)+len(dt.FrontPorts))
+	add("module-bays", len(device.Modules))
+	add("modules", len(device.Modules))
+	add("device-bays", len(dt.DeviceBays))
+	return endpoints
+}
+
+// loadDeviceComponents lists the componentEndpoints of the devices the match
+// paired, and the device bay templates of their types, a chunk per request.
+func (dr *DeviceReconciler) loadDeviceComponents(devices []*models.DeviceConfig) {
+	var ids []int
+	var endpoints [][]string
+	var types []interface{}
+	for _, device := range devices {
+		if id := dr.matched[device]; id > 0 {
+			ids, endpoints = append(ids, id), append(endpoints, dr.componentEndpoints(device))
+		}
+		if typeID, ok := dr.client.Cache().GetGlobalID("device_types", device.DeviceTypeSlug); ok && dr.matched[device] > 0 {
+			types = append(types, typeID)
+		}
 	}
-	if len(device.FrontPorts) > 0 || tFronts > 0 {
-		endpoints = append(endpoints, "front-ports")
-	}
-	return preloadComponents(dr.client, "dcim", "device_id", deviceID, endpoints...)
+	loadParents(dr.client, "dcim", "device_id", ids, endpoints)
+	dr.client.Load("dcim", "device-bay-templates", "device_type_id", types...)
 }
 
 // protectTemplatePorts marks every port of the device that its device type
@@ -204,7 +221,7 @@ func (dr *DeviceReconciler) protectTemplatePorts(deviceID int, device *models.De
 		// The snapshot taken before the ports were reconciled serves: template
 		// ports exist from the device's creation, and nothing in between
 		// deletes ports. A port the YAML created is marked seen by Apply.
-		ports, ok := dr.client.PreloadedComponents("dcim", endpoint, "device_id", deviceID)
+		ports, ok := dr.client.Listed("dcim", endpoint, "device_id", deviceID)
 		var err error
 		if !ok {
 			ports, err = dr.client.Filter("dcim", endpoint, map[string]interface{}{"device_id": deviceID})
@@ -265,7 +282,7 @@ func (dr *DeviceReconciler) protectSkippedDevice(device *models.DeviceConfig) {
 	}
 	var ids []int
 	for _, name := range names {
-		found, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{"name": name})
+		found, err := dr.client.Filter("dcim", "devices", map[string]interface{}{"name": name})
 		if err != nil {
 			dr.logger.Warning("Could not look up skipped device %s to keep it from prune: %v", name, err)
 			for _, endpoint := range []string{"devices", "interfaces", "front-ports", "rear-ports", "modules", "cables"} {
@@ -335,10 +352,6 @@ func (dr *DeviceReconciler) protectSkippedServices(device *models.DeviceConfig, 
 // looks at, in order.
 var templateComponentKinds = []string{"power-ports", "power-outlets", "console-ports", "console-server-ports", "module-bays", "device-bays"}
 
-// tagChunk is how many devices one request for their untagged components
-// names: the IDs go into the URL.
-const tagChunk = 50
-
 // noteTemplateComponents records which kinds of template components a device
 // has, for tagTemplateComponents to tag after every device is reconciled.
 // Each kind is noted only where the device type declares it; a device with
@@ -389,8 +402,7 @@ func (dr *DeviceReconciler) noteTemplateComponents(deviceID int, device *models.
 func (dr *DeviceReconciler) tagTemplateComponents() {
 	for _, endpoint := range templateComponentKinds {
 		ids := dr.toTag[endpoint]
-		for start := 0; start < len(ids); start += tagChunk {
-			chunk := ids[start:min(start+tagChunk, len(ids))]
+		for _, chunk := range client.Chunks(ids) {
 			objs, err := dr.client.Filter("dcim", endpoint, map[string]interface{}{
 				"device_id": chunk, "tag__n": constants.ManagedTagSlug,
 			})
@@ -462,7 +474,6 @@ func NewDeviceReconciler(c *client.NetBoxClient) *DeviceReconciler {
 		feedPorts:       map[int]bool{},
 		reconciledNames: map[int]string{},
 		noPowerWish:     map[int]bool{},
-		power:           newPowerLists(),
 		plannedOutlets:  map[int]int{},
 	}
 }
@@ -482,26 +493,11 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 
 	// A run over many devices looks each of them up by name several times
 	// (itself, as a parent, as a cable or power peer) and each interface
-	// address once. List the devices and the routing tables once instead; a
-	// change-based sync with a few devices in scope keeps the single lookups.
+	// address once. List the devices once instead (the addresses by host, in
+	// matchIPAddresses); a change-based sync with a few devices in scope
+	// keeps the single lookups.
 	if len(devices) >= devicePreloadMinimum {
-		defer dr.client.PreloadDevices()()
-	}
-	declared := make(map[string]int)
-	for _, device := range devices {
-		for _, iface := range device.Interfaces {
-			for _, ip := range iface.Addresses() {
-				declared[ip.VRF]++
-			}
-		}
-	}
-	for vrf, count := range declared {
-		if vrf == "" || count < addressPreloadMinimum {
-			continue
-		}
-		if vrfID, ok := dr.client.Cache().GetGlobalID("vrfs", vrf); ok {
-			defer dr.client.PreloadAddresses(vrfID)()
-		}
+		dr.client.Load("dcim", "devices", "")
 	}
 
 	// Every declared device is paired with the NetBox device it is before
@@ -514,7 +510,7 @@ func (dr *DeviceReconciler) ReconcileDevices(devices []*models.DeviceConfig) err
 	if err := dr.matchAddresses(devices); err != nil {
 		return err
 	}
-	defer dr.addresses.done()
+	dr.loadDeviceComponents(devices)
 
 	// Phase 1: Reconcile all devices and their ports
 	dr.logger.Debug("═══ Phase 1: Devices and Ports ═══")
@@ -688,7 +684,7 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 		// Find parent device (live lookup: a parent declared in the same run has
 		// really been created by an earlier iteration on a live apply).
-		parentDevices, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{
+		parentDevices, err := dr.client.Filter("dcim", "devices", map[string]interface{}{
 			"name": device.ParentDevice,
 		})
 		if err != nil {
@@ -849,10 +845,9 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 	}
 
 	// Each component lookup below would otherwise be its own request; list
-	// the device's ports once per kind instead. Released as soon as the ports
-	// are done, before modules can add interfaces behind the snapshot's back.
-	release := dr.preloadDevicePorts(deviceID, device)
-	defer release()
+	// the device's components once per kind instead (a device the match
+	// paired is listed already, with others).
+	loadComponents(dr.client, "dcim", "device_id", []int{deviceID}, dr.componentEndpoints(device)...)
 
 	// Reconcile components
 	dr.logger.Debug("  Reconciling interfaces for %s...", device.Name)
@@ -874,7 +869,6 @@ func (dr *DeviceReconciler) reconcileDevice(device *models.DeviceConfig) error {
 
 	// The hardware's own ports are not the YAML's to delete.
 	dr.protectTemplatePorts(deviceID, device)
-	release()
 
 	// Self-healing: Create missing device bays from device type templates
 	dr.logger.Debug("  Reconciling device bays for %s...", device.Name)
@@ -1147,7 +1141,7 @@ func (dr *DeviceReconciler) clusterMovesHere(device *models.DeviceConfig, siteID
 
 // lookupDeviceInterface resolves an interface by name on a device.
 func (dr *DeviceReconciler) lookupDeviceInterface(deviceID int, name string) (int, bool) {
-	found, err := dr.client.FindComponent("dcim", "interfaces", map[string]interface{}{
+	found, err := dr.client.Filter("dcim", "interfaces", map[string]interface{}{
 		"device_id": deviceID,
 		"name":      name,
 	})
@@ -1579,7 +1573,7 @@ func (dr *DeviceReconciler) reconcileFrontPorts(deviceID int, device *models.Dev
 		dr.logger.Debug("    Front Port %d/%d: %s", i+1, len(device.FrontPorts), port.Name)
 
 		// Find rear port ID
-		rearPorts, err := dr.client.FindComponent("dcim", "rear-ports", map[string]interface{}{
+		rearPorts, err := dr.client.Filter("dcim", "rear-ports", map[string]interface{}{
 			"device_id": deviceID,
 			"name":      port.RearPort,
 		})
@@ -1822,7 +1816,7 @@ type portInfo struct {
 func (dr *DeviceReconciler) findPort(deviceName, portName, sourceRole string) *portInfo {
 	// Get device ID using LIVE lookup (not cache)
 	// Devices are not loaded into cache, so we must query NetBox directly
-	devices, err := dr.client.FindComponent("dcim", "devices", map[string]interface{}{
+	devices, err := dr.client.Filter("dcim", "devices", map[string]interface{}{
 		"name": deviceName,
 	})
 	if err != nil || len(devices) == 0 {
@@ -2011,16 +2005,6 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 			}
 			return "site " + d.SiteSlug
 		},
-	}
-	// Every device preloaded (PreloadDevices): the managed ones are taken
-	// from that list instead of being listed a second time.
-	if all, ok := dr.client.PreloadedDevices(); ok && dr.client.ManagedTagID() != 0 {
-		in.list = false
-		for _, obj := range all {
-			if dr.client.HasManagedTag(obj) {
-				in.managed = append(in.managed, obj)
-			}
-		}
 	}
 	res, err := in.decide()
 	if err != nil {

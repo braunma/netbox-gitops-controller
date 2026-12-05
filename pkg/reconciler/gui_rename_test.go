@@ -520,8 +520,9 @@ func TestVLANConvergedRunMakesNoExtraRequest(t *testing.T) {
 	// The managed VLANs, listed once, and each applied by its ID: no
 	// lookup by VID or by name, which is what the fallbacks would ask.
 	queries := m.f.listQueries("/api/ipam/vlans/")
-	if len(queries) != 3 || !strings.Contains(queries[0], "tag=") {
-		t.Fatalf("VLAN list requests = %v, want the tag listing and one per VLAN by ID", queries)
+	// The VLANs applied by ID are answered from the listing.
+	if len(queries) != 1 || !strings.Contains(queries[0], "tag=") {
+		t.Fatalf("VLAN list requests = %v, want the tag listing only", queries)
 	}
 	for _, q := range queries[1:] {
 		if !strings.HasPrefix(q, "id=") {

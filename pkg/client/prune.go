@@ -102,7 +102,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 			// object carries a tag that does not exist, and NetBox answers a
 			// filter on an unknown tag with a 400, not an empty list.
 		} else {
-			managed, err := c.Filter(t.App, t.Endpoint, map[string]interface{}{
+			managed, err := c.filterLive(t.App, t.Endpoint, map[string]interface{}{
 				"tag": constants.ManagedTagSlug,
 			})
 			if err != nil {
@@ -117,7 +117,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 	// What Also names is swept, managed or not, with no decision (D13).
 	reasons := map[int]string{}
 	if len(t.Also) > 0 {
-		extra, err := c.Filter(t.App, t.Endpoint, t.Also)
+		extra, err := c.filterLive(t.App, t.Endpoint, t.Also)
 		if err != nil {
 			return 0, err
 		}

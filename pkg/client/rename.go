@@ -52,12 +52,12 @@ func (c *NetBoxClient) RenameLookup(app, endpoint, label string, current, previo
 	// If the new identity already resolves, the rename is done (or the object
 	// was created under the new name). Touching the old one now would be wrong:
 	// two objects exist and the user has to say which survives.
-	found, err := c.Filter(app, endpoint, current)
+	found, err := c.filterLive(app, endpoint, current)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up %s %s: %w", endpoint, label, err)
 	}
 	if len(found) > 0 {
-		if stale, err := c.Filter(app, endpoint, previous); err == nil && len(stale) > 0 {
+		if stale, err := c.filterLive(app, endpoint, previous); err == nil && len(stale) > 0 {
 			c.logger.Warning(
 				"  ⚠ %s %s declares rename_from, but objects exist under both the old and the new identity;"+
 					" renaming nothing. Delete the stale one in NetBox, then drop rename_from",
@@ -66,7 +66,7 @@ func (c *NetBoxClient) RenameLookup(app, endpoint, label string, current, previo
 		return current, nil
 	}
 
-	previousObjects, err := c.Filter(app, endpoint, previous)
+	previousObjects, err := c.filterLive(app, endpoint, previous)
 	if err != nil {
 		return nil, fmt.Errorf("failed to look up the previous identity of %s %s: %w", endpoint, label, err)
 	}

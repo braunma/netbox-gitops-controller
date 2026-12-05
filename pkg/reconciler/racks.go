@@ -139,7 +139,7 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 // found under its name or the one rename_from gives it, and updated in
 // place with its cable. An untagged feed of the name on the rack is adopted.
 // The feeds are listed in batches by rack.
-func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []rackPlacement, rackIDs []int) ([][]int, []client.Object, error) {
+func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []rackPlacement, rackIDs []int) ([][]int, error) {
 	out := make([][]int, len(racks))
 	powered := func(i int) bool {
 		return placements[i].ok && rackIDs[i] > 0 && racks[i].Power != nil && len(racks[i].Power.Feeds) > 0
@@ -151,22 +151,17 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		}
 	}
 	if len(ids) == 0 {
-		return out, nil, nil
+		return out, nil
 	}
 	sort.Ints(ids)
+	fr.client.Load("dcim", "power-feeds", "rack_id", ids)
 	byRack := map[int][]client.Object{}
-	var all []client.Object
-	for start := 0; start < len(ids); start += powerChunk {
-		chunk := ids[start:min(start+powerChunk, len(ids))]
-		objs, err := fr.client.Filter("dcim", "power-feeds", map[string]interface{}{"rack_id": chunk})
+	for _, id := range ids {
+		objs, err := fr.client.Filter("dcim", "power-feeds", map[string]interface{}{"rack_id": id})
 		if err != nil {
-			return nil, nil, fmt.Errorf("failed to list the power feeds of %d racks: %w", len(chunk), err)
+			return nil, fmt.Errorf("failed to list the power feeds of rack %d: %w", id, err)
 		}
-		for _, obj := range objs {
-			rackID := utils.GetIDFromObject(obj["rack"])
-			byRack[rackID] = append(byRack[rackID], obj)
-		}
-		all = append(all, objs...)
+		byRack[id] = objs
 	}
 
 	// One match over every declared feed, keyed by rack ID and name.
@@ -192,7 +187,7 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		}
 		tagged, err := fr.feedsOnDeclaredPanel(r, placements[i].siteID, tagged, panels)
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		managed = append(managed, tagged...)
 		for _, f := range r.Power.Feeds {
@@ -229,12 +224,12 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 		},
 	}.decide()
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	for k, d := range decls {
 		out[d.rack] = append(out[d.rack], res.ids[k])
 	}
-	return out, all, nil
+	return out, nil
 }
 
 // feedsOnDeclaredPanel settles the managed feeds of a rack that share a name

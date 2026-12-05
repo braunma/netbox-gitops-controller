@@ -315,8 +315,14 @@ func TestReconcileIPAddressesListsEachTableOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 		f.requireMutationCount(t, 0)
-		if n := f.listCount("/api/ipam/ip-addresses/"); n != 2 {
-			t.Errorf("dry-run=%v: %d list requests for 80 unchanged addresses in two tables, want 2", dryRun, n)
+		// The dry run reads the tables the run before listed from the store;
+		// the 40 hosts of both tables are one host chunk.
+		want := 1
+		if dryRun {
+			want = 0
+		}
+		if n := f.listCount("/api/ipam/ip-addresses/"); n != want {
+			t.Errorf("dry-run=%v: %d list requests for 80 unchanged addresses in two tables, want %d", dryRun, n, want)
 		}
 	}
 	c.SetDryRun(false)
