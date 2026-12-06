@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"fmt"
 	"net/netip"
 	"slices"
@@ -314,12 +315,20 @@ func (s *Store) put(app, endpoint, key string, values []string, objs []Object, p
 func (s *Store) covered(app, endpoint, key, value string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.part(app, endpoint, key, value) != nil
+}
+
+// part is the covered part of a scope value, nil for none. Called with s.mu
+// held.
+func (s *Store) part(app, endpoint, key, value string) *storePart {
 	k := s.kinds[app+"/"+endpoint]
 	if k == nil {
-		return false
+		return nil
 	}
-	part := k.scopes[key][value]
-	return part != nil && !part.grown && len(part.stale) == 0 && len(part.dirty) == 0
+	if part := k.scopes[key][value]; part != nil && !part.grown && len(part.stale) == 0 && len(part.dirty) == 0 {
+		return part
+	}
+	return nil
 }
 
 // keep adds objects a live lookup returned to the objects answered by ID.
@@ -419,7 +428,9 @@ func (s *Store) wrote(method, path string, body interface{}) {
 			}
 			changed := false
 			for f, v := range payload {
-				placing := slices.Contains(identityFields, f)
+				// Any field decide answers: a lookup by it must not be
+				// answered "none" from the object as it was.
+				placing := slices.Contains(identityFields, f) || f == "tags" || parentFields[f] || (f == "site" && siteFieldKinds[kindKey])
 				for key := range k.scopes {
 					placing = placing || f == strings.TrimSuffix(key, "_id") || (key == "tag" && f == "tags")
 				}
@@ -440,13 +451,17 @@ func (s *Store) wrote(method, path string, body interface{}) {
 	}
 	switch kindKey {
 	case "dcim/modules":
-		// Installing a module adds the components of its type to the device.
-		device := utils.GetIDFromObject(payload["device"])
-		if device == 0 {
-			device = utils.GetIDFromObject(old["device"])
+		// Installing a module adds the components of its type to the device;
+		// moving it takes them from the old device to the new one.
+		device, was := utils.GetIDFromObject(payload["device"]), utils.GetIDFromObject(old["device"])
+		devices := []int{cmp.Or(device, was)}
+		if device != 0 && was != 0 && was != device {
+			devices = append(devices, was)
 		}
 		for _, c := range componentKinds {
-			s.dropParent(c, device)
+			for _, d := range devices {
+				s.dropParent(c, d)
+			}
 		}
 	case "dcim/cables":
 		// Cabling changes the ports at both ends.
@@ -552,13 +567,14 @@ func (c *NetBoxClient) Load(app, endpoint, key string, values ...interface{}) {
 }
 
 // Listed returns the objects the listing of app/endpoint with key=value
-// returned, as NetBox returned them then; ok is false when it is not stored.
+// returned, as NetBox returned them then; ok is false when it is not stored,
+// or a write has touched it since (covered).
 func (c *NetBoxClient) Listed(app, endpoint, key string, value interface{}) ([]Object, bool) {
 	s := c.reads()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if k := s.kinds[app+"/"+endpoint]; k != nil && k.scopes[key][fmt.Sprint(value)] != nil {
-		return k.scopes[key][fmt.Sprint(value)].taken, true
+	if part := s.part(app, endpoint, key, fmt.Sprint(value)); part != nil {
+		return part.taken, true
 	}
 	return nil, false
 }
