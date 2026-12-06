@@ -3,7 +3,10 @@
 package reconciler
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -107,8 +110,7 @@ type feedCable struct {
 	want map[int]bool
 	// owner is the device of each port in had.
 	owner map[int]int
-	// handMade: the cable does not carry the managed tag. The sync never
-	// changes it: where a declaration (who) would, the phase stops.
+	// handMade: untagged, never changed; where a declaration (who) would, the phase stops.
 	handMade bool
 	who      string
 }
@@ -174,8 +176,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		}
 		return fc, err
 	}
-	// The PDU outlet cables to take off, deleted once no hand-made feed
-	// cable stops the phase, before any feed cable is written.
+	// PDU outlet cables to take off once no hand-made feed cable stops the phase.
 	var offOutlets []func() error
 
 	// The ports of wishing devices whose place this run could not decide (the
@@ -466,27 +467,16 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 // handMadeFeedCable is the error for a declaration (who) that needs a feed
 // whose cable was made by hand: the sync does not change or delete it.
 func (dr *DeviceReconciler) handMadeFeedCable(fc *feedCable, who string) error {
-	seen := map[int]bool{}
-	var reaches []string
+	reaches := map[string]bool{}
 	for _, owner := range fc.owner {
-		if seen[owner] {
-			continue
-		}
-		seen[owner] = true
-		name := fmt.Sprintf("device %d", owner)
-		if dev, err := dr.client.Get("dcim", "devices", owner); err == nil && objectName(dev) != "" {
-			name = objectName(dev)
-		}
-		reaches = append(reaches, name)
+		dev, _ := dr.client.Get("dcim", "devices", owner)
+		reaches[cmp.Or(objectName(dev), fmt.Sprintf("device %d", owner))] = true
 	}
-	sort.Strings(reaches)
-	if len(reaches) == 0 {
-		reaches = []string{"no power port"}
-	}
-	return fmt.Errorf("power feed %s: %s declares it, but its cable %d is not tagged %s (made by hand) and reaches %s;"+
+	return fmt.Errorf("power feed %s: %s declares it, but its cable %d is not tagged %s (made by hand) and reaches [%s];"+
 		" the sync does not change or delete a cable it did not make, and nothing was changed in the power cable phase."+
 		" Recable it by hand, or tag the cable %s to hand it to the sync",
-		fc.feedName, who, utils.GetIDFromObject(fc.cable), constants.ManagedTagSlug, strings.Join(reaches, ", "), constants.ManagedTagSlug)
+		fc.feedName, who, utils.GetIDFromObject(fc.cable), constants.ManagedTagSlug,
+		strings.Join(slices.Sorted(maps.Keys(reaches)), ", "), constants.ManagedTagSlug)
 }
 
 // powerCableSkipped notes that a power cable the YAML declares could not be

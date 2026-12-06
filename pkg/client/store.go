@@ -318,8 +318,7 @@ func (s *Store) covered(app, endpoint, key, value string) bool {
 	return s.part(app, endpoint, key, value) != nil
 }
 
-// part is the covered part of a scope value, nil for none. Called with s.mu
-// held.
+// part is the covered part of a scope value, nil for none; s.mu is held.
 func (s *Store) part(app, endpoint, key, value string) *storePart {
 	k := s.kinds[app+"/"+endpoint]
 	if k == nil {

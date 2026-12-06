@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"io/fs"
 	"path/filepath"
+	"slices"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
@@ -34,9 +35,8 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 	return changeset.NewGate(gone, head, parked), true
 }
 
-// loadParked loads, for the gate only, the data directory with the files this
-// run ignores, when there are any: what they declare (a file renamed to an
-// ignored name) was not removed by a commit.
+// loadParked loads, for the gate only, the data with the files this run ignores,
+// if any: what they declare (a file renamed to an ignored name) is not removed.
 func loadParked() (*loader.Dataset, error) {
 	patterns, err := resolveIgnorePatterns()
 	if err != nil {
@@ -44,12 +44,7 @@ func loadParked() (*loader.Dataset, error) {
 	}
 	found := false
 	_ = filepath.WalkDir(dataDir, func(_ string, d fs.DirEntry, err error) error {
-		for _, p := range patterns {
-			if err == nil && !d.IsDir() {
-				ok, _ := filepath.Match(p, d.Name())
-				found = found || ok
-			}
-		}
+		found = found || err == nil && !d.IsDir() && slices.ContainsFunc(patterns, func(p string) bool { ok, _ := filepath.Match(p, d.Name()); return ok })
 		return nil
 	})
 	if !found {

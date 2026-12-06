@@ -1350,8 +1350,7 @@ func (c *NetBoxClient) Logger() *utils.Logger {
 	return c.logger
 }
 
-// SetOrigin sets what names the file a loaded declaration (by its pointer)
-// comes from, for the messages of the match.
+// SetOrigin sets what names the file a loaded declaration (by pointer) is from.
 func (c *NetBoxClient) SetOrigin(origin func(any) string) { c.origin = origin }
 
 // Origin names the file a loaded declaration comes from; "" when unknown.

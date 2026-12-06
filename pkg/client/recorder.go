@@ -29,12 +29,10 @@ type ChangeRecord struct {
 	// for updates.
 	Fields map[string]interface{} `json:"fields,omitempty"`
 
-	// Key and Reason are, for a kept object (ActionKeep), its key and why
-	// it stays.
+	// Key and Reason are, for a kept object (ActionKeep), its key and why.
 	Key    string `json:"key,omitempty"`
 	Reason string `json:"reason,omitempty"`
-	// ID is the object's ID in NetBox; 0 for an object that does not exist
-	// yet.
+	// ID is the object's ID in NetBox; 0 for one that does not exist yet.
 	ID int `json:"id,omitempty"`
 
 	// The rest says which object the record is about, for a reader that
@@ -62,8 +60,7 @@ type ChangeSummary struct {
 }
 
 // HasChanges reports whether the run produced (or, in dry-run, would
-// produce) any mutation, or kept an undeclared object: NetBox and the YAML
-// differ either way.
+// produce) any mutation, or kept an undeclared object (NetBox differs either way).
 func (s ChangeSummary) HasChanges() bool {
 	return s.Create > 0 || s.Update > 0 || s.Delete > 0 || s.Keep > 0
 }
@@ -115,26 +112,17 @@ func (r *ChangeRecorder) Records() []ChangeRecord {
 
 // Changes returns only the records that mutate NetBox (everything except
 // unchanged objects and what a prune kept). The result is never nil so it
-// serializes to a JSON array.
-func (r *ChangeRecorder) Changes() []ChangeRecord {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]ChangeRecord, 0, len(r.records))
-	for _, rec := range r.records {
-		if rec.Action != ActionUnchanged && rec.Action != ActionKeep {
-			out = append(out, rec)
-		}
-	}
-	return out
-}
+// serializes to a JSON array. Plan, what --output json lists, adds what a
+// prune kept.
+func (r *ChangeRecorder) Changes() []ChangeRecord { return r.list(false) }
+func (r *ChangeRecorder) Plan() []ChangeRecord    { return r.list(true) }
 
-// Plan is what --output json lists: the changes and what a prune kept.
-func (r *ChangeRecorder) Plan() []ChangeRecord {
+func (r *ChangeRecorder) list(kept bool) []ChangeRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]ChangeRecord, 0, len(r.records))
 	for _, rec := range r.records {
-		if rec.Action != ActionUnchanged {
+		if rec.Action != ActionUnchanged && (kept || rec.Action != ActionKeep) {
 			out = append(out, rec)
 		}
 	}

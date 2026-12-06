@@ -75,9 +75,8 @@ type Gate struct {
 	met    map[*models.Deletion]bool
 }
 
-// NewGate returns the gate for the removed keys and head's deletions. A key
-// head still declares (moved to another owner in one commit), or one of
-// the parked datasets (files head ignores) declares, is not removed.
+// NewGate returns the gate for the removed keys and head's deletions; a key head
+// or a parked dataset (files head ignores) still declares is not removed.
 func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
 	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}}
 	for _, k := range gone {

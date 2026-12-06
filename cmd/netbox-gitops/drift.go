@@ -304,10 +304,8 @@ func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 	return gate
 }
 
-// keptPlan is the plan proposeKept reads: the detector's, else, with --write,
-// one made for the kept objects alone. The detector plans only when people
-// changed something in the change-log window; the window decides only the
-// findings, not the proposal of what the prune keeps.
+// keptPlan is the plan proposeKept reads: the detector's (made only on edits in
+// the change-log window), else, with --write, one made for the kept objects.
 func keptPlan(ran bool, planned []client.ChangeRecord, plan func() ([]client.ChangeRecord, error)) ([]client.ChangeRecord, error) {
 	if ran || !driftWrite {
 		return planned, nil

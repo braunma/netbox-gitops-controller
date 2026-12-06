@@ -68,11 +68,9 @@ type matchInput[T any] struct {
 	was   func(T, client.Object) string
 	// report logs the managed objects of the kind no declaration has.
 	report bool
-	// Two declarations with one key stop the run (declaredTwice), except
-	// where oneObject makes them one object (IP addresses). origin is the
-	// loaded object a declaration comes from, to name its file (nil: the
-	// declaration); planned marks a key that holds an ID only planned in
-	// this --dry-run, which is not compared.
+	// declaredTwice: oneObject makes one key one object (IP addresses);
+	// origin is the loaded object naming a declaration's file (nil: itself);
+	// planned marks a key holding an ID only planned in this --dry-run.
 	oneObject bool
 	origin    func(T) any
 	planned   func(T) bool
@@ -380,30 +378,24 @@ func (in matchInput[T]) declaredTwice() error {
 		if in.origin != nil {
 			obj = in.origin(d)
 		}
-		if file := in.record.Origin(obj); file != "" {
-			return in.name(d) + " (" + file + ")"
-		}
-		return in.name(d)
+		return in.name(d) + strings.TrimSuffix(" ("+in.record.Origin(obj)+")", " ()")
 	}
+	skip := func(d T) bool { return in.key(d) == "" || in.planned != nil && in.planned(d) }
 	first := map[string]T{}
 	var twice []string
 	for _, d := range in.declared {
-		k := in.key(d)
-		if k == "" || (in.planned != nil && in.planned(d)) {
-			continue
-		}
-		if prev, ok := first[k]; ok {
+		if prev, ok := first[in.key(d)]; ok && !skip(d) {
 			twice = append(twice, where(prev)+" and "+where(d))
-			continue
+		} else if !skip(d) {
+			first[in.key(d)] = d
 		}
-		first[k] = d
 	}
 	if len(twice) > 0 {
 		return fmt.Errorf("%ss declared twice under one %s: %s; nothing was changed in the %s phase. Remove or rename one of each pair",
 			in.kind.label, in.kind.noun(), strings.Join(twice, "; "), in.kind.label)
 	}
 	for _, d := range in.declared {
-		if in.previous == nil || (in.planned != nil && in.planned(d)) {
+		if in.previous == nil || skip(d) {
 			continue
 		}
 		if prev := in.previous(d); prev != "" && prev != in.key(d) {
