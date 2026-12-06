@@ -162,6 +162,28 @@ func TestPruneBase(t *testing.T) {
 	})
 }
 
+// 15e A8: a file renamed to an ignored name since the base parks its
+// objects; they are not removed by a commit, and the prune keeps them. A
+// parked file that does not load removes nothing either.
+func TestPruneKeepsParkedObjects(t *testing.T) {
+	f := newScopeFixture(t)
+	first := f.git("rev-parse", "HEAD")
+	f.write("inventory/hardware/active/servers.yaml",
+		"- { name: \"srv-01\", site: \"berlin\", role: \"server\", device_type: \"server\" }\n")
+	f.write("inventory/hardware/active/_parked.yaml",
+		"- { name: \"srv-02\", site: \"berlin\", role: \"server\", device_type: \"server\" }\n")
+	f.commit("park srv-02")
+	f.recorded(first)
+	if removed, advance := f.gone(t); removed || !advance {
+		t.Errorf("removed %v advance %v, want srv-02 kept and the base set", removed, advance)
+	}
+	f.write("inventory/hardware/active/_parked.yaml", "- { name: \"srv-02\", nonsense: [\n")
+	f.commit("break the parked file")
+	if removed, _ := f.gone(t); removed {
+		t.Error("srv-02 is deleted while the parked file does not load")
+	}
+}
+
 // A run that pruned records its commit as pruned=; a run that did not keeps
 // the earlier one.
 func TestRecordWritesThePruneBase(t *testing.T) {

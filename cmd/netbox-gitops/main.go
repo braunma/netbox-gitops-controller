@@ -327,7 +327,8 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("═══════════════════════════════════════════════════════")
 
 		if ignored := dataLoader.IgnoredFiles(); len(ignored) > 0 {
-			logger.Info("Pruning with %d ignored file(s) skipped; their managed objects are kept and reported as not declared", len(ignored))
+			logger.Warning("Pruning with %d ignored file(s) skipped (%s); the objects they declare are kept and reported as not deleted",
+				len(ignored), strings.Join(ignored, ", "))
 		}
 
 		gate, advance := pruneGate(scope.repo, scope.paths, scope.state, &ds, logger)

@@ -4,6 +4,8 @@ package main
 
 import (
 	"cmp"
+	"io/fs"
+	"path/filepath"
 
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
@@ -22,7 +24,40 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 		logger.Warning("Prune: nothing counts as removed by a commit and deletions.yaml is not read, so no undeclared object is deleted: %s", why)
 		return changeset.NewGate(nil, &loader.Dataset{}), !retry
 	}
-	return changeset.NewGate(changeset.Compare(base, head, nil).Gone, head), true
+	gone := changeset.Compare(base, head, nil).Gone
+	parked, err := loadParked()
+	if err != nil {
+		logger.Warning("Prune: the ignored files do not load (%s), so what they declare is not known; nothing counts as removed by a commit", firstLine(err))
+		gone = nil
+	}
+	return changeset.NewGate(gone, head, parked), true
+}
+
+// loadParked loads, for the gate only, the data directory with the files this
+// run ignores, when there are any: what they declare (a file renamed to an
+// ignored name) was not removed by a commit.
+func loadParked() (*loader.Dataset, error) {
+	patterns, err := resolveIgnorePatterns()
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	_ = filepath.WalkDir(dataDir, func(_ string, d fs.DirEntry, err error) error {
+		for _, p := range patterns {
+			if err == nil && !d.IsDir() {
+				ok, _ := filepath.Match(p, d.Name())
+				found = found || ok
+			}
+		}
+		return nil
+	})
+	if !found {
+		return nil, nil
+	}
+	dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
+	dl.SetIgnorePatterns(nil)
+	ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
+	return &ds, err
 }
 
 // pruneBase loads the data of the last pruning run's commit, or says why not.
