@@ -134,10 +134,10 @@ second bookkeeping. The `Also` sweep for objects that can be nobody's
 
 ### D10 — Reads go through as few caches as possible
 
-Today there are three: the reference cache (`CacheManager`), the component
-index with the device and address preloads, and the `seen` record. Each is
-kept only if it has a job no other one does; overlapping ones are merged.
-The decision is made from the inventory of step 7, not up front.
+Done in 15c: one read store (`pkg/client/store.go`) replaced the reference
+cache (`CacheManager`), the component index with its device and address
+preloads, and the per-phase snapshots. Besides it there is the `seen` record
+(D9), which is bookkeeping, not a cache.
 
 ### D11 — Performance budget
 
@@ -186,8 +186,10 @@ differently:
    it as today. The last applied commit is kept in NetBox (the sync state the
    change-based sync already writes; the base is the commit of the last
    *pruning* run, `pruned=`, because a change-based run advances the commit
-   without deleting). Without it (first run, rewritten history) nothing
-   falls into this group, so nothing is deleted.
+   without deleting; a state without `pruned=` falls back to `commit=`).
+   Without either (first run), or with a base that is not an ancestor of
+   HEAD (rewritten history), nothing falls into this group, so nothing is
+   deleted.
 2. **Never declared, or no longer found.** Made or renamed in the GUI, or not
    matched by the tool (a bug). The sync never deletes these. It reports
    them, and `drift --write` proposes a merge request that adds them to the
@@ -198,8 +200,8 @@ differently:
    that list names, if it is still managed and undeclared.
 
 So every delete was seen in a merge request, and a matching error costs a
-proposal, not data. D13 keeps the git comparison of the change-based sync for
-deletes only; D3 removes the rest of it.
+proposal, not data. D13 uses the git comparison of the change-based sync to
+decide deletes.
 
 ### D2 — Rollout one type at a time
 
@@ -215,10 +217,15 @@ exists because the full sync was slow. Once every type reads its managed
 objects in bulk (D1), the full sync is fast enough and the change-based sync
 is removed. Until then the two coexist, and nothing in D1 may depend on the
 change-based sync.
+**Revised after 15c:** not done. A converged full run on 397 devices takes
+34 s, a change-based run 3.7 s; removing the change-based sync would make a
+one-change run ten times slower, against the requirement that nothing gets
+slower. Both syncs stay (step 16 dropped).
 
 ### D4 — Feature freeze
 
-No new commands, flags or object types until D1 and D3 are done. Bug fixes
+No new commands, flags or object types until D1 is done and the fixes of
+the full review (15e) are approved (D3 was dropped). Bug fixes
 in the core are allowed if they do not add a new per-type special case.
 
 ### D5 — Peripheral commands are reviewed after the core
@@ -247,8 +254,9 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 14 | [G-PRUNE: one record of what is declared (D9)](plan/14-prune-record.md) | done |
 | 14b | [D13: delete only what a commit removed; propose the rest as a merge request (`drift`), deletion list; ≤ +600 lines](plan/14b-delete-on-review.md) | done (45,133 lines, +595) |
 | 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
-| 15c | [One read store filled by chunked bulk listings (D10, D11); takes in 15d; ≤ 44,833 lines; large converged full ≤ 600 requests (today 2,601)](plan/15c-bulk-reads.md) | done (44,871 lines; large converged full 135 requests / 34 s) |
-| 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (today 10 min vs. 4 s); otherwise it stays | dropped: after 15c 34 s vs. 3.7 s on the large dataset; removing it would make the one-change run ten times slower |
+| 15c | [One read store filled by chunked bulk listings (D10, D11); takes in 15d; ≤ 44,833 lines; large converged full ≤ 600 requests (today 2,601)](plan/15c-bulk-reads.md) | done (44,871 lines, budget missed by 38; large converged full 135 requests / 34 s) |
+| 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (before 15c: 396 s vs. 3.7 s on the large dataset; `main` 588 s); otherwise it stays | dropped: after 15c 34 s vs. 3.7 s on the large dataset; removing it would make the one-change run ten times slower |
+| 15e | [Fixes from the full review: IP without VRF, duplicate keys and swaps, half-connected cables, feed cables, gate hardening, parked files, store invalidation, kept objects in plan and exit code, `drift --write`, texts; ≤ +250 lines](plan/15e-review-fixes.md) | in progress |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
 
 Each step gets its work order when the previous one is approved, so it can
@@ -268,8 +276,6 @@ whereas a VM's cluster is only where it runs.
   (`vrf_id=null`, as IP ranges and `definitions/ip_addresses` already do)
   would be consistent with D6, but a prefix NetBox holds only in a VRF and the
   YAML declares without one would then be created again in the global table.
-- **Step 16 changes the GitLab pipeline** (`.gitlab-ci.yml`, `drift`). It starts
-  once step 6 shows that a full sync is fast enough.
 
 ## Verification
 
@@ -282,7 +288,7 @@ of that check (D12).
 After step 14 the production code (`pkg`, `cmd`, without tests) is 45,200
 lines against 41,649 on `main` (+8.5 %): reliability went up, simplicity
 went down. From now on every order states a line budget, and the branch must
-end at or below `main`'s size. Step 15 is first of all a consolidation: one
+end at or below `main`'s size (revised after 15c, see below). Step 15 is first of all a consolidation: one
 write path in the client instead of `Apply`/`ApplyByID`/`CreateNew`/
 `ApplyWith`, one snapshot helper instead of `KeepAddresses`/`KeepObjects`,
 the per-kind match code reduced to key and fallback functions as D1 intended.
@@ -323,3 +329,12 @@ faster on one change), so its ~1,400 lines are not removed. The growth over
 rack matching, `network.go`, `ensure.go`), `pkg/client` (+607) and
 `pkg/changeset` (+345, D13). Before step 17, the reconciler is measured
 file by file against `main` and a consolidation order sized from it.
+**Size goal revised.** Without step 16 the branch cannot reach `main`'s size
+without dropping capabilities the owner asked for (identities, moves, D13).
+The goal is now: no order grows the code without a budget, and the
+consolidation after 15e states a target from the measurement.
+
+**Full review of 880b246.** Five read-only reviews (store, deletion,
+matching, parity with `main`, documentation) found data-loss paths, most of
+them already in `main`, and a lost plan/exit-code signal; see
+[15e](plan/15e-review-fixes.md). The merge request to `main` waits for 15e.

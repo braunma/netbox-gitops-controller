@@ -139,7 +139,7 @@ into an update of the wrong object. Therefore:
 
 ## Done when
 - [x] Merge gate: `make check`, `make coverage`, `make build`
-- [x] Line budget met (44,871; ceiling 44,915 set in review); before/after per file in the Report
+- [ ] Line budget met: 44,871 against 44,833, missed by 38 (accepted in the Review; ceiling 44,915 set there for step 4); before/after per file in the Report
 - [x] Store tests: complete vs. incomplete scope, paging, failed page,
       write invalidation (create, update, rename, move between parents,
       delete), ambiguity, concurrent reads and writes
@@ -390,7 +390,9 @@ Against a real NetBox: all eight `make e2e` suites, `tests/e2e/drift.sh`,
 | one change, full | 207 | 82 | 2,602 | 136 |
 
 Every row makes fewer requests. The large initial run took 2.2 % longer
-with 1,869 fewer requests, inside the ~5 % noise of step 06. The required
+with 1,869 fewer requests. The order allowed ±2 s; I accepted it against
+the ~5 % noise step 06 measured on the large dataset, which is a deviation
+from the order's own rule, recorded here. The required
 ≤ 600 requests on the large converged run is met with 135; the remaining
 requests are chunked listings (19 for addresses, 8 per component kind) and
 per-site listings.

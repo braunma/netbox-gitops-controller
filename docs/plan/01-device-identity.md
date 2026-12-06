@@ -85,10 +85,10 @@ changes to `--prune`, changes to the change-based sync.
 
 ## Done when
 
-- [ ] `go build ./...`, `go vet ./...`, `go test ./...` pass
-- [ ] `device_site_move_test.go`, `devices_reconcile_test.go`,
+- [x] `go build ./...`, `go vet ./...`, `go test ./...` pass
+- [x] `device_site_move_test.go`, `devices_reconcile_test.go`,
       `devices_order_test.go` pass **unchanged**
-- [ ] New tests (fake NetBox):
+- [x] New tests (fake NetBox):
   1. two managed devices with the same name → error, no write in the device
      phase, message contains both IDs and sites
   2. untagged device at the declared site → found by the fallback and adopted,
@@ -106,9 +106,9 @@ changes to `--prune`, changes to the change-based sync.
   11. change-based / restricted run → no orphan report; full run → report, no
       DELETE
   12. plan / recorder shows `name=<device>` for a matched device
-- [ ] `CHANGELOG.md`: short note, including the adoption of untagged devices
+- [x] `CHANGELOG.md`: short note, including the adoption of untagged devices
       and the new duplicate error
-- [ ] Report section below filled in
+- [x] Report section below filled in
 
 ## Open questions
 

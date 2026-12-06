@@ -77,7 +77,9 @@ interfaces, addresses and cables with it. Deletion cannot be undone.
 
 ## Line budget
 - Production code (as measured in ARCHITECTURE.md) grows by **at most +450
-  lines** for both parts together, starting from 44,538.
+  lines** for both parts together, starting from 44,538. (Raised to +600 in
+  the review of Part 1, for the keys of power feeds, panels, module types and
+  cables.)
 - The YAML-side keys and the export renderer are reused, not copied.
 - Give before and after per file in the Report.
 
