@@ -3,6 +3,7 @@
 package client
 
 import (
+	"encoding/json"
 	"reflect"
 	"strconv"
 	"strings"
@@ -114,5 +115,36 @@ func TestSyncStateWithPruneBaseFits(t *testing.T) {
 	}
 	if !IsSyncStateNote(stateInProgress + " pruned=" + strings.Repeat("c", 40)) {
 		t.Error("the in-progress note with a base is not the sync's own")
+	}
+}
+
+// 15e B1: a kept undeclared managed object is in the plan (--output json:
+// action keep with its key, ID and reason), counted in the summary, and a
+// change for --detailed-exitcode, as on main where it was deleted.
+func TestKeptObjectsArePlanned(t *testing.T) {
+	p, c := newPruneTestServer(t, true)
+	c.decide = func(string, string, []Object) func(Object) (string, string) {
+		return func(Object) (string, string) { return "never-declared", "not removed by a commit; see drift" }
+	}
+	p.store["dcim/devices"] = []Object{managedObj(3, map[string]interface{}{"name": "never-declared"})}
+	if err := c.Prune([]PruneTarget{{App: "dcim", Endpoint: "devices"}}); err != nil {
+		t.Fatal(err)
+	}
+	summary := c.Recorder().Summary()
+	if summary.Keep != 1 || !summary.HasChanges() {
+		t.Errorf("summary = %+v, want 1 kept and HasChanges", summary)
+	}
+	plan := c.Recorder().Plan()
+	if len(plan) != 1 || plan[0].Action != ActionKeep {
+		t.Fatalf("plan = %+v, want the kept device", plan)
+	}
+	out, err := json.Marshal(plan[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"action":"keep"`, `"key":"never-declared"`, `"id":3`, `"reason":"not removed by a commit; see drift"`} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("plan record %s lacks %s", out, want)
+		}
 	}
 }

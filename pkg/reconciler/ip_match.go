@@ -215,31 +215,46 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 	}
 
 	// An address on an interface without a VRF is the one tagged address
-	// with its host, in whatever VRF.
+	// with its host, in whatever VRF, on its own device or VM or on none. One
+	// on another device or VM is not this declaration's, however many there
+	// are: it keeps the global-table key. Only an untagged address there is
+	// adopted (free).
+	free := make([][]client.Object, len(decls))
 	for i, d := range decls {
 		m := p.matches[i]
 		if m.skip || m.hasVRF || !d.anyVRF {
 			continue
 		}
-		var tagged []client.Object
+		var tagged, own []client.Object
 		for _, obj := range found[i] {
-			if c.HasManagedTag(obj) {
-				tagged = append(tagged, obj)
+			ok, err := ownOrFree(c, obj, d.parent)
+			switch {
+			case err != nil:
+				return nil, err
+			case !c.HasManagedTag(obj):
+				if ok {
+					free[i] = append(free[i], obj)
+				}
+				continue
+			case ok:
+				own = append(own, obj)
 			}
+			tagged = append(tagged, obj)
 		}
-		switch len(tagged) {
-		case 0:
-		case 1:
-			m.key = ipObjectKey(tagged[0])
-		default:
-			return nil, fmt.Errorf("IP address %s %s declares no VRF, and %d IP addresses tagged %s have its host address"+
-				" (%s), so it is not clear which of them it is; nothing was changed in the IP address phase. Declare"+
-				" the VRF of the one meant", d.address, d.where, len(tagged), constants.ManagedTagSlug, ipKind.describe(tagged))
+		switch {
+		case len(own) == 1:
+			m.key = ipObjectKey(own[0])
+		case len(own) > 1:
+			return nil, fmt.Errorf("IP address %s %s declares no VRF, and %d IP addresses tagged %s on its own parent or on"+
+				" none have its host address (%s), so it is not clear which of them it is; nothing was changed in the IP"+
+				" address phase. Declare the VRF of the one meant", d.address, d.where, len(own), constants.ManagedTagSlug, ipKind.describe(own))
+		case len(tagged) > 0:
+			m.key = "global/" + m.host
 		}
 	}
 
 	res, err := matchInput[int]{
-		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed,
+		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed, oneObject: true,
 		key:       func(i int) string { return p.matches[i].key },
 		objectKey: ipObjectKey,
 		name:      func(i int) string { return decls[i].address + " " + decls[i].where },
@@ -258,9 +273,9 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		}},
 		adopt: func(i int) []adoptLookup {
 			d, m := decls[i], p.matches[i]
-			var free []client.Object
+			free := free[i]
 			for _, obj := range found[i] {
-				if !c.HasManagedTag(obj) && ((d.anyVRF && !m.hasVRF) || ipObjectKey(obj) == m.key) {
+				if !c.HasManagedTag(obj) && !(d.anyVRF && !m.hasVRF) && ipObjectKey(obj) == m.key {
 					free = append(free, obj)
 				}
 			}
@@ -355,6 +370,13 @@ func sameParent(c *client.NetBoxClient, obj client.Object, want ipParent) (bool,
 		return false, err
 	}
 	return got == want, nil
+}
+
+// ownOrFree reports whether a NetBox address may be the one an address
+// without a VRF declares: on its own device or VM, or on no interface.
+func ownOrFree(c *client.NetBoxClient, obj client.Object, want ipParent) (bool, error) {
+	got, err := assignedParent(c, obj)
+	return got == ipParent{} || (got == want && want.id != 0), err
 }
 
 // ipTarget is the interface an address on an interface is assigned to.

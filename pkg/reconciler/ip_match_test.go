@@ -412,12 +412,47 @@ func TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError(t *testing.T) {
 		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
 		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"}))))
 	x.f.resetMutations()
-	err := NewDeviceReconciler(x.c).ReconcileDevices([]*models.DeviceConfig{
-		testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))})
+	err := NewDeviceReconciler(x.c).ReconcileDevices([]*models.DeviceConfig{testDevice("sw-01", withInterfaces(
+		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
+		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"}),
+		ipOn("eth2", models.IPConfig{Address: "10.0.0.1/24"})))})
 	if err == nil || !strings.Contains(err.Error(), "declares no VRF") {
 		t.Fatalf("error = %v, want the address without a VRF refused", err)
 	}
 	x.f.requireMutationCount(t, 0)
+}
+
+// 15e A1 follow-up: tagged addresses of the host on another device are not
+// the declaration's, however many there are: no error, and the declared one
+// is created in the global table next to them.
+func TestIPAddressWithoutVRFIgnoresTwoOnAnotherDevice(t *testing.T) {
+	x := newIPFixture(t)
+	sw1 := testDevice("sw-01", withInterfaces(
+		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
+		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"})))
+	x.devices(t, sw1)
+	theirs := x.addresses()
+	sw2 := testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))
+	x.devices(t, sw1, sw2)
+	if n := len(x.addresses()); n != 3 {
+		t.Fatalf("%d addresses, want sw-01's two and a new one for sw-02: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		mine := true
+		for _, was := range theirs {
+			if utils.GetIDFromObject(was) == utils.GetIDFromObject(obj) {
+				mine = false
+				if utils.GetIDFromObject(was["vrf"]) != utils.GetIDFromObject(obj["vrf"]) ||
+					utils.GetIDFromObject(was["assigned_object_id"]) != utils.GetIDFromObject(obj["assigned_object_id"]) {
+					t.Errorf("sw-01's address was changed: %v, was %v", obj, was)
+				}
+			}
+		}
+		if mine && obj["vrf"] != nil {
+			t.Errorf("sw-02's address = %v, want it in the global table", obj)
+		}
+	}
+	x.converged(t, sw1, sw2)
 }
 
 // An address or a prefix whose VRF does not resolve is skipped, never looked
@@ -484,6 +519,62 @@ func TestPrefixInPlannedVRFIsNew(t *testing.T) {
 	if creates != 1 {
 		t.Errorf("planned %d prefix creates, want 1", creates)
 	}
+}
+
+// 15e A1: an address on an interface without a VRF is not the tagged address
+// of its host on another device. sw-01 keeps its address in VRF Lab, sw-02
+// gets its own in the global table, and the second run changes nothing.
+func TestIPAddressWithoutVRFDoesNotTakeAnotherDevicesAddress(t *testing.T) {
+	x := newIPFixture(t)
+	sw1 := testDevice("sw-01", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"})))
+	x.devices(t, sw1)
+	theirs := x.address(t, "10.0.0.1")
+	theirIface := utils.GetIDFromObject(theirs["assigned_object_id"])
+
+	sw2 := testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))
+	x.devices(t, sw1, sw2)
+	if n := len(x.addresses()); n != 2 {
+		t.Fatalf("%d addresses, want sw-01's and a new one for sw-02: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		if utils.GetIDFromObject(obj) != utils.GetIDFromObject(theirs) {
+			if obj["vrf"] != nil {
+				t.Errorf("sw-02's address = %v, want it in the global table", obj)
+			}
+			continue
+		}
+		if utils.GetIDFromObject(obj["vrf"]) != x.lab || utils.GetIDFromObject(obj["assigned_object_id"]) != theirIface {
+			t.Errorf("sw-01's address was taken: %v", obj)
+		}
+	}
+	x.converged(t, sw1, sw2)
+}
+
+// 15e A2: an untagged address of the host on another (unmanaged) device is
+// never adopted for an address without a VRF: it stays where it is, and the
+// declared one is created in the global table.
+func TestIPAddressWithoutVRFDoesNotAdoptAnotherDevicesAddress(t *testing.T) {
+	x := newIPFixture(t)
+	other := x.f.seed("dcim", "devices", client.Object{"name": "hand-made"})
+	otherIface := x.f.seed("dcim", "interfaces", client.Object{"name": "eth0", "device": map[string]interface{}{"id": other["id"]}})
+	theirs := x.f.seed("ipam", "ip-addresses", client.Object{"address": "10.0.0.7/24", "status": "active",
+		"vrf": map[string]interface{}{"id": x.lab, "name": "Lab"}, "assigned_object_type": "dcim.interface", "assigned_object_id": otherIface["id"]})
+
+	sw1 := testDevice("sw-01", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.7/24"})))
+	x.devices(t, sw1)
+	if n := len(x.addresses()); n != 2 {
+		t.Fatalf("%d addresses, want the hand-made one and a new one for sw-01: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		if utils.GetIDFromObject(obj) == utils.GetIDFromObject(theirs) {
+			if x.c.HasManagedTag(obj) || utils.GetIDFromObject(obj["assigned_object_id"]) != utils.GetIDFromObject(otherIface) {
+				t.Errorf("the hand-made device's address was adopted: %v", obj)
+			}
+		} else if obj["vrf"] != nil {
+			t.Errorf("sw-01's address = %v, want it in the global table", obj)
+		}
+	}
+	x.converged(t, sw1)
 }
 
 // findLockedCopy returns the stored object with that ID, or nil.

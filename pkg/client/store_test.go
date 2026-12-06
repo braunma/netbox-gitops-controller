@@ -596,3 +596,68 @@ func TestStoreAddressWritesKeepHostScopesTrue(t *testing.T) {
 	}
 	cs.requireLists(t, listed+3, "an address in another VRF is read again")
 }
+
+// 15e A9: a write that changes a field a lookup filters on (a device's site,
+// an address's VRF, an interface's tags) leaves that lookup to NetBox: the
+// store never answers "none" from the object as it was before the write.
+func TestStoreWriteOfAFilteredFieldIsLive(t *testing.T) {
+	cs, c := newStoreServer(t, dev(1, 1, "sw1"))
+	c.Load("dcim", "devices", "")
+	if err := c.Update("dcim", "devices", 1, map[string]interface{}{"site": 2}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, c, "devices", map[string]interface{}{"name": "sw1", "site_id": 2}); len(got) != 1 {
+		t.Errorf("device at its new site = %v, want it", got)
+	}
+
+	cs, c = newStoreServer(t, ipAddr(1, "10.0.0.1/24", 0))
+	c.Load("ipam", "ip-addresses", "address", []string{"10.0.0.1"})
+	if err := c.Update("ipam", "ip-addresses", 1, map[string]interface{}{"vrf": 5}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, c, "ip-addresses", map[string]interface{}{"address": "10.0.0.1", "vrf_id": 5}); len(got) != 1 {
+		t.Errorf("address in its new VRF = %v, want it", got)
+	}
+
+	untagged := iface(1, 7, "eth0", "a")
+	untagged["tags"] = []interface{}{}
+	cs, c = newStoreServer(t, untagged)
+	c.Load("dcim", "interfaces", "device_id", 7)
+	if err := c.Update("dcim", "interfaces", 1, map[string]interface{}{"tags": []interface{}{map[string]interface{}{"slug": "gitops"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if got := find(t, c, "interfaces", map[string]interface{}{"device_id": 7, "name": "eth0", "tag": "gitops"}); len(got) != 1 {
+		t.Errorf("interface with its new tag = %v, want it", got)
+	}
+	cs.requireLists(t, 2, "the tagged interface is looked up")
+}
+
+// 15e A9: a listing a write has touched is not served as listed, so a failed
+// listing after the write never hands out the pre-write snapshot.
+func TestStoreListedIsOnlyWhatIsCovered(t *testing.T) {
+	cs, c := newStoreServer(t, iface(1, 7, "eth0", "old"))
+	c.Load("dcim", "interfaces", "device_id", 7)
+	if _, ok := c.Listed("dcim", "interfaces", "device_id", 7); !ok {
+		t.Fatal("the listing is not stored")
+	}
+	if err := c.Update("dcim", "interfaces", 1, map[string]interface{}{"description": "new"}); err != nil {
+		t.Fatal(err)
+	}
+	cs.failGET = true
+	c.Load("dcim", "interfaces", "device_id", 7)
+	if objs, ok := c.Listed("dcim", "interfaces", "device_id", 7); ok {
+		t.Errorf("Listed after a write and a failed listing = %v, want not stored", objs)
+	}
+}
+
+// 15e A9: moving a module to another device moves its components with it:
+// the component listings of the old and the new device are both dropped.
+func TestStoreModuleMoveDropsBothDevices(t *testing.T) {
+	cs, c := newStoreServer(t, iface(1, 7, "eth0", "a"), iface(2, 8, "eth0", "b"))
+	c.Load("dcim", "interfaces", "device_id", 7, 8)
+	c.reads().keep("dcim", "modules", []Object{{"id": float64(50), "device": float64(7), "module_bay": float64(3)}})
+	_ = c.Update("dcim", "modules", 50, map[string]interface{}{"device": 8})
+	find(t, c, "interfaces", ifaceLookup(8, "eth1"))
+	find(t, c, "interfaces", ifaceLookup(7, "eth1"))
+	cs.requireLists(t, 3, "both devices' interfaces are live after the module moved")
+}

@@ -61,7 +61,7 @@ Everything the pipeline reads, and what setting it does. Set them in
 | `RUN_PLAN` | `true` | Exactly `"false"` skips `go_plan`. A merge request then shows no preview of what `go_apply` will do; `go_plan_full` stays a button. |
 | `REUSE_BUILD` | `false` | Exactly `"true"` makes `go_build` store the binary in the project's package registry and reuse it in later pipelines with the same Go source. See [Building once](#building-once). |
 | `RUN_E2E` | `false` | Exactly `"true"` enables `e2e`. Needs a Docker-executor runner. |
-| `NETBOX_PRUNE` | `true` | Exactly `"false"` drops `--prune` from the sync jobs, so objects removed from the YAML stay in NetBox. Any other value prunes: a `gitops`-tagged object no longer declared is deleted by `go_apply_full` (only a full sync deletes). Untagged objects are never touched. |
+| `NETBOX_PRUNE` | `true` | Exactly `"false"` drops `--prune` from the sync jobs, so objects removed from the YAML stay in NetBox. Any other value prunes: a `gitops`-tagged object a merged commit removed from the YAML, or `deletions.yaml` lists, is deleted by `go_apply_full` (only a full sync deletes); one never declared is kept and reported, and `netbox_drift` proposes it. Untagged objects are never touched. |
 | `NETBOX_SCHEDULED_APPLY` | `false` | Exactly `"true"` lets a **scheduled pipeline** run `go_apply_full` by itself, so hand edits are reverted and removed objects deleted on the schedule. Otherwise the schedule only runs `go_plan_full`, which fails when NetBox differs from the YAML, and applying stays a click. |
 | `EXPORT_SITES` | unset | Comma-separated site slugs for a `netbox_export` run: only objects at those sites are exported (shared definitions always). Set it under **Run pipeline** to adopt a site at a time. |
 | `EXPORT_REFERENCE` | unset | Set to `true` for a `netbox_export` run to also get `export-reference/` in the job artifacts: everything NetBox holds as YAML, including what the repository already declares (`export --all`). For comparing, not merging; it is never committed. |
@@ -304,7 +304,8 @@ For a NetBox that was filled in by hand before this repository existed:
    nothing else should change. A create or a delete there is worth stopping
    for.
 3. Merge, then run `go_apply`. From now on those objects are managed: removing
-   one from the YAML deletes it at the next apply (pruning is on).
+   one from the YAML deletes it at the next `go_apply_full` (pruning is on; a
+   change-based `go_apply` deletes nothing).
 4. Run `netbox_export` again for the next site; it skips what is declared, and
    says "Nothing to export" once everything is.
 

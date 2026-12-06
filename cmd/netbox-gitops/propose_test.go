@@ -122,3 +122,42 @@ func TestProposeKeptIsCheckedLikeTheFindings(t *testing.T) {
 		t.Errorf("nothing kept: %v", err)
 	}
 }
+
+// 15e B2: drift --write proposes the kept objects whenever the planned prune
+// keeps any, also when nobody edited NetBox in the change-log window and the
+// detector therefore planned nothing; without --write nothing is planned.
+func TestProposeKeptWithoutEdits(t *testing.T) {
+	oldDir, oldWrite := dataDir, driftWrite
+	t.Cleanup(func() { dataDir, driftWrite = oldDir, oldWrite })
+	dataDir = t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "definitions", "sites"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "definitions", "sites", "sites.yaml"), []byte("- { name: Other, slug: other }\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := netBoxWith(t, map[string][]client.Object{"dcim/sites": {{"id": 1, "name": "Kept", "slug": "kept", "tags": managedTag}}})
+	plans := 0
+	plan := func() ([]client.ChangeRecord, error) {
+		plans++
+		return []client.ChangeRecord{{Action: client.ActionKeep, App: "dcim", Endpoint: "sites", Object: "slug=kept", ID: 1}}, nil
+	}
+	driftWrite = false
+	if planned, err := keptPlan(false, nil, plan); err != nil || planned != nil || plans != 0 {
+		t.Fatalf("without --write: planned %v, %d plans, err %v; want none", planned, plans, err)
+	}
+	driftWrite = true
+	planned, err := keptPlan(false, nil, plan)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := func() (*loader.Dataset, error) { return &loader.Dataset{}, nil }
+	replan := func(*loader.Dataset) ([]client.ChangeRecord, error) { return nil, nil }
+	if err := proposeKept(c, &loader.Dataset{}, planned, nil, load, replan, utils.NewDiscardLogger()); err != nil {
+		t.Fatal(err)
+	}
+	written, _ := os.ReadFile(filepath.Join(dataDir, "definitions", "sites", "sites.yaml")) // #nosec G304 -- the test's own directory
+	if !strings.Contains(string(written), "slug: kept") {
+		t.Errorf("the kept site is not proposed without an edit in the window:\n%s", written)
+	}
+}

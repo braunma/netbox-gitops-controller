@@ -101,6 +101,8 @@ func (fr *FoundationReconciler) matchRacks(racks []*models.Rack, placements []ra
 		name:       func(i int) string { return racks[i].Name + " (site " + racks[i].SiteSlug + ")" },
 		renameFrom: func(i int) string { return racks[i].RenameFrom },
 		skipped:    func(i int) bool { return !placements[i].ok },
+		origin:     func(i int) any { return racks[i] },
+		planned:    func(i int) bool { return placements[i].siteID == 0 },
 		identities: []identity[int]{func(i int) (string, objectTest) {
 			r := racks[i]
 			return "name " + r.Name + " or its rename_from", func(obj client.Object) (bool, error) {
@@ -213,6 +215,8 @@ func (fr *FoundationReconciler) matchFeeds(racks []*models.Rack, placements []ra
 			return feedKey(rackIDs[d.rack], renameFrom(d))
 		},
 		name: name, renameFrom: renameFrom,
+		origin:  func(d feed) any { return racks[d.rack] },
+		planned: func(d feed) bool { return rackIDs[d.rack] == 0 },
 		adopt: func(d feed) []adoptLookup {
 			var hits []client.Object
 			for _, obj := range untagged[d.rack] {

@@ -29,13 +29,16 @@ type ChangeRecord struct {
 	// for updates.
 	Fields map[string]interface{} `json:"fields,omitempty"`
 
+	// Key and Reason are, for a kept object (ActionKeep), its key and why.
+	Key    string `json:"key,omitempty"`
+	Reason string `json:"reason,omitempty"`
+	// ID is the object's ID in NetBox; 0 for one that does not exist yet.
+	ID int `json:"id,omitempty"`
+
 	// The rest says which object the record is about, for a reader that
 	// has to find it again (the drift detector). None of it is part of the
 	// plan's output.
 
-	// ID is the object's ID in NetBox; 0 for an object that does not exist
-	// yet.
-	ID int `json:"-"`
 	// Lookup is the identity the object was looked up under.
 	Lookup map[string]interface{} `json:"-"`
 	// Before holds, for an update, what NetBox has now in each of Fields.
@@ -52,12 +55,14 @@ type ChangeSummary struct {
 	Update    int `json:"update"`
 	Delete    int `json:"delete"`
 	Unchanged int `json:"unchanged"`
+	// Keep counts the undeclared managed objects a prune kept (D13).
+	Keep int `json:"keep"`
 }
 
 // HasChanges reports whether the run produced (or, in dry-run, would
-// produce) any mutation.
+// produce) any mutation, or kept an undeclared object (NetBox differs either way).
 func (s ChangeSummary) HasChanges() bool {
-	return s.Create > 0 || s.Update > 0 || s.Delete > 0
+	return s.Create > 0 || s.Update > 0 || s.Delete > 0 || s.Keep > 0
 }
 
 // ChangeRecorder collects the changes a client makes during a sync run so
@@ -107,13 +112,17 @@ func (r *ChangeRecorder) Records() []ChangeRecord {
 
 // Changes returns only the records that mutate NetBox (everything except
 // unchanged objects and what a prune kept). The result is never nil so it
-// serializes to a JSON array.
-func (r *ChangeRecorder) Changes() []ChangeRecord {
+// serializes to a JSON array. Plan, what --output json lists, adds what a
+// prune kept.
+func (r *ChangeRecorder) Changes() []ChangeRecord { return r.list(false) }
+func (r *ChangeRecorder) Plan() []ChangeRecord    { return r.list(true) }
+
+func (r *ChangeRecorder) list(kept bool) []ChangeRecord {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]ChangeRecord, 0, len(r.records))
 	for _, rec := range r.records {
-		if rec.Action != ActionUnchanged && rec.Action != ActionKeep {
+		if rec.Action != ActionUnchanged && (kept || rec.Action != ActionKeep) {
 			out = append(out, rec)
 		}
 	}
@@ -135,6 +144,8 @@ func (r *ChangeRecorder) Summary() ChangeSummary {
 			s.Delete++
 		case ActionUnchanged:
 			s.Unchanged++
+		case ActionKeep:
+			s.Keep++
 		}
 	}
 	return s

@@ -450,6 +450,7 @@ func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements 
 		record: vr.client, kind: vmKind, declared: seq(len(vms)), list: true, report: vr.reportUndeclared,
 		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
 		skipped: func(i int) bool { return placements[i].skipped() },
+		origin:  func(i int) any { return vms[i] },
 		identities: []identity[int]{func(i int) (string, objectTest) {
 			vm, p := vms[i], placements[i]
 			if vm.VMID <= 0 || !inCluster(i) {

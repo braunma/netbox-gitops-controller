@@ -335,3 +335,20 @@ func TestGateDeletesWhatDeletionsYAMLLists(t *testing.T) {
 		t.Errorf("Unmet logged a reached entry: %q", out)
 	}
 }
+
+// 15e A7: an address moved from one device to another in one commit is
+// removed from the first and declared on the second; a key head still
+// declares is never "removed by a commit".
+func TestGateKeepsAKeyHeadStillDeclares(t *testing.T) {
+	on := func(name string, ips ...models.IPConfig) *models.DeviceConfig {
+		return &models.DeviceConfig{Name: name, Interfaces: []models.InterfaceConfig{{Name: "eth0", IPs: ips}}}
+	}
+	ip := models.IPConfig{Address: "10.0.0.1/24"}
+	base := &loader.Dataset{Devices: []*models.DeviceConfig{on("a", ip), on("b")}}
+	head := &loader.Dataset{Devices: []*models.DeviceConfig{on("a"), on("b", ip)}}
+	gone := Compare(base, head, nil).Gone
+	addr := client.Object{"vrf": nil, "address": "10.0.0.1/24"}
+	if _, why := NewGate(gone, head).Decide("ipam", "ip-addresses", []client.Object{addr})(addr); why == "" {
+		t.Errorf("the address head declares on b is deleted (gone %v)", gone)
+	}
+}

@@ -183,9 +183,10 @@ func runDrift(cmd *cobra.Command, args []string) error {
 	// The plan of a full sync, as the detector reads it: what a sync would
 	// change is the truth about what is at stake, for every kind of object.
 	var planned []client.ChangeRecord
+	planRan := false
 	plan := func() ([]client.ChangeRecord, error) {
 		records, err := planFullSync(netboxURL, netboxToken, head, gate.Decide)
-		planned = records
+		planned, planRan = records, true
 		return records, err
 	}
 
@@ -225,6 +226,10 @@ func runDrift(cmd *cobra.Command, args []string) error {
 	}
 	replan := func(ds *loader.Dataset) ([]client.ChangeRecord, error) {
 		return planFullSync(netboxURL, netboxToken, ds, gate.Decide)
+	}
+	if planned, err = keptPlan(planRan, planned, plan); err != nil {
+		logger.Error("The kept objects were not proposed: planning a full sync failed", err)
+		return err
 	}
 	if err := proposeKept(c, head, planned, patterns, load, replan, logger); err != nil {
 		return err
@@ -297,6 +302,15 @@ func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 	}
 	gate, _ := pruneGate(repo, paths, state, head, logger)
 	return gate
+}
+
+// keptPlan is the plan proposeKept reads: the detector's (made only on edits in
+// the change-log window), else, with --write, one made for the kept objects.
+func keptPlan(ran bool, planned []client.ChangeRecord, plan func() ([]client.ChangeRecord, error)) ([]client.ChangeRecord, error) {
+	if ran || !driftWrite {
+		return planned, nil
+	}
+	return plan()
 }
 
 // proposeKept writes, with --write, what the planned prune keeps (D13) into

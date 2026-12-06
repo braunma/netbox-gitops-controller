@@ -83,7 +83,7 @@ func main() {
 	rootCmd.Flags().StringVar(&siteFilter, "site", "", "Restrict reconciliation to devices and VMs of a single site slug")
 	rootCmd.Flags().StringVar(&deviceFilter, "device", "", "Restrict device reconciliation to a single device name")
 	rootCmd.Flags().StringVar(&vmFilter, "vm", "", "Restrict virtual machine reconciliation to a single VM name")
-	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete gitops-managed objects that are no longer declared in YAML (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
+	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete the gitops-managed objects a merged commit removed from the YAML or deletions.yaml lists; any other undeclared one is kept and reported (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
 	rootCmd.Flags().BoolVar(&fullSync, "full", false, "Reconcile everything the YAML declares, not only what changed since the last completed sync. This is what reverts edits made in NetBox by hand and what --prune needs")
 	rootCmd.Flags().BoolVar(&verboseOutput, "verbose", false, "Print a line for everything the sync looks at, including what is loaded, derived and found unchanged. Without it the output is the scope, the changes, the warnings and the summary")
 	rootCmd.Flags().StringVar(&changedSince, "changed-since", "", "Reconcile only what changed since this commit, instead of the commit NetBox has on record (tag gitops-state)")
@@ -181,6 +181,13 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Error("Failed to initialize NetBox client", err)
 		return err
 	}
+
+	c.SetOrigin(func(obj any) string {
+		if o := ds.Origins[obj]; o.Line > 0 {
+			return fmt.Sprintf("%s:%d", o.File, o.Line)
+		}
+		return ds.Origins[obj].File
+	})
 
 	// Fail fast and legibly on a NetBox too old for the API fields used below.
 	if err := c.CheckVersion(); err != nil {
@@ -320,7 +327,8 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("═══════════════════════════════════════════════════════")
 
 		if ignored := dataLoader.IgnoredFiles(); len(ignored) > 0 {
-			logger.Info("Pruning with %d ignored file(s) skipped; their managed objects are kept and reported as not declared", len(ignored))
+			logger.Warning("Pruning with %d ignored file(s) skipped (%s); the objects they declare are kept and reported as not deleted",
+				len(ignored), strings.Join(ignored, ", "))
 		}
 
 		gate, advance := pruneGate(scope.repo, scope.paths, scope.state, &ds, logger)
@@ -345,18 +353,18 @@ func runSync(cmd *cobra.Command, args []string) error {
 	logger.Info("═══════════════════════════════════════════════════════")
 	if dryRun {
 		logger.Warning("DRY RUN COMPLETE: No changes applied")
-		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	} else {
 		logger.Success("SYNC COMPLETE: Changes applied successfully")
-		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	}
 	logger.Info("NetBox API requests: %d", c.RequestCount())
 	logger.Info("═══════════════════════════════════════════════════════")
 
 	if outputFormat == "json" {
-		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Changes()); err != nil {
+		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Plan()); err != nil {
 			logger.Error("Failed to write JSON plan", err)
 			return err
 		}
@@ -819,9 +827,9 @@ func parseOnly(values []string) (map[string]bool, error) {
 // Cables come first in the devices phase: a managed cable the run did not
 // claim is an orphan like any other object. They come once more at the very
 // end, for what the run's own deletions leave behind: NetBox removes a
-// deleted port's terminations but keeps the cable object, with no ends, and
-// such a cable can never be reached again, so it is swept whether or not it
-// carries the tag.
+// deleted port's terminations but keeps the cable object. One left with no
+// ends can never be reached again, so it is swept whether or not it carries
+// the tag; one with an end left is decided like any undeclared cable.
 func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	var targets []client.PruneTarget
 	unterminated := map[string]interface{}{"unterminated": "true"}

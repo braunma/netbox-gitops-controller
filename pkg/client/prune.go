@@ -127,7 +127,9 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 		}
 		for _, obj := range extra {
 			id := utils.GetIDFromObject(obj)
-			if id == 0 {
+			// NetBox's unterminated filter also returns a cable with one end
+			// left; only one with no end at all is nobody's.
+			if id == 0 || hasEnd(obj, "a_terminations") || hasEnd(obj, "b_terminations") {
 				continue
 			}
 			if !have[id] {
@@ -171,7 +173,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 					key = label
 				}
 				c.logger.Warning("  ⚠ not deleted: %s %s (%s; ID %d)", t.Endpoint, key, why, id)
-				c.Recorder().Record(ChangeRecord{Action: ActionKeep, App: t.App, Endpoint: t.Endpoint, Object: label, ID: id})
+				c.Recorder().Record(ChangeRecord{Action: ActionKeep, App: t.App, Endpoint: t.Endpoint, Object: label, ID: id, Key: key, Reason: why})
 				continue
 			}
 		}
@@ -200,6 +202,11 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 	}
 
 	return deleted, errors.Join(errs...)
+}
+
+func hasEnd(cable Object, key string) bool {
+	list, _ := cable[key].([]interface{})
+	return len(list) > 0
 }
 
 // cableLabel renders a cable as its two ends, "sw-01[Eth1/1] <-> pp-01[1]",

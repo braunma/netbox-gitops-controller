@@ -68,6 +68,12 @@ type matchInput[T any] struct {
 	was   func(T, client.Object) string
 	// report logs the managed objects of the kind no declaration has.
 	report bool
+	// declaredTwice: oneObject makes one key one object (IP addresses);
+	// origin is the loaded object naming a declaration's file (nil: itself);
+	// planned marks a key holding an ID only planned in this --dry-run.
+	oneObject bool
+	origin    func(T) any
+	planned   func(T) bool
 }
 
 // identity is a secondary identity of a declaration (see matchInput).
@@ -237,6 +243,9 @@ func (in matchInput[T]) decide() (matchResult, error) {
 		}
 		in.managed = managed
 	}
+	if err := in.declaredTwice(); err != nil {
+		return matchResult{}, err
+	}
 	skipped := func(d T) bool { return in.skipped != nil && in.skipped(d) }
 	keys := map[string]bool{}
 	var skippedTests []objectTest
@@ -355,6 +364,48 @@ func (in matchInput[T]) decide() (matchResult, error) {
 	}
 	res.read = append(append([]client.Object(nil), in.managed...), adopted...)
 	return res, nil
+}
+
+// declaredTwice stops the run when two declarations of the kind have one
+// key (the second would overwrite the first), or when a rename_from names
+// the key another declaration has (the two would swap their attributes).
+func (in matchInput[T]) declaredTwice() error {
+	if in.oneObject {
+		return nil
+	}
+	where := func(d T) string {
+		var obj any = d
+		if in.origin != nil {
+			obj = in.origin(d)
+		}
+		return in.name(d) + strings.TrimSuffix(" ("+in.record.Origin(obj)+")", " ()")
+	}
+	skip := func(d T) bool { return in.key(d) == "" || in.planned != nil && in.planned(d) }
+	first := map[string]T{}
+	var twice []string
+	for _, d := range in.declared {
+		if prev, ok := first[in.key(d)]; ok && !skip(d) {
+			twice = append(twice, where(prev)+" and "+where(d))
+		} else if !skip(d) {
+			first[in.key(d)] = d
+		}
+	}
+	if len(twice) > 0 {
+		return fmt.Errorf("%ss declared twice under one %s: %s; nothing was changed in the %s phase. Remove or rename one of each pair",
+			in.kind.label, in.kind.noun(), strings.Join(twice, "; "), in.kind.label)
+	}
+	for _, d := range in.declared {
+		if in.previous == nil || skip(d) {
+			continue
+		}
+		if prev := in.previous(d); prev != "" && prev != in.key(d) {
+			if other, ok := first[prev]; ok {
+				return fmt.Errorf("%s %s (rename_from %s) and %s swap names; rename one of them in a separate commit."+
+					" Nothing was changed in the %s phase", in.kind.label, where(d), in.renameFrom(d), where(other), in.kind.label)
+			}
+		}
+	}
+	return nil
 }
 
 func anyTest(tests []objectTest, obj client.Object) (bool, error) {
@@ -538,14 +589,15 @@ func (k matchKind) fallbackID(name, where string, found []client.Object) (int, e
 }
 
 // reportUndeclared lists, from the run record (no request), the managed
-// objects of the kind no declaration has. --prune deletes them, not this.
+// objects of the kind no declaration has. --prune decides on them (D13), not
+// this.
 func (k matchKind) reportUndeclared(c *client.NetBoxClient) {
 	objs := c.UndeclaredManaged(k.app, k.endpoint)
 	if len(objs) == 0 {
 		return
 	}
 	c.Logger().Info("%d %s(s) tagged %s in NetBox are not declared in the YAML and are left as they are"+
-		" (--prune deletes them): %s", len(objs), k.label, constants.ManagedTagSlug, k.describe(objs))
+		" (--prune deletes only those a commit removed or deletions.yaml lists): %s", len(objs), k.label, constants.ManagedTagSlug, k.describe(objs))
 }
 
 // customFieldInt reads an integer custom field of a NetBox object; 0 when

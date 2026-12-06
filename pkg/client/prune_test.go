@@ -59,7 +59,8 @@ func (p *pruneTestServer) handle(w http.ResponseWriter, r *http.Request) {
 			if wantTag != "" && !objectHasTag(obj, wantTag) {
 				continue
 			}
-			if unterminated && (len(terminations(obj, "a_terminations")) > 0 || len(terminations(obj, "b_terminations")) > 0) {
+			// As NetBox's filter: a cable missing either end is unterminated.
+			if unterminated && len(terminations(obj, "a_terminations")) > 0 && len(terminations(obj, "b_terminations")) > 0 {
 				continue
 			}
 			results = append(results, obj)
@@ -303,6 +304,43 @@ func TestPruneAlsoFilterIgnoresTag(t *testing.T) {
 	want := []string{"/api/dcim/cables/2/", "/api/dcim/cables/1/"}
 	if len(p.deletes) != 2 || p.deletes[0] != want[0] || p.deletes[1] != want[1] {
 		t.Errorf("deletes = %v, want %v (orphan, then shell; claimed and hand-made kept)", p.deletes, want)
+	}
+}
+
+// 15e A5: NetBox's unterminated filter also returns a cable with one end
+// left, which NetBox keeps when the other end's port or device is deleted.
+// The sweep deletes only a cable with no end at all; a managed cable with one
+// end goes through the decision like any undeclared object (kept here), and
+// an untagged one is left alone.
+func TestPruneSweepKeepsCablesWithOneEnd(t *testing.T) {
+	p, c := newPruneTestServer(t, false)
+	c.decide = func(string, string, []Object) func(Object) (string, string) {
+		return func(Object) (string, string) { return "", "not removed by a commit" }
+	}
+	ends := []interface{}{map[string]interface{}{"object_id": float64(1)}}
+	p.store["dcim/cables"] = []Object{
+		{"id": float64(1), "display": "#1: shell", "a_terminations": []interface{}{}, "b_terminations": []interface{}{}},
+		{"id": float64(5), "display": "#5: by hand, one end", "a_terminations": ends, "b_terminations": []interface{}{}},
+		managedObj(6, map[string]interface{}{"display": "#6: managed, one end", "a_terminations": []interface{}{}, "b_terminations": ends}),
+	}
+	also := map[string]interface{}{"unterminated": "true"}
+	if err := c.Prune([]PruneTarget{
+		{App: "dcim", Endpoint: "cables", Also: also, AlsoReason: "has no terminations"},
+		{App: "dcim", Endpoint: "cables", Also: also, AlsoReason: "has no terminations", OnlyAlso: true},
+	}); err != nil {
+		t.Fatalf("Prune: %v", err)
+	}
+	if len(p.deletes) != 1 || p.deletes[0] != "/api/dcim/cables/1/" {
+		t.Errorf("deletes = %v, want only the cable with no ends", p.deletes)
+	}
+	kept := 0
+	for _, r := range c.Recorder().Records() {
+		if r.Action == ActionKeep && r.ID == 6 {
+			kept++
+		}
+	}
+	if kept != 1 {
+		t.Errorf("the managed cable with one end was recorded kept %d times, want once", kept)
 	}
 }
 

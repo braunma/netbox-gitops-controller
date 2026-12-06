@@ -75,11 +75,20 @@ type Gate struct {
 	met    map[*models.Deletion]bool
 }
 
-// NewGate returns the gate for the removed keys and head's deletions.
-func NewGate(gone []Key, head *loader.Dataset) *Gate {
+// NewGate returns the gate for the removed keys and head's deletions; a key head
+// or a parked dataset (files head ignores) still declares is not removed.
+func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
 	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}}
 	for _, k := range gone {
 		g.gone[k] = true
+	}
+	for _, ds := range append(parked, head) {
+		if ds == nil {
+			continue
+		}
+		for _, k := range Compare(ds, &loader.Dataset{}, nil).Gone {
+			delete(g.gone, k)
+		}
 	}
 	for _, d := range head.Deletions {
 		g.listed[Key{d.Kind, strconv.Itoa(d.ID)}] = d

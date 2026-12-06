@@ -4,7 +4,11 @@ package main
 
 import (
 	"cmp"
+	"io/fs"
+	"path/filepath"
+	"slices"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
@@ -22,7 +26,34 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 		logger.Warning("Prune: nothing counts as removed by a commit and deletions.yaml is not read, so no undeclared object is deleted: %s", why)
 		return changeset.NewGate(nil, &loader.Dataset{}), !retry
 	}
-	return changeset.NewGate(changeset.Compare(base, head, nil).Gone, head), true
+	gone := changeset.Compare(base, head, nil).Gone
+	parked, err := loadParked()
+	if err != nil {
+		logger.Warning("Prune: the ignored files do not load (%s), so what they declare is not known; nothing counts as removed by a commit", firstLine(err))
+		gone = nil
+	}
+	return changeset.NewGate(gone, head, parked), true
+}
+
+// loadParked loads, for the gate only, the data with the files this run ignores,
+// if any: what they declare (a file renamed to an ignored name) is not removed.
+func loadParked() (*loader.Dataset, error) {
+	patterns, err := resolveIgnorePatterns()
+	if err != nil {
+		return nil, err
+	}
+	found := false
+	_ = filepath.WalkDir(dataDir, func(_ string, d fs.DirEntry, err error) error {
+		found = found || err == nil && !d.IsDir() && slices.ContainsFunc(patterns, func(p string) bool { ok, _ := filepath.Match(p, d.Name()); return ok })
+		return nil
+	})
+	if !found {
+		return nil, nil
+	}
+	dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
+	dl.SetIgnorePatterns(nil)
+	ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
+	return &ds, err
 }
 
 // pruneBase loads the data of the last pruning run's commit, or says why not.
@@ -47,7 +78,10 @@ func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base
 		if resolved, err = repo.MergeBase(resolved, repo.Head); !dryRun || err != nil {
 			// The base only moves forward: a run from a side branch must not
 			// make what the branch never declared "removed" for the main line.
-			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (a side branch, or rewritten history); the base stays at it", true
+			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (a side branch, or rewritten history); the base stays at it." +
+				" To recover: on a side branch, run --full --prune once from a commit that descends from " + short(commit) +
+				"; after rewritten history, delete pruned= and commit= from the description of the NetBox tag " + constants.StateTagSlug +
+				", and the next --full --prune records a new base (it deletes nothing as removed by a commit)", true
 		}
 	}
 	ds, err := loadBase(repo, resolved, paths)
