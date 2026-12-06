@@ -369,7 +369,8 @@ func (in matchInput[T]) decide() (matchResult, error) {
 }
 
 // declaredTwice stops the run when two declarations of the kind have one
-// key: the second would overwrite the first.
+// key (the second would overwrite the first), or when a rename_from names
+// the key another declaration has (the two would swap their attributes).
 func (in matchInput[T]) declaredTwice() error {
 	if in.oneObject {
 		return nil
@@ -397,11 +398,22 @@ func (in matchInput[T]) declaredTwice() error {
 		}
 		first[k] = d
 	}
-	if len(twice) == 0 {
-		return nil
+	if len(twice) > 0 {
+		return fmt.Errorf("%ss declared twice under one %s: %s; nothing was changed in the %s phase. Remove or rename one of each pair",
+			in.kind.label, in.kind.noun(), strings.Join(twice, "; "), in.kind.label)
 	}
-	return fmt.Errorf("%ss declared twice under one %s: %s; nothing was changed in the %s phase. Remove or rename one of each pair",
-		in.kind.label, in.kind.noun(), strings.Join(twice, "; "), in.kind.label)
+	for _, d := range in.declared {
+		if in.previous == nil || (in.planned != nil && in.planned(d)) {
+			continue
+		}
+		if prev := in.previous(d); prev != "" && prev != in.key(d) {
+			if other, ok := first[prev]; ok {
+				return fmt.Errorf("%s %s (rename_from %s) and %s swap names; rename one of them in a separate commit."+
+					" Nothing was changed in the %s phase", in.kind.label, where(d), in.renameFrom(d), where(other), in.kind.label)
+			}
+		}
+	}
+	return nil
 }
 
 func anyTest(tests []objectTest, obj client.Object) (bool, error) {

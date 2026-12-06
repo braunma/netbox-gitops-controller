@@ -34,3 +34,24 @@ func TestOneKeyDeclaredTwiceStopsTheRun(t *testing.T) {
 	}
 	f.requireMutationCount(t, 0)
 }
+
+// 15e A4: a rename_from naming a key another declaration of the kind
+// declares (two devices that swap names) stops the run before any write:
+// before, each kept its object and the two swapped their attributes.
+func TestSwapThroughRenameFromStopsTheRun(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	seedDeviceFoundation(t, f, c)
+	a, b := testDevice("sw-a"), testDevice("sw-b")
+	a.Serial, b.Serial = "A", "B"
+	if err := NewDeviceReconciler(c).ReconcileDevices([]*models.DeviceConfig{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	a.Name, a.RenameFrom = "sw-b", "sw-a"
+	b.Name, b.RenameFrom = "sw-a", "sw-b"
+	f.resetMutations()
+	err := NewDeviceReconciler(c).ReconcileDevices([]*models.DeviceConfig{a, b})
+	if err == nil || !strings.Contains(err.Error(), "swap names") {
+		t.Fatalf("error = %v, want the swap refused", err)
+	}
+	f.requireMutationCount(t, 0)
+}
