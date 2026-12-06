@@ -216,8 +216,9 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 
 	// An address on an interface without a VRF is the one tagged address
 	// with its host, in whatever VRF, on its own device or VM or on none. One
-	// on another device or VM is not this declaration's: it keeps the
-	// global-table key. Only an untagged address there is adopted (free).
+	// on another device or VM is not this declaration's, however many there
+	// are: it keeps the global-table key. Only an untagged address there is
+	// adopted (free).
 	free := make([][]client.Object, len(decls))
 	for i, d := range decls {
 		m := p.matches[i]
@@ -241,15 +242,14 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 			tagged = append(tagged, obj)
 		}
 		switch {
-		case len(tagged) == 0:
 		case len(own) == 1:
 			m.key = ipObjectKey(own[0])
-		case len(tagged) == 1:
+		case len(own) > 1:
+			return nil, fmt.Errorf("IP address %s %s declares no VRF, and %d IP addresses tagged %s on its own parent or on"+
+				" none have its host address (%s), so it is not clear which of them it is; nothing was changed in the IP"+
+				" address phase. Declare the VRF of the one meant", d.address, d.where, len(own), constants.ManagedTagSlug, ipKind.describe(own))
+		case len(tagged) > 0:
 			m.key = "global/" + m.host
-		default:
-			return nil, fmt.Errorf("IP address %s %s declares no VRF, and %d IP addresses tagged %s have its host address"+
-				" (%s), so it is not clear which of them it is; nothing was changed in the IP address phase. Declare"+
-				" the VRF of the one meant", d.address, d.where, len(tagged), constants.ManagedTagSlug, ipKind.describe(tagged))
 		}
 	}
 

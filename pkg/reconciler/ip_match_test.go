@@ -412,12 +412,47 @@ func TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError(t *testing.T) {
 		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
 		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"}))))
 	x.f.resetMutations()
-	err := NewDeviceReconciler(x.c).ReconcileDevices([]*models.DeviceConfig{
-		testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))})
+	err := NewDeviceReconciler(x.c).ReconcileDevices([]*models.DeviceConfig{testDevice("sw-01", withInterfaces(
+		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
+		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"}),
+		ipOn("eth2", models.IPConfig{Address: "10.0.0.1/24"})))})
 	if err == nil || !strings.Contains(err.Error(), "declares no VRF") {
 		t.Fatalf("error = %v, want the address without a VRF refused", err)
 	}
 	x.f.requireMutationCount(t, 0)
+}
+
+// 15e A1 follow-up: tagged addresses of the host on another device are not
+// the declaration's, however many there are: no error, and the declared one
+// is created in the global table next to them.
+func TestIPAddressWithoutVRFIgnoresTwoOnAnotherDevice(t *testing.T) {
+	x := newIPFixture(t)
+	sw1 := testDevice("sw-01", withInterfaces(
+		ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Prod"}),
+		ipOn("eth1", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"})))
+	x.devices(t, sw1)
+	theirs := x.addresses()
+	sw2 := testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))
+	x.devices(t, sw1, sw2)
+	if n := len(x.addresses()); n != 3 {
+		t.Fatalf("%d addresses, want sw-01's two and a new one for sw-02: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		mine := true
+		for _, was := range theirs {
+			if utils.GetIDFromObject(was) == utils.GetIDFromObject(obj) {
+				mine = false
+				if utils.GetIDFromObject(was["vrf"]) != utils.GetIDFromObject(obj["vrf"]) ||
+					utils.GetIDFromObject(was["assigned_object_id"]) != utils.GetIDFromObject(obj["assigned_object_id"]) {
+					t.Errorf("sw-01's address was changed: %v, was %v", obj, was)
+				}
+			}
+		}
+		if mine && obj["vrf"] != nil {
+			t.Errorf("sw-02's address = %v, want it in the global table", obj)
+		}
+	}
+	x.converged(t, sw1, sw2)
 }
 
 // An address or a prefix whose VRF does not resolve is skipped, never looked
