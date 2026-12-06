@@ -173,7 +173,7 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 					key = label
 				}
 				c.logger.Warning("  ⚠ not deleted: %s %s (%s; ID %d)", t.Endpoint, key, why, id)
-				c.Recorder().Record(ChangeRecord{Action: ActionKeep, App: t.App, Endpoint: t.Endpoint, Object: label, ID: id})
+				c.Recorder().Record(ChangeRecord{Action: ActionKeep, App: t.App, Endpoint: t.Endpoint, Object: label, ID: id, Key: key, Reason: why})
 				continue
 			}
 		}

@@ -353,18 +353,18 @@ func runSync(cmd *cobra.Command, args []string) error {
 	logger.Info("═══════════════════════════════════════════════════════")
 	if dryRun {
 		logger.Warning("DRY RUN COMPLETE: No changes applied")
-		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	} else {
 		logger.Success("SYNC COMPLETE: Changes applied successfully")
-		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	}
 	logger.Info("NetBox API requests: %d", c.RequestCount())
 	logger.Info("═══════════════════════════════════════════════════════")
 
 	if outputFormat == "json" {
-		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Changes()); err != nil {
+		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Plan()); err != nil {
 			logger.Error("Failed to write JSON plan", err)
 			return err
 		}
