@@ -83,7 +83,7 @@ func main() {
 	rootCmd.Flags().StringVar(&siteFilter, "site", "", "Restrict reconciliation to devices and VMs of a single site slug")
 	rootCmd.Flags().StringVar(&deviceFilter, "device", "", "Restrict device reconciliation to a single device name")
 	rootCmd.Flags().StringVar(&vmFilter, "vm", "", "Restrict virtual machine reconciliation to a single VM name")
-	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete gitops-managed objects that are no longer declared in YAML (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
+	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete the gitops-managed objects a merged commit removed from the YAML or deletions.yaml lists; any other undeclared one is kept and reported (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
 	rootCmd.Flags().BoolVar(&fullSync, "full", false, "Reconcile everything the YAML declares, not only what changed since the last completed sync. This is what reverts edits made in NetBox by hand and what --prune needs")
 	rootCmd.Flags().BoolVar(&verboseOutput, "verbose", false, "Print a line for everything the sync looks at, including what is loaded, derived and found unchanged. Without it the output is the scope, the changes, the warnings and the summary")
 	rootCmd.Flags().StringVar(&changedSince, "changed-since", "", "Reconcile only what changed since this commit, instead of the commit NetBox has on record (tag gitops-state)")

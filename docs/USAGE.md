@@ -104,12 +104,12 @@ What it does not do — and a full sync does:
     full sync.
   * **It prunes nothing**, even with `--prune`: pruning looks at every managed
     object a run did not reconcile, which here would be nearly all of them.
-    What is no longer declared is listed, and removed by the next
-    `--full --prune`.
+    What is no longer declared is listed, and deleted by the next
+    `--full --prune` (what a commit removed; see [Pruning Orphans](#pruning-orphans)).
 
 ```bash
 ./netbox-gitops --full            # reconcile everything
-./netbox-gitops --full --prune    # ...and delete what is no longer declared
+./netbox-gitops --full --prune    # ...and delete what a commit removed from the YAML
 ./netbox-gitops --dry-run --full --detailed-exitcode   # drift check: exit 2 = NetBox differs
 ./netbox-gitops --changed-since HEAD~3   # compare against a commit you name
 ./netbox-gitops --dry-run --verbose      # also print everything that was looked at and left alone
@@ -254,7 +254,7 @@ it already announced is still deleted by the next pruning run.
 
 Everything else stays, also a managed object no commit ever declared (made with
 the tag by hand, or left over from before the repository). The run reports each
-one as `not deleted: <kind> <key> (not removed by a commit; see drift)`.
+one as `not deleted: <endpoint> <key> (not removed by a commit; see drift; ID <id>)`.
 `drift` describes them, and `drift --write` writes each into the YAML with a
 comment; keep one by declaring it (commit what `--write` wrote), or delete it
 through a merge request by listing it in `deletions.yaml` at the root of the

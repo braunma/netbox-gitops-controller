@@ -6,9 +6,17 @@ How the controller behaves in the cases that surprise people, and what its error
 
 Every object is matched against NetBox by an **identifying field**. That is what
 makes the sync idempotent — and it is also why editing that field is not an
-ordinary change. The old value stops matching anything, so the object is created
-a *second* time and the original is left behind, still holding every reference
-that pointed at it. Nothing errors; you just quietly end up with two.
+ordinary change: the old value stops matching. The sync then looks for the one
+managed object no declaration has that the YAML still identifies another way (a
+device's asset tag, serial or rack slot; a VM's `vmid` in its cluster; a VLAN's
+name in its group; an address's host; an IP range it overlaps; the name of a
+slug-keyed object) and changes it in place. Two such candidates stop the run
+before anything is written. Where nothing else identifies it, the object is
+created a *second* time and the original stays, still holding every reference
+that pointed at it; `--prune` does not delete it, it is reported as not
+declared. Two declarations of one kind with one identity, and a `rename_from`
+that names another declaration's identity (a swap), also stop the run before
+anything is written.
 
 Declare where the object came from and it is renamed in place instead:
 
@@ -83,10 +91,13 @@ match the **filename only**, not the path — a file inside a directory whose
 name matches a pattern is still loaded. An invalid glob fails at startup rather
 than silently matching nothing.
 
-> **Pruning:** A parked file is invisible to the controller, at the commit of
-> the last pruning run as much as now, so no commit removed its objects and
-> `--prune` keeps them (D13), reporting each managed one as `not deleted`. A
-> run that both skips files and uses `--prune` lists the skipped files.
+> **Pruning:** A parked file is invisible to the sync, but not to `--prune`:
+> what a parked file declares was not removed by a commit, also when the file
+> was renamed to an ignored name since the last pruning run, so `--prune` keeps
+> those objects (D13) and reports each managed one as `not deleted`. A run that
+> both skips files and uses `--prune` warns once and names the skipped files.
+> If a skipped file does not load, nothing counts as removed by a commit in
+> that run.
 
 ## Front Ports Across NetBox Releases
 
