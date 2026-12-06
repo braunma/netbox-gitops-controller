@@ -826,9 +826,9 @@ func parseOnly(values []string) (map[string]bool, error) {
 // Cables come first in the devices phase: a managed cable the run did not
 // claim is an orphan like any other object. They come once more at the very
 // end, for what the run's own deletions leave behind: NetBox removes a
-// deleted port's terminations but keeps the cable object, with no ends, and
-// such a cable can never be reached again, so it is swept whether or not it
-// carries the tag.
+// deleted port's terminations but keeps the cable object. One left with no
+// ends can never be reached again, so it is swept whether or not it carries
+// the tag; one with an end left is decided like any undeclared cable.
 func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	var targets []client.PruneTarget
 	unterminated := map[string]interface{}{"unterminated": "true"}
