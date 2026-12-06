@@ -515,6 +515,33 @@ func TestIPAddressWithoutVRFDoesNotTakeAnotherDevicesAddress(t *testing.T) {
 	x.converged(t, sw1, sw2)
 }
 
+// 15e A2: an untagged address of the host on another (unmanaged) device is
+// never adopted for an address without a VRF: it stays where it is, and the
+// declared one is created in the global table.
+func TestIPAddressWithoutVRFDoesNotAdoptAnotherDevicesAddress(t *testing.T) {
+	x := newIPFixture(t)
+	other := x.f.seed("dcim", "devices", client.Object{"name": "hand-made"})
+	otherIface := x.f.seed("dcim", "interfaces", client.Object{"name": "eth0", "device": map[string]interface{}{"id": other["id"]}})
+	theirs := x.f.seed("ipam", "ip-addresses", client.Object{"address": "10.0.0.7/24", "status": "active",
+		"vrf": map[string]interface{}{"id": x.lab, "name": "Lab"}, "assigned_object_type": "dcim.interface", "assigned_object_id": otherIface["id"]})
+
+	sw1 := testDevice("sw-01", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.7/24"})))
+	x.devices(t, sw1)
+	if n := len(x.addresses()); n != 2 {
+		t.Fatalf("%d addresses, want the hand-made one and a new one for sw-01: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		if utils.GetIDFromObject(obj) == utils.GetIDFromObject(theirs) {
+			if x.c.HasManagedTag(obj) || utils.GetIDFromObject(obj["assigned_object_id"]) != utils.GetIDFromObject(otherIface) {
+				t.Errorf("the hand-made device's address was adopted: %v", obj)
+			}
+		} else if obj["vrf"] != nil {
+			t.Errorf("sw-01's address = %v, want it in the global table", obj)
+		}
+	}
+	x.converged(t, sw1)
+}
+
 // findLockedCopy returns the stored object with that ID, or nil.
 func (f *fakeNetBox) findLockedCopy(app, endpoint string, id int) client.Object {
 	f.mu.Lock()

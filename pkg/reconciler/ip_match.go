@@ -217,7 +217,8 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 	// An address on an interface without a VRF is the one tagged address
 	// with its host, in whatever VRF, on its own device or VM or on none. One
 	// on another device or VM is not this declaration's: it keeps the
-	// global-table key.
+	// global-table key. Only an untagged address there is adopted (free).
+	free := make([][]client.Object, len(decls))
 	for i, d := range decls {
 		m := p.matches[i]
 		if m.skip || m.hasVRF || !d.anyVRF {
@@ -225,17 +226,19 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		}
 		var tagged, own []client.Object
 		for _, obj := range found[i] {
-			if !c.HasManagedTag(obj) {
-				continue
-			}
-			tagged = append(tagged, obj)
 			ok, err := ownOrFree(c, obj, d.parent)
-			if err != nil {
+			switch {
+			case err != nil:
 				return nil, err
-			}
-			if ok {
+			case !c.HasManagedTag(obj):
+				if ok {
+					free[i] = append(free[i], obj)
+				}
+				continue
+			case ok:
 				own = append(own, obj)
 			}
+			tagged = append(tagged, obj)
 		}
 		switch {
 		case len(tagged) == 0:
@@ -270,9 +273,9 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 		}},
 		adopt: func(i int) []adoptLookup {
 			d, m := decls[i], p.matches[i]
-			var free []client.Object
+			free := free[i]
 			for _, obj := range found[i] {
-				if !c.HasManagedTag(obj) && ((d.anyVRF && !m.hasVRF) || ipObjectKey(obj) == m.key) {
+				if !c.HasManagedTag(obj) && !(d.anyVRF && !m.hasVRF) && ipObjectKey(obj) == m.key {
 					free = append(free, obj)
 				}
 			}
