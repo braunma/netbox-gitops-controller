@@ -165,6 +165,10 @@ and reported), and the test that proves it.
    keeps the existing error (`TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError`).
    With exactly one tagged candidate on another parent the key becomes
    `global/<host>`, so a new address is created and the other one is left alone.
+   *Resolved by review (A1 follow-up, `d175032`):* candidates on other parents
+   are never the declaration's, however many there are. They are all ignored
+   and the key stays `global/<host>`. Only two or more on the declaration's own
+   parent, or unassigned, are an error.
 3. **A6 errors only when the hand-made cable would change.** A hand-made feed
    cable that already connects exactly the declared ports is left alone and
    does not stop the phase. The order does not say whether that case is also
@@ -187,7 +191,10 @@ and reported), and the test that proves it.
 8. **Docs outside the order's list.** `docs/CONFIGURATION.md` (around lines 59
    and 399) and the doc comment of `loader.IgnoredFiles` still describe the
    pre-D13 prune (undeclared managed objects deleted). C did not touch them
-   because the order does not list them.
+   because the order does not list them. *Resolved by review (C follow-up,
+   `7f307a1`):* `--prune`, `NETBOX_PRUNE` (now naming all four jobs it
+   controls), the summary line (`N kept`) and the `IgnoredFiles` comment
+   describe D13.
 9. **Declarations with planned IDs.** In a dry run, a key that holds an ID only
    planned in that run is not compared by A3/A4, so two such declarations meet
    only at apply. Real runs compare them.
@@ -229,6 +236,8 @@ from its own commit on, and every commit is green on `go test ./...`.
 | B4 | `b5da603` | A base lost to a side branch or rewritten history said only that the base stays, with no way out. | The message says how to recover: run once from a descendant on a side branch; after rewritten history, delete `pruned=`/`commit=` from the `gitops-state` tag. | `TestPruneBaseLostSaysHowToRecover` (cmd/netbox-gitops/prune_test.go) |
 | C | `acc1cd0` | `--prune` help, the undeclared report, USAGE, CI_CD, CONCEPTS and DRIFT described the pre-D13 prune. | They describe D13, parked files after A8, the identity errors of A3/A4, and the log format `not deleted: <endpoint> <key> (<reason>; ID <id>)`. | No test asserts on these texts |
 | — | `6aaad58` | — | Line budget compaction, no behaviour change (Open question 10). | Suite unchanged |
+| A1 follow-up | `d175032` | Two or more tagged addresses of the host on other parents stopped the run with an error, although none is the declaration's. | They are all ignored and the key stays `global/<host>`: a new address is created in the global table and theirs stay untouched. The error is only for two or more on the declaration's own parent or unassigned. | `TestIPAddressWithoutVRFIgnoresTwoOnAnotherDevice` (fails before `d175032`) |
+| C follow-up | `7f307a1` | `docs/CONFIGURATION.md` (`--prune`, `NETBOX_PRUNE`, summary line) and the `loader.IgnoredFiles` comment described the pre-D13 prune. | They describe D13. | No test asserts on these texts |
 
 **Fake and test changes**
 - `pkg/client/prune_test.go` fake (A5): the fake's `unterminated` filter now
@@ -238,12 +247,18 @@ from its own commit on, and every commit is green on `go test ./...`.
   built with `NewGate(gone, &loader.Dataset{})` instead of `&ds`. With `&ds`
   as head, the test expected keys that head still declares to be deleted,
   which is exactly the A7 data loss.
+- `pkg/reconciler/ip_match_test.go` `TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError`
+  (A1 follow-up): the address without a VRF is now declared on sw-01, the
+  device that holds both tagged addresses, instead of on sw-02. On sw-02 the
+  review's rule makes it no error. The assertions are unchanged: the error
+  says "declares no VRF" and there are 0 mutations.
 - No other existing test or assertion changed. New tests were added in the
   files named in the table.
 
 **Line budget**: 44,871 before, 45,119 after (limit 45,121), measured with
 `git ls-tree -r --name-only HEAD pkg cmd | grep '\.go$' | grep -v _test.go | xargs cat | wc -l`
-at `6aaad58`.
+at `7f307a1`. The follow-ups add no production lines (`ip_match.go` stays
+455, `pkg/loader/loader.go` 479 → 479, comment only).
 
 | File | Before | After | Δ |
 |---|---|---|---|
@@ -264,10 +279,10 @@ at `6aaad58`.
 | `pkg/reconciler/virtualization.go` | 803 | 804 | +1 |
 | **Total** | 44,871 | 45,119 | +248 |
 
-**Merge gate** (at `6aaad58`):
+**Merge gate** (at `7f307a1`):
 - `make check`: exit 0, ending "✅ Model validation passed!"
 - `make coverage`: "Total statement coverage: 76.6% (minimum: 65%)"
 - `make build`: exit 0
-  (`go build -ldflags "-X main.version=6aaad58 …" -o netbox-gitops ./cmd/netbox-gitops/`)
+  (`go build … -o netbox-gitops ./cmd/netbox-gitops/`)
 
 ## Review
