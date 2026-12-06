@@ -568,8 +568,8 @@ const devicePreloadMinimum = 10
 // A parent_device that is not declared in this run is left alone: it must
 // already exist in NetBox, and reconcileDevice looks it up there.
 func sortDevicesByDependency(devices []*models.DeviceConfig) ([]*models.DeviceConfig, error) {
-	// First occurrence wins; a duplicate name is a data error that surfaces
-	// with a clearer message when NetBox rejects the second device.
+	// First occurrence wins; a duplicate name is a data error that stops the
+	// run in the match (declaredTwice), before any device is written.
 	indexByName := make(map[string]int, len(devices))
 	for i, d := range devices {
 		if _, seen := indexByName[d.Name]; !seen {

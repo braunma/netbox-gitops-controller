@@ -254,7 +254,7 @@ func matchIPAddresses(c *client.NetBoxClient, decls []*ipDecl) (*ipPhase, error)
 	}
 
 	res, err := matchInput[int]{
-		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed,
+		record: c, kind: ipKind, declared: seq(len(decls)), managed: managed, oneObject: true,
 		key:       func(i int) string { return p.matches[i].key },
 		objectKey: ipObjectKey,
 		name:      func(i int) string { return decls[i].address + " " + decls[i].where },

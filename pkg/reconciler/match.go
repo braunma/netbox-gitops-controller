@@ -68,6 +68,14 @@ type matchInput[T any] struct {
 	was   func(T, client.Object) string
 	// report logs the managed objects of the kind no declaration has.
 	report bool
+	// Two declarations with one key stop the run (declaredTwice), except
+	// where oneObject makes them one object (IP addresses). origin is the
+	// loaded object a declaration comes from, to name its file (nil: the
+	// declaration); planned marks a key that holds an ID only planned in
+	// this --dry-run, which is not compared.
+	oneObject bool
+	origin    func(T) any
+	planned   func(T) bool
 }
 
 // identity is a secondary identity of a declaration (see matchInput).
@@ -237,6 +245,9 @@ func (in matchInput[T]) decide() (matchResult, error) {
 		}
 		in.managed = managed
 	}
+	if err := in.declaredTwice(); err != nil {
+		return matchResult{}, err
+	}
 	skipped := func(d T) bool { return in.skipped != nil && in.skipped(d) }
 	keys := map[string]bool{}
 	var skippedTests []objectTest
@@ -355,6 +366,42 @@ func (in matchInput[T]) decide() (matchResult, error) {
 	}
 	res.read = append(append([]client.Object(nil), in.managed...), adopted...)
 	return res, nil
+}
+
+// declaredTwice stops the run when two declarations of the kind have one
+// key: the second would overwrite the first.
+func (in matchInput[T]) declaredTwice() error {
+	if in.oneObject {
+		return nil
+	}
+	where := func(d T) string {
+		var obj any = d
+		if in.origin != nil {
+			obj = in.origin(d)
+		}
+		if file := in.record.Origin(obj); file != "" {
+			return in.name(d) + " (" + file + ")"
+		}
+		return in.name(d)
+	}
+	first := map[string]T{}
+	var twice []string
+	for _, d := range in.declared {
+		k := in.key(d)
+		if k == "" || (in.planned != nil && in.planned(d)) {
+			continue
+		}
+		if prev, ok := first[k]; ok {
+			twice = append(twice, where(prev)+" and "+where(d))
+			continue
+		}
+		first[k] = d
+	}
+	if len(twice) == 0 {
+		return nil
+	}
+	return fmt.Errorf("%ss declared twice under one %s: %s; nothing was changed in the %s phase. Remove or rename one of each pair",
+		in.kind.label, in.kind.noun(), strings.Join(twice, "; "), in.kind.label)
 }
 
 func anyTest(tests []objectTest, obj client.Object) (bool, error) {

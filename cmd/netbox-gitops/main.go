@@ -182,6 +182,13 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	c.SetOrigin(func(obj any) string {
+		if o := ds.Origins[obj]; o.Line > 0 {
+			return fmt.Sprintf("%s:%d", o.File, o.Line)
+		}
+		return ds.Origins[obj].File
+	})
+
 	// Fail fast and legibly on a NetBox too old for the API fields used below.
 	if err := c.CheckVersion(); err != nil {
 		logger.Error("Unsupported NetBox version", err)

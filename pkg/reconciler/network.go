@@ -429,6 +429,11 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 		name:       func(i int) string { return vlans[i].Name },
 		renameFrom: func(i int) string { return vlans[i].RenameFrom },
 		skipped:    func(i int) bool { return !placements[i].hasSite },
+		origin:     func(i int) any { return vlans[i] },
+		planned: func(i int) bool {
+			p := placements[i]
+			return (p.hasGroup && p.groupID == 0) || (!p.hasGroup && p.siteID == 0)
+		},
 		identities: []identity[int]{func(i int) (string, objectTest) {
 			vlan, p := vlans[i], placements[i]
 			named := func(obj client.Object, group, site int) (bool, error) {
@@ -1115,6 +1120,8 @@ func (nr *NetworkReconciler) matchIPRanges(ranges []*models.IPRange, placements 
 		objectKey: rangeObjectKey,
 		name:      func(i int) string { return rangeName(ranges[i]) },
 		skipped:   func(i int) bool { return !placements[i].ok },
+		origin:    func(i int) any { return ranges[i] },
+		planned:   func(i int) bool { return placements[i].planned() },
 		identities: []identity[int]{func(i int) (string, objectTest) {
 			if placements[i].planned() {
 				return "", nil

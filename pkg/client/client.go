@@ -55,8 +55,9 @@ type NetBoxClient struct {
 	// stateTagID is the ID of the sync state tag once ReadSyncState or a
 	// write has seen it; 0 while it is not known to exist.
 	stateTagID  int
-	statePruned string        // the last pruning run's commit ReadSyncState found
-	decide      PruneDecision // what Prune asks before deleting (D13)
+	statePruned string           // the last pruning run's commit ReadSyncState found
+	decide      PruneDecision    // what Prune asks before deleting (D13)
+	origin      func(any) string // the file a declaration comes from (SetOrigin)
 	// requests counts the HTTP requests sent to NetBox, retries included.
 	requests atomic.Int64
 }
@@ -1347,6 +1348,18 @@ func (c *NetBoxClient) ManagedTagID() int {
 // Logger returns the logger
 func (c *NetBoxClient) Logger() *utils.Logger {
 	return c.logger
+}
+
+// SetOrigin sets what names the file a loaded declaration (by its pointer)
+// comes from, for the messages of the match.
+func (c *NetBoxClient) SetOrigin(origin func(any) string) { c.origin = origin }
+
+// Origin names the file a loaded declaration comes from; "" when unknown.
+func (c *NetBoxClient) Origin(obj any) string {
+	if c.origin == nil {
+		return ""
+	}
+	return c.origin(obj)
 }
 
 // getObjectKeys returns a list of keys in an object for debugging
