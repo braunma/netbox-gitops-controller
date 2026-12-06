@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -106,6 +107,10 @@ type feedCable struct {
 	want map[int]bool
 	// owner is the device of each port in had.
 	owner map[int]int
+	// handMade: the cable does not carry the managed tag. The sync never
+	// changes it: where a declaration (who) would, the phase stops.
+	handMade bool
+	who      string
 }
 
 // reconcileFeedCables cables the power ports of the devices that declare
@@ -143,6 +148,8 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				return nil, fmt.Errorf("failed to read the cable of power feed %s: %w", name, err)
 			}
 			fc.cable = cable
+			managed := dr.client.ManagedTagID()
+			fc.handMade = managed != 0 && !cableHasTag(cable, managed)
 			if hasTermination(cable, "b", typePowerFeed, id) {
 				fc.feedSide = "b"
 			}
@@ -159,6 +166,17 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		order = append(order, id)
 		return fc, nil
 	}
+	// need loads the cable of a feed a declaration (who) needs.
+	need := func(feed client.Object, who string) (*feedCable, error) {
+		fc, err := loadCable(feed)
+		if err == nil && fc.who == "" {
+			fc.who = who
+		}
+		return fc, err
+	}
+	// The PDU outlet cables to take off, deleted once no hand-made feed
+	// cable stops the phase, before any feed cable is written.
+	var offOutlets []func() error
 
 	// The ports of wishing devices whose place this run could not decide (the
 	// feed they name is not in NetBox yet): they stay where they are.
@@ -234,7 +252,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				}
 				continue
 			}
-			target, err := loadCable(feed)
+			target, err := need(feed, device.Name)
 			if err != nil {
 				return err
 			}
@@ -257,10 +275,14 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 						// sync's, and is left alone like any other.
 						cable, err := dr.cable(cableID)
 						if managed := dr.client.ManagedTagID(); err == nil && (managed == 0 || cableHasTag(cable, managed)) {
-							if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
-								return fmt.Errorf("failed to take %s %s off outlet %s: %w", device.Name, portName(port), strings.TrimSpace(peerName), err)
-							}
-							dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+							name, port, outlet := device.Name, portName(port), strings.TrimSpace(peerName)
+							offOutlets = append(offOutlets, func() error {
+								if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
+									return fmt.Errorf("failed to take %s %s off outlet %s: %w", name, port, outlet, err)
+								}
+								dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", name, port, outlet, feedName)
+								return nil
+							})
 							moved = true
 						}
 					}
@@ -276,7 +298,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 					if err != nil {
 						return fmt.Errorf("failed to read the power feed %s %s is on: %w", device.Name, portName(port), err)
 					}
-					from, err := loadCable(other)
+					from, err := need(other, device.Name)
 					if err != nil {
 						return err
 					}
@@ -299,7 +321,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		if err != nil {
 			return fmt.Errorf("failed to read the power feed of power port %d: %w", portID, err)
 		}
-		fc, err := loadCable(feed)
+		fc, err := need(feed, fmt.Sprintf("the PDU cabling of power port %d", portID))
 		if err != nil {
 			return err
 		}
@@ -350,6 +372,20 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		}
 	}
 
+	for _, id := range order {
+		fc, want := cables[id], []int{}
+		for portID := range fc.want {
+			want = append(want, portID)
+		}
+		if fc.handMade && !sameSet(fc.had, want) {
+			return dr.handMadeFeedCable(fc, fc.who)
+		}
+	}
+	for _, off := range offOutlets {
+		if err := off(); err != nil {
+			return err
+		}
+	}
 	// Two passes: a port has one cable, so it must be off its old feed before
 	// it goes onto the new one.
 	for _, id := range order {
@@ -425,6 +461,32 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 	dr.logger.Info("  ⟳ power feed %s: %d → %d power ports", fc.feedName, len(fc.had), len(ports))
 	fc.had = setOf(ports)
 	return nil
+}
+
+// handMadeFeedCable is the error for a declaration (who) that needs a feed
+// whose cable was made by hand: the sync does not change or delete it.
+func (dr *DeviceReconciler) handMadeFeedCable(fc *feedCable, who string) error {
+	seen := map[int]bool{}
+	var reaches []string
+	for _, owner := range fc.owner {
+		if seen[owner] {
+			continue
+		}
+		seen[owner] = true
+		name := fmt.Sprintf("device %d", owner)
+		if dev, err := dr.client.Get("dcim", "devices", owner); err == nil && objectName(dev) != "" {
+			name = objectName(dev)
+		}
+		reaches = append(reaches, name)
+	}
+	sort.Strings(reaches)
+	if len(reaches) == 0 {
+		reaches = []string{"no power port"}
+	}
+	return fmt.Errorf("power feed %s: %s declares it, but its cable %d is not tagged %s (made by hand) and reaches %s;"+
+		" the sync does not change or delete a cable it did not make, and nothing was changed in the power cable phase."+
+		" Recable it by hand, or tag the cable %s to hand it to the sync",
+		fc.feedName, who, utils.GetIDFromObject(fc.cable), constants.ManagedTagSlug, strings.Join(reaches, ", "), constants.ManagedTagSlug)
 }
 
 // powerCableSkipped notes that a power cable the YAML declares could not be
