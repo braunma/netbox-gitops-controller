@@ -256,7 +256,7 @@ write to NetBox outside the sync (`scan`) are the first candidates.
 | 15a | [One match driver: per kind only key, lookups and messages (D1); dead code; ≤ 44,400 lines](plan/15a-one-match-driver.md) | done (44,538 lines, budget missed by 138) |
 | 15c | [One read store filled by chunked bulk listings (D10, D11); takes in 15d; ≤ 44,833 lines; large converged full ≤ 600 requests (today 2,601)](plan/15c-bulk-reads.md) | done (44,871 lines, budget missed by 38; large converged full 135 requests / 34 s) |
 | 16 | Remove the change-based sync (D3) — only if 15c brings a converged full run close to the change-based run (before 15c: 396 s vs. 3.7 s on the large dataset; `main` 588 s); otherwise it stays | dropped: after 15c 34 s vs. 3.7 s on the large dataset; removing it would make the one-change run ten times slower |
-| 15e | [Fixes from the full review: IP without VRF, duplicate keys and swaps, half-connected cables, feed cables, gate hardening, parked files, store invalidation, kept objects in plan and exit code, `drift --write`, texts; ≤ +250 lines](plan/15e-review-fixes.md) | in progress |
+| 15e | [Fixes from the full review: IP without VRF, duplicate keys and swaps, half-connected cables, feed cables, gate hardening, parked files, store invalidation, kept objects in plan and exit code, `drift --write`, texts; ≤ +250 lines](plan/15e-review-fixes.md) | done (45,119 lines; initial run +9 requests from stricter invalidation, converged runs unchanged) |
 | 17 | G-SCAN, G-PLAN, review of the peripheral commands (D5) | open |
 
 Each step gets its work order when the previous one is approved, so it can
@@ -337,4 +337,4 @@ consolidation after 15e states a target from the measurement.
 **Full review of 880b246.** Five read-only reviews (store, deletion,
 matching, parity with `main`, documentation) found data-loss paths, most of
 them already in `main`, and a lost plan/exit-code signal; see
-[15e](plan/15e-review-fixes.md). The merge request to `main` waits for 15e.
+[15e](plan/15e-review-fixes.md). The merge request to `main` waits for 15e (approved on bd21d92).

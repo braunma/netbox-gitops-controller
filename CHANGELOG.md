@@ -348,6 +348,36 @@ are about to run before applying a sync with pruning enabled.
   panels, module bays and parents were not followed). A full, unrestricted
   sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
   addresses and racks in one info line each.
+- **Half-connected and hand-made cables are no longer deleted.** The
+  end-of-run sweep deletes only cables with no end on either side; a cable
+  that lost one end (its other device was deleted in NetBox) is kept unless a
+  commit removed it or `deletions.yaml` lists it. A feed cable without the
+  `gitops` tag is never deleted by rack power: if a declared device needs
+  that feed, the run stops and names the cable.
+- **An address on an interface without a VRF no longer takes another
+  device's address.** It is matched only to an address of its host on the
+  same device or VM, or assigned to nothing; otherwise it is the global
+  table's own address.
+- **BREAKING: one key declared twice, or two declarations swapping names
+  through `rename_from`, stop the run** before anything is written. Before,
+  the second declaration overwrote the first one's object.
+- **Kept objects are in the plan again.** An undeclared managed object that
+  `--prune` keeps is listed in `--output json` (action `keep`, with key, ID
+  and reason), counted in the summary (`N kept`) and makes
+  `--detailed-exitcode` return 2, as a pending delete did before D13. The
+  JSON record of every object now carries its `id`, and objects updated by ID
+  are labelled by their name (`name=<name>`).
+- **`drift --write` proposes kept objects whenever there are any**, not only
+  when someone edited NetBox in the change-log window.
+- **A file parked by renaming it (`_x.yaml`) keeps its objects.** `--prune`
+  no longer counts it as removed by a commit; the run names the files.
+- **Lint warns about a `deletions.yaml` entry the YAML still declares**
+  (`deletion-declared`); `schema/deletion.json` validates the file in editors.
+  The sync state tag `gitops-state` carries a new `pruned=` field.
+- **Pipelines:** `go_plan_full` and `go_apply_full` set `GIT_DEPTH: "0"`; a
+  copied pipeline needs it for `--prune` to delete anything. `make bench`
+  measures requests and time against a NetBox; the e2e scripts refuse a
+  remote NetBox unless `E2E_ALLOW_REMOTE_NETBOX` is set.
 - **A full sync reads in bulk.** Interfaces, ports, module bays, modules,
   device bays, templates and IP addresses are listed for up to 50 devices,
   types or hosts per request instead of one request per object, and
@@ -369,13 +399,13 @@ are about to run before applying a sync with pruning enabled.
   on a side branch or with a base that is not in the clone, nothing
   undeclared is deleted and the run warns. Scripts that used `--prune` on an
   empty data directory to clean NetBox must delete through the API instead.
-- **Two declarations that could both be one moved address stop the run.**
+- **BREAKING: two declarations that could both be one moved address stop the run.**
   When an address leaves its VRF and the same device or VM declares the host
   in two other VRFs in one commit, it is not clear which of them it moved
   to; the run now stops before an address is written and says so. Before,
   the first declaration took the address and the second was created.
   Declare one of them first, then the other in a later commit.
-- **Ambiguous lookups now stop the run.** When the lookup of a declared
+- **BREAKING: ambiguous lookups now stop the run.** When the lookup of a declared
   object (a site, prefix, interface, template or any other type) finds more
   than one object in NetBox, the run stops with an error that names the
   object, the lookup and every matching ID, and nothing is written for it.

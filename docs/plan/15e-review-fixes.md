@@ -286,3 +286,30 @@ at `7f307a1`. The follow-ups add no production lines (`ip_match.go` stays
   (`go build … -o netbox-gitops ./cmd/netbox-gitops/`)
 
 ## Review
+
+Sent back on 9bcf8b1 for two points: A1 with two or more candidates on other
+parents (ignore them, no error) and `docs/CONFIGURATION.md` (C). Done in
+d175032 and 7f307a1. The changed `TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError`
+(declared on the holding device instead of another one; assertions
+unchanged) follows directly from that decision and is accepted.
+
+**Approved on bd21d92 (merge of c1492f0).** Merge gate green (coverage
+76.6 %), 45,119 lines (+248, budget 45,121). Existing tests: 4 lines removed,
+all in the three changes listed in the Report. Against a real NetBox: all
+eight `make e2e` suites, `tests/e2e/drift.sh` and `make bench` (small).
+
+| run | 880b246 (rechecked today) | 15e |
+|---|---:|---:|
+| initial | 550 / 76.3 s | 559 / 79.2 s |
+| converged full | 81 / 8.3 s | 81 / 7.8 s |
+| converged dry run | 79 | 79 |
+| change-based | 33 / 3.3 s | 33 / 3.1 s |
+| one change, full | 82 | 82 |
+
+The converged rows the order fixed are unchanged. The initial run makes 9
+more requests, all `dcim/interfaces?device_id=…` re-listings: A9 now treats a
+write to a filter field as a change, so a device's interfaces are read again
+after the run wrote to them instead of being answered from data that may be
+stale. A run that writes nothing does not pay it. Accepted as the cost of
+the fix; recorded as a deviation from "nothing gets slower" for runs that
+write.
