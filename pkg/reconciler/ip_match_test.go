@@ -486,6 +486,35 @@ func TestPrefixInPlannedVRFIsNew(t *testing.T) {
 	}
 }
 
+// 15e A1: an address on an interface without a VRF is not the tagged address
+// of its host on another device. sw-01 keeps its address in VRF Lab, sw-02
+// gets its own in the global table, and the second run changes nothing.
+func TestIPAddressWithoutVRFDoesNotTakeAnotherDevicesAddress(t *testing.T) {
+	x := newIPFixture(t)
+	sw1 := testDevice("sw-01", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24", VRF: "Lab"})))
+	x.devices(t, sw1)
+	theirs := x.address(t, "10.0.0.1")
+	theirIface := utils.GetIDFromObject(theirs["assigned_object_id"])
+
+	sw2 := testDevice("sw-02", withInterfaces(ipOn("eth0", models.IPConfig{Address: "10.0.0.1/24"})))
+	x.devices(t, sw1, sw2)
+	if n := len(x.addresses()); n != 2 {
+		t.Fatalf("%d addresses, want sw-01's and a new one for sw-02: %v", n, x.addresses())
+	}
+	for _, obj := range x.addresses() {
+		if utils.GetIDFromObject(obj) != utils.GetIDFromObject(theirs) {
+			if obj["vrf"] != nil {
+				t.Errorf("sw-02's address = %v, want it in the global table", obj)
+			}
+			continue
+		}
+		if utils.GetIDFromObject(obj["vrf"]) != x.lab || utils.GetIDFromObject(obj["assigned_object_id"]) != theirIface {
+			t.Errorf("sw-01's address was taken: %v", obj)
+		}
+	}
+	x.converged(t, sw1, sw2)
+}
+
 // findLockedCopy returns the stored object with that ID, or nil.
 func (f *fakeNetBox) findLockedCopy(app, endpoint string, id int) client.Object {
 	f.mu.Lock()
