@@ -179,7 +179,7 @@ func TestPruneKeysRoundTrip(t *testing.T) {
 		}
 	}
 	cables := f.objects("dcim", "cables")
-	decide := f.asNetBox(changeset.NewGate(gone, &ds).Decide)("dcim", "cables", cables)
+	decide := f.asNetBox(changeset.NewGate(gone, &loader.Dataset{}).Decide)("dcim", "cables", cables)
 	for _, o := range cables {
 		if _, why := decide(o); why != "" {
 			t.Errorf("cable %v at removed ports is kept: %s", o["id"], why)
