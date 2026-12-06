@@ -150,13 +150,124 @@ and reported), and the test that proves it.
 - One commit per finding (A1…A9, B1, B2, B4, C), each green on its own.
 
 ## Done when
-- [ ] Merge gate: `make check`, `make coverage`, `make build`
-- [ ] Every A and B finding has a test that fails on 880b246 and passes after
-- [ ] Line budget met; before/after per file
-- [ ] Report: per finding before/after/test; fake and test changes listed
+- [x] Merge gate: `make check`, `make coverage`, `make build`
+- [x] Every A and B finding has a test that fails on 880b246 and passes after
+- [x] Line budget met; before/after per file
+- [x] Report: per finding before/after/test; fake and test changes listed
 
 ## Open questions
+1. **IP addresses are exempt from A3.** `TestReconcileIPAddressesListsEachTableOnce`
+   expects one address declared twice (on two interfaces) to be one address,
+   so the IP match sets `oneObject` and is not checked for a key declared twice.
+   Should a second declaration of one address be an error too?
+2. **A1 still errors when two or more tagged candidates exist elsewhere.** An
+   address without a VRF with no own or free candidate and several tagged ones
+   keeps the existing error (`TestIPAddressWithoutVRFHeldInTwoVRFsIsAnError`).
+   With exactly one tagged candidate on another parent the key becomes
+   `global/<host>`, so a new address is created and the other one is left alone.
+3. **A6 errors only when the hand-made cable would change.** A hand-made feed
+   cable that already connects exactly the declared ports is left alone and
+   does not stop the phase. The order does not say whether that case is also
+   an error.
+4. **A5: untagged cables with one end are never touched.** The sweep skips
+   them, and they are not prune targets because they are untagged. A managed
+   one goes through the D13 decision.
+5. **A8 adds a local YAML load.** A `--prune` run with ignored files present
+   loads the data directory a second time, without ignore patterns, for the
+   gate only. It costs no NetBox requests. If that load fails, nothing counts
+   as removed by a commit in that run (deletions.yaml still applies), and a
+   warning names the error. Should a broken parked file block removal like this?
+6. **B1: `id` is now in the JSON of every record.** It was `json:"-"`. Kept
+   records need it, and `omitempty` drops it for creates. Every
+   `--output json` record now carries the NetBox ID. Is that acceptable for
+   consumers of the plan JSON?
+7. **B2 adds a full plan to `drift --write` with no edits in the window.**
+   Before, the detector did not plan at all then. The extra plan only reads
+   NetBox, and a run without `--write` is unchanged.
+8. **Docs outside the order's list.** `docs/CONFIGURATION.md` (around lines 59
+   and 399) and the doc comment of `loader.IgnoredFiles` still describe the
+   pre-D13 prune (undeclared managed objects deleted). C did not touch them
+   because the order does not list them.
+9. **Declarations with planned IDs.** In a dry run, a key that holds an ID only
+   planned in that run is not compared by A3/A4, so two such declarations meet
+   only at apply. Real runs compare them.
+10. **An extra commit for the line budget.** The fifteen commits A1…C put
+    production code at 45,159 lines, 38 over. A sixteenth commit, `6aaad58`,
+    compacts code and comments added by this order, with no behaviour change.
+    The one visible difference is that the A6 error lists devices as `[a, b]`.
+    The rule is one commit per finding, so should this have been folded into
+    the findings instead?
+11. **Bench not run.** The 15c bench rows (81 / 79 / 33 / 82) need the NetBox
+    at 127.0.0.1:8000, which this order forbids. The fixes add no request to a
+    converged run on paths the tests exercise:
+    - A6's device lookup runs only when the run is about to error.
+    - A8's load is local.
+    - A9 makes `Listed` answer "not stored" only for a part a write touched,
+      and a converged run makes no write.
+
+    `make bench` remains the architect's to confirm.
 
 ## Report
+Worktree branch `worktree-agent-a0927d9537eaccb69`, based on `2048875`. The
+`pkg`/`cmd` code is identical to `880b246`, so each new test fails there, by
+assertion or because the API it calls does not exist yet. Each test passes
+from its own commit on, and every commit is green on `go test ./...`.
+
+| Finding | Commit | Before (what was lost) | After | Test |
+|---|---|---|---|---|
+| A1 | `89c9c4a` | An interface address without a VRF took the key of a tagged address on another device, which was rewritten onto this interface. | The key is rewritten only to an address assigned to nothing or to the same parent. One tagged address elsewhere: the key becomes `global/<host>` and the other address stays. Several: the existing error. | `TestIPAddressWithoutVRFDoesNotTakeAnotherDevicesAddress` (pkg/reconciler/ip_match_test.go) |
+| A2 | `f52ca76` | Adoption took an untagged address of another device by host. | Adoption considers only untagged addresses that are free or on the same parent. | `TestIPAddressWithoutVRFDoesNotAdoptAnotherDevicesAddress` |
+| A3 | `db73fbe` | Two declarations with one key: the second overwrote the first, which was lost. | The phase errors before any write and names both declarations with `file:line` (`SetOrigin`). VMs, VLANs, IP ranges, racks, power feeds and the other matched kinds are covered; IP addresses are exempt (Open question 1). | `TestOneKeyDeclaredTwiceStopsTheRun` (pkg/reconciler/declared_twice_test.go) |
+| A4 | `ef5b92b` | A `rename_from` naming another declaration's key swapped the two objects' attributes. | The phase errors before any write: "… swap names; rename one of them in a separate commit". | `TestSwapThroughRenameFromStopsTheRun` |
+| A5 | `4b2011f` | The `unterminated` sweep deleted cables with one end left, including untagged ones. | The sweep deletes only cables with no end. A managed cable with one end goes through the D13 decision (kept and reported); an untagged one is left alone. | `TestPruneSweepKeepsCablesWithOneEnd` (pkg/client/prune_test.go) |
+| A6 | `940188d` | A hand-made (untagged) power feed cable was rewritten or deleted, and PDU outlet cables were deleted before that was known. | Before any write, a hand-made feed cable that would change stops the phase. The error names the feed, the cable ID and the devices it reaches. Outlet cable deletions wait for that check. | `TestFeedCablesStopAtAHandMadeCable` (pkg/reconciler/rackpower_test.go) |
+| A7 | `face940` | A key that head still declares (moved between files or owners in one commit) counted as removed by that commit and was deleted. | `NewGate` drops from `gone` every key that head declares. | `TestGateKeepsAKeyHeadStillDeclares` (pkg/changeset/prune_test.go) |
+| A8 | `420ea84` | A file renamed to an ignored name made its objects "removed by a commit", so they were deleted. | The gate also loads the ignored files and treats what they declare as not removed. The run warns and names the files. If the files do not load, nothing counts as removed. | `TestPruneKeepsParkedObjects` (cmd/netbox-gitops/prune_test.go) |
+| A9 | `a22cd2b` | The read store answered lookups by tags, parent or site from data a write had changed, and `Listed` answered from such data. A module move refreshed only one device. | A write of any field `decide` reads marks the part as changed. `Listed` answers only for covered parts. A module move drops both devices' components. | `TestStoreWriteOfAFilteredFieldIsLive`, `TestStoreListedIsOnlyWhatIsCovered`, `TestStoreModuleMoveDropsBothDevices` (pkg/client/store_test.go) |
+| B1 | `ac0fd0b` | Kept objects were missing from `--output json`, the summary and `--detailed-exitcode` (exit 0 with objects kept). | Kept records carry `key`, `reason` and `id` in the plan JSON. The summary shows "N kept" and `keep`, and `HasChanges` counts them. | `TestKeptObjectsArePlanned` (pkg/client/d13_test.go) |
+| B2 | `ac05471` | `drift --write` proposed no kept object when nobody had edited anything in the change-log window, because no plan was made. | With `--write`, a plan is made for the kept objects when the detector did not plan. | `TestProposeKeptWithoutEdits` (cmd/netbox-gitops/propose_test.go) |
+| B4 | `b5da603` | A base lost to a side branch or rewritten history said only that the base stays, with no way out. | The message says how to recover: run once from a descendant on a side branch; after rewritten history, delete `pruned=`/`commit=` from the `gitops-state` tag. | `TestPruneBaseLostSaysHowToRecover` (cmd/netbox-gitops/prune_test.go) |
+| C | `acc1cd0` | `--prune` help, the undeclared report, USAGE, CI_CD, CONCEPTS and DRIFT described the pre-D13 prune. | They describe D13, parked files after A8, the identity errors of A3/A4, and the log format `not deleted: <endpoint> <key> (<reason>; ID <id>)`. | No test asserts on these texts |
+| — | `6aaad58` | — | Line budget compaction, no behaviour change (Open question 10). | Suite unchanged |
+
+**Fake and test changes**
+- `pkg/client/prune_test.go` fake (A5): the fake's `unterminated` filter now
+  returns a cable missing *either* end, as NetBox does. Before, it returned
+  only a cable missing both ends.
+- `pkg/reconciler/d13_test.go` `TestPruneKeysRoundTrip` (A7): the gate is
+  built with `NewGate(gone, &loader.Dataset{})` instead of `&ds`. With `&ds`
+  as head, the test expected keys that head still declares to be deleted,
+  which is exactly the A7 data loss.
+- No other existing test or assertion changed. New tests were added in the
+  files named in the table.
+
+**Line budget**: 44,871 before, 45,119 after (limit 45,121), measured with
+`git ls-tree -r --name-only HEAD pkg cmd | grep '\.go$' | grep -v _test.go | xargs cat | wc -l`
+at `6aaad58`.
+
+| File | Before | After | Δ |
+|---|---|---|---|
+| `cmd/netbox-gitops/drift.go` | 498 | 512 | +14 |
+| `cmd/netbox-gitops/main.go` | 978 | 986 | +8 |
+| `cmd/netbox-gitops/prune.go` | 58 | 92 | +34 |
+| `pkg/changeset/prune.go` | 320 | 329 | +9 |
+| `pkg/client/client.go` | 1359 | 1371 | +12 |
+| `pkg/client/prune.go` | 248 | 255 | +7 |
+| `pkg/client/recorder.go` | 152 | 163 | +11 |
+| `pkg/client/store.go` | 770 | 785 | +15 |
+| `pkg/reconciler/devices.go` | 2045 | 2045 | 0 |
+| `pkg/reconciler/ip_match.go` | 433 | 455 | +22 |
+| `pkg/reconciler/match.go` | 597 | 649 | +52 |
+| `pkg/reconciler/network.go` | 1137 | 1144 | +7 |
+| `pkg/reconciler/rackpower.go` | 551 | 603 | +52 |
+| `pkg/reconciler/racks.go` | 315 | 319 | +4 |
+| `pkg/reconciler/virtualization.go` | 803 | 804 | +1 |
+| **Total** | 44,871 | 45,119 | +248 |
+
+**Merge gate** (at `6aaad58`):
+- `make check`: exit 0, ending "✅ Model validation passed!"
+- `make coverage`: "Total statement coverage: 76.6% (minimum: 65%)"
+- `make build`: exit 0
+  (`go build -ldflags "-X main.version=6aaad58 …" -o netbox-gitops ./cmd/netbox-gitops/`)
 
 ## Review
