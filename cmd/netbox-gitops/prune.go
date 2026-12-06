@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"path/filepath"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
@@ -82,7 +83,10 @@ func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base
 		if resolved, err = repo.MergeBase(resolved, repo.Head); !dryRun || err != nil {
 			// The base only moves forward: a run from a side branch must not
 			// make what the branch never declared "removed" for the main line.
-			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (a side branch, or rewritten history); the base stays at it", true
+			return nil, "commit " + short(commit) + ", the last pruning run's, is not in the history of the checked-out commit (a side branch, or rewritten history); the base stays at it." +
+				" To recover: on a side branch, run --full --prune once from a commit that descends from " + short(commit) +
+				"; after rewritten history, delete pruned= and commit= from the description of the NetBox tag " + constants.StateTagSlug +
+				", and the next --full --prune records a new base (it deletes nothing as removed by a commit)", true
 		}
 	}
 	ds, err := loadBase(repo, resolved, paths)

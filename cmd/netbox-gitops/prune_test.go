@@ -184,6 +184,24 @@ func TestPruneKeepsParkedObjects(t *testing.T) {
 	}
 }
 
+// 15e B4: a base lost to rewritten history says how to recover: which field
+// of which state to reset, or from where to run --full --prune.
+func TestPruneBaseLostSaysHowToRecover(t *testing.T) {
+	f, first, second := pruneFixture(t)
+	d := "commit=" + second + " settings=" + f.settings() + " pruned=" + second + " at=2026-11-28T12:00:00Z"
+	f.description = &d
+	f.git("checkout", "-q", "-b", "rewritten", first)
+	f.write("inventory/hardware/active/servers.yaml", "[]\n")
+	f.commit("rewritten")
+	sc, _, _ := f.decide()
+	_, why, _ := pruneBase(sc.repo, sc.paths, sc.state)
+	for _, want := range []string{"pruned=", "gitops-state", "--full --prune", short(second)} {
+		if !strings.Contains(why, want) {
+			t.Errorf("why %q does not say %q", why, want)
+		}
+	}
+}
+
 // A run that pruned records its commit as pruned=; a run that did not keeps
 // the earlier one.
 func TestRecordWritesThePruneBase(t *testing.T) {
