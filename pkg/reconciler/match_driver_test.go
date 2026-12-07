@@ -28,6 +28,10 @@ type driverFixture struct {
 	f   *fakeNetBox
 	c   *client.NetBoxClient
 	log *bytes.Buffer
+	// others are the things out of the run's scope; adoptBy, when set, is
+	// the field the adopt lookup filters on in place of the name.
+	others  []thing
+	adoptBy func(thing) map[string]interface{}
 }
 
 func newDriverFixture(t *testing.T) *driverFixture {
@@ -54,7 +58,7 @@ func field(name, value string) objectTest {
 
 func (m *driverFixture) decide(moves bool, report bool, things ...thing) (matchResult, error) {
 	in := matchInput[thing]{
-		record: m.c, kind: thingKind, declared: things, list: true, report: report,
+		record: m.c, kind: thingKind, declared: things, others: m.others, list: true, report: report,
 		key:        func(d thing) string { return d.name },
 		objectKey:  objectName,
 		previous:   func(d thing) string { return d.renameFrom },
@@ -76,6 +80,9 @@ func (m *driverFixture) decide(moves bool, report bool, things ...thing) (matchR
 			},
 		},
 		adopt: func(d thing) []adoptLookup {
+			if m.adoptBy != nil {
+				return []adoptLookup{{filter: m.adoptBy(d), where: "by slot " + d.slot}}
+			}
 			return []adoptLookup{{filter: map[string]interface{}{"name": d.name}, where: "anywhere"}}
 		},
 		previousLookup: func(d thing) map[string]interface{} {
@@ -215,4 +222,67 @@ func TestDecideReportsUndeclared(t *testing.T) {
 		!strings.Contains(m.log.String(), "1 thing(s) tagged gitops in NetBox are not declared") {
 		t.Errorf("log does not report %q:\n%s", want, m.log.String())
 	}
+}
+
+// A run limited in scope: the object of a declaration it leaves out is not
+// another declaration's, whether it is under the left-out one's name, its
+// rename_from, or found by its identity. It is not undeclared either.
+func TestDecideLeavesTheObjectsOfDeclarationsOutOfScope(t *testing.T) {
+	t.Run("under its name", func(t *testing.T) {
+		// sw-a moved from U10 to U12 in the YAML, not synced yet; sw-b is
+		// declared at U10 and is the only device in scope.
+		m := newDriverFixture(t)
+		m.seed("sw-a", "", "U10", true)
+		m.others = []thing{{name: "sw-a", slot: "U12"}}
+		res, err := m.decide(false, false, thing{name: "sw-b", slot: "U10"})
+		requireIDs(t, res, err, 0)
+		if len(res.undeclared) != 0 {
+			t.Errorf("undeclared = %v, want none", res.undeclared)
+		}
+	})
+	t.Run("under its rename_from", func(t *testing.T) {
+		m := newDriverFixture(t)
+		m.seed("old", "", "U10", true)
+		m.others = []thing{{name: "new", renameFrom: "old"}}
+		res, err := m.decide(false, false, thing{name: "b", slot: "U10"}, thing{name: "c", renameFrom: "old"})
+		requireIDs(t, res, err, 0, 0)
+	})
+	t.Run("found by its identity", func(t *testing.T) {
+		m := newDriverFixture(t)
+		m.seed("a-gui", "S-1", "U10", true)
+		m.others = []thing{{name: "a", serial: "S-1"}}
+		res, err := m.decide(false, false, thing{name: "b", slot: "U10"})
+		requireIDs(t, res, err, 0)
+		if !strings.Contains(m.log.String(), "not in this run's scope") {
+			t.Errorf("no warning:\n%s", m.log.String())
+		}
+	})
+	t.Run("not adopted", func(t *testing.T) {
+		m := newDriverFixture(t)
+		m.seed("sw-a", "", "U10", true)
+		m.others = []thing{{name: "sw-a"}}
+		m.adoptBy = func(d thing) map[string]interface{} { return map[string]interface{}{"slot": d.slot} }
+		res, err := m.decide(false, false, thing{name: "sw-b", slot: "U10"})
+		requireIDs(t, res, err, 0)
+	})
+}
+
+// Two declarations whose adopt lookups find the same untagged object stop
+// the run: each would overwrite the other's attributes on every sync.
+func TestDecideOneUntaggedObjectAdoptedTwiceStopsTheRun(t *testing.T) {
+	m := newDriverFixture(t)
+	m.seed("x", "", "U1", false)
+	m.adoptBy = func(d thing) map[string]interface{} { return map[string]interface{}{"slot": d.slot} }
+	_, err := m.decide(false, false, thing{name: "a", slot: "U1"}, thing{name: "b", slot: "U1"})
+	requireError(t, err, "things a (by adoption by slot U1) and b (by adoption by slot U1) both find the thing x", "nothing was changed in the thing phase")
+}
+
+// A managed object a rename_from claimed is not adopted by another
+// declaration whose lookup finds it.
+func TestDecideDoesNotAdoptAnObjectARenameClaimed(t *testing.T) {
+	m := newDriverFixture(t)
+	old := m.seed("old", "", "U1", true)
+	m.adoptBy = func(d thing) map[string]interface{} { return map[string]interface{}{"slot": d.slot} }
+	res, err := m.decide(false, false, thing{name: "a", renameFrom: "old"}, thing{name: "b", slot: "U1"})
+	requireIDs(t, res, err, old, 0)
 }

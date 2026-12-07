@@ -57,6 +57,7 @@ type NetBoxClient struct {
 	stateTagID  int
 	statePruned string           // the last pruning run's commit ReadSyncState found
 	decide      PruneDecision    // what Prune asks before deleting (D13)
+	pruneKept   PruneKept        // told of what Prune keeps for a reference
 	origin      func(any) string // the file a declaration comes from (SetOrigin)
 	// requests counts the HTTP requests sent to NetBox, retries included.
 	requests atomic.Int64

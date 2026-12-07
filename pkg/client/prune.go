@@ -41,6 +41,14 @@ type PruneDecision func(app, endpoint string, managed []Object) func(Object) (ke
 // SetPruneDecision sets what Prune asks; without one it deletes nothing undeclared.
 func (c *NetBoxClient) SetPruneDecision(d PruneDecision) { c.decide = d }
 
+// PruneKept is told of each undeclared managed object Prune keeps before the
+// PruneDecision is asked: one still referenced by an object reconciled this
+// run.
+type PruneKept func(app, endpoint string, obj Object)
+
+// SetPruneKept sets what Prune tells of the objects it keeps for a reference.
+func (c *NetBoxClient) SetPruneKept(k PruneKept) { c.pruneKept = k }
+
 // Prune deletes the gitops-tagged objects at the given endpoints that were
 // not reconciled during this run and that the PruneDecision lets go; the
 // others are kept and recorded as ActionKeep. Because the query is scoped to
@@ -163,6 +171,9 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 		if c.isReferenced(t.App, t.Endpoint, id) {
 			c.logger.Warning("  ⚠ Keeping %s %s (ID: %d): no longer declared, but still referenced by an object reconciled this run",
 				t.Endpoint, pruneLabel(obj), id)
+			if c.pruneKept != nil {
+				c.pruneKept(t.App, t.Endpoint, obj)
+			}
 			continue
 		}
 

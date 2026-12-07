@@ -390,3 +390,63 @@ func TestGateRemovesAVRFLessInterfaceAddressInAnyVRF(t *testing.T) {
 		t.Error("removing a global standalone address deletes the one in VRF Lab")
 	}
 }
+
+// A removed key whose removal the prune did not finish is held, so the base
+// stays before the commit that removed it: another managed object has the
+// key, the object is still referenced, an ignored file that does not load
+// names it, or its kind was not pruned at all.
+func TestGateHoldsRemovedKeysItKept(t *testing.T) {
+	sw1 := func(id int, site string) client.Object {
+		return client.Object{"id": float64(id), "name": "sw1", "site": map[string]interface{}{"slug": site}}
+	}
+	t.Run("same key twice", func(t *testing.T) {
+		g := NewGate([]Key{{"dcim/devices", "sw1"}}, &loader.Dataset{})
+		a, b := sw1(1, "a"), sw1(2, "b")
+		if _, why := g.Decide("dcim", "devices", []client.Object{a, b})(a); why == "" {
+			t.Fatal("deleted although another managed object has the key")
+		}
+		if held := g.Held(); len(held) != 1 || held[0] != "dcim/devices sw1" {
+			t.Errorf("Held() = %v, want sw1", held)
+		}
+	})
+	t.Run("still referenced", func(t *testing.T) {
+		g := NewGate([]Key{{"dcim/devices", "sw1"}}, &loader.Dataset{})
+		g.Decide("dcim", "devices", nil)
+		g.Kept("dcim", "devices", sw1(1, "a"))
+		if held := g.Held(); len(held) != 1 {
+			t.Errorf("Held() = %v, want sw1", held)
+		}
+	})
+	t.Run("kind not pruned", func(t *testing.T) {
+		g := NewGate([]Key{{"ipam/vlans", "a/100"}}, &loader.Dataset{})
+		g.Decide("dcim", "devices", nil)
+		if held := g.Held(); len(held) != 1 || held[0] != "ipam/vlans a/100" {
+			t.Errorf("Held() = %v, want the VLAN", held)
+		}
+	})
+	t.Run("deleted", func(t *testing.T) {
+		g := NewGate([]Key{{"dcim/devices", "sw1"}}, &loader.Dataset{})
+		a := sw1(1, "a")
+		if _, why := g.Decide("dcim", "devices", []client.Object{a})(a); why != "" {
+			t.Fatalf("kept: %s", why)
+		}
+		if held := g.Held(); len(held) != 0 {
+			t.Errorf("Held() = %v, want none", held)
+		}
+	})
+	t.Run("named by a broken ignored file", func(t *testing.T) {
+		g := NewGate([]Key{{"dcim/devices", "sw1"}, {"dcim/interfaces", "sw2\x00eth0"}, {"dcim/devices", "sw3"}}, &loader.Dataset{})
+		g.Mentioned(FileWords("- { name: \"SW1\", interfaces: { eth0: {} }\n- name: sw2\n  nonsense: [\n"))
+		a, c := sw1(1, "a"), client.Object{"id": float64(3), "name": "sw3"}
+		if _, why := g.Decide("dcim", "devices", []client.Object{a, c})(a); why == "" {
+			t.Error("sw1, which the file names, is deleted")
+		}
+		if _, why := g.Decide("dcim", "devices", []client.Object{a, c})(c); why != "" {
+			t.Errorf("sw3, which the file does not name, is kept: %s", why)
+		}
+		g.Decide("dcim", "interfaces", nil)
+		if held := g.Held(); len(held) != 2 {
+			t.Errorf("Held() = %v, want sw1 and sw2/eth0", held)
+		}
+	})
+}

@@ -79,12 +79,16 @@ type Gate struct {
 	// managed holds, per kind Decide was asked about, the IDs of its managed
 	// objects: what Unmet tells an entry the prune never reached by.
 	managed map[string]map[int]bool
+	// held are the removed keys a managed object still has that this run
+	// kept: their removal is not done, so the base must not move past it
+	// (see Held).
+	held map[Key]bool
 }
 
 // NewGate returns the gate for the removed keys and head's deletions; a key head
 // or a parked dataset (files head ignores) still declares is not removed.
 func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
-	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}}
+	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}, map[Key]bool{}}
 	for _, k := range gone {
 		g.gone[k] = true
 	}
@@ -100,6 +104,89 @@ func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate 
 		g.listed[Key{d.Kind, strconv.Itoa(d.ID)}] = d
 	}
 	return g
+}
+
+// Mentioned takes from the removed keys each one whose every part is among
+// words, the words of an ignored file that does not load: what it declares is
+// not known, so a key it may declare is not removed. Such a key is held: the
+// base stays until the file loads or no longer names it.
+func (g *Gate) Mentioned(words map[string]bool) {
+	for k := range g.gone {
+		if keyMentioned(k.Key, words) {
+			delete(g.gone, k)
+			g.held[k] = true
+		}
+	}
+}
+
+// keyMentioned reports whether every part of a key (its site, owner, name,
+// address ...) is one of words; a part with dashes also counts when each
+// piece is (an IP range's two ends).
+func keyMentioned(key string, words map[string]bool) bool {
+	parts := strings.FieldsFunc(strings.ToLower(key), func(r rune) bool { return strings.ContainsRune("/\x00 []", r) })
+	found := false
+	for _, p := range parts {
+		if p == "<->" || strings.HasPrefix(p, "dcim.") {
+			continue
+		}
+		if !words[p] && !allWords(strings.Split(p, "-"), words) {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+func allWords(pieces []string, words map[string]bool) bool {
+	for _, p := range pieces {
+		if !words[p] {
+			return false
+		}
+	}
+	return len(pieces) > 1
+}
+
+// FileWords are the words of a YAML file for Mentioned: its text split at
+// white space, quotes, brackets, commas and slashes, with a trailing colon
+// dropped, in lower case (a key is compared in lower case too). It reads a
+// file that does not parse too.
+func FileWords(text string) map[string]bool {
+	words := map[string]bool{}
+	for _, w := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\r\n\"'{}[],/#", r) }) {
+		if w = strings.ToLower(strings.TrimSuffix(w, ":")); w != "" {
+			words[w] = true
+		}
+	}
+	return words
+}
+
+// Kept tells the gate of an object the prune kept before asking Decide
+// (still referenced by an object reconciled this run): a removed key it has
+// is held.
+func (g *Gate) Kept(app, endpoint string, obj client.Object) {
+	kind := app + "/" + endpoint
+	if key, ok, err := NetBoxKey(kind, obj); ok && err == nil && g.gone[Key{kind, key}] {
+		g.held[Key{kind, key}] = true
+	}
+}
+
+// Held lists, as the log writes them, the removed keys whose removal this
+// run did not finish: a managed object that has one was kept (another has
+// the same key, it is still referenced, an ignored file that does not load
+// may declare it), or its kind was not pruned at all. While there are any,
+// the base must not advance, or they would no longer count as removed.
+func (g *Gate) Held() []string {
+	var out []string
+	for k := range g.held {
+		out = append(out, k.Kind+" "+Display(k.Key))
+	}
+	for k := range g.gone {
+		if _, pruned := g.managed[k.Kind]; !pruned && NetBoxKeys[k.Kind] != nil && !g.held[k] {
+			out = append(out, k.Kind+" "+Display(k.Key))
+		}
+	}
+	slices.Sort(out)
+	return out
 }
 
 // SetBase tells the gate which addresses the base declared on an interface
@@ -187,6 +274,9 @@ func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client
 		case err != nil:
 			return "", "its key cannot be read (" + err.Error() + ")"
 		case count[key] > 1:
+			if g.gone[Key{kind, key}] {
+				g.held[Key{kind, key}] = true
+			}
 			return Display(key), "another managed object has the same key"
 		case g.gone[Key{kind, key}]:
 			return Display(key), ""

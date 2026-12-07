@@ -47,13 +47,14 @@ func pruneFixture(t *testing.T) (f *scopeFixture, first, second string) {
 }
 
 // gone runs pruneGate on the fixture and returns whether srv-02 counts as
-// removed, and whether the run may advance the base.
+// removed, and whether the run may advance the base once the devices were
+// pruned (as main decides it: no removed key held).
 func (f *scopeFixture) gone(t *testing.T) (removed, advance bool) {
 	t.Helper()
 	sc, _, ds := f.decide()
 	gate, advance := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger())
 	key, why := gate.Decide("dcim", "devices", nil)(client.Object{"name": "srv-02"})
-	return key == "srv-02" && why == "", advance
+	return key == "srv-02" && why == "", advance && len(gate.Held()) == 0
 }
 
 func TestPruneBase(t *testing.T) {
@@ -232,5 +233,21 @@ func TestRecordWritesThePruneBase(t *testing.T) {
 		if !strings.Contains(*f.description, " pruned="+want+" ") {
 			t.Errorf("pruned %v: tag %q, want pruned=%s", pruned, *f.description, want)
 		}
+	}
+}
+
+// An ignored file that does not load (work in progress) spoils neither
+// commit-based deletion nor the base, nor the other ignored files: srv-02,
+// removed by a commit and named nowhere, goes; what the broken file names
+// would be kept.
+func TestPruneBrokenIgnoredFileDoesNotStopDeletion(t *testing.T) {
+	f, first, _ := pruneFixture(t)
+	f.write("inventory/hardware/active/_wip-servers.yaml", "- { name: \"srv-01\", site: [\n")
+	f.write("inventory/hardware/active/_parked.yaml",
+		"- { name: \"srv-03\", site: \"berlin\", role: \"server\", device_type: \"server\" }\n")
+	f.commit("a work-in-progress file and a parked one")
+	f.recorded(first)
+	if removed, advance := f.gone(t); !removed || !advance {
+		t.Errorf("removed %v advance %v, want srv-02 removed and the base set", removed, advance)
 	}
 }

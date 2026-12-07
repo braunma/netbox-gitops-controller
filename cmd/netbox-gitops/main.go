@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,7 +79,7 @@ func main() {
 	rootCmd.PersistentFlags().StringVar(&configFile, "config", defaultConfigFile, "KEY=value file read into the environment; values already exported win over it")
 	rootCmd.PersistentFlags().StringVar(&dataDir, "data-dir", ".", "Base directory for definitions and inventory (e.g., 'example' for test data)")
 	rootCmd.Flags().StringVar(&outputFormat, "output", "text", "Output format: 'text' or 'json' (json prints the plan to stdout and moves logs to stderr)")
-	rootCmd.Flags().BoolVar(&detailedExitcode, "detailed-exitcode", false, "Exit with code 2 when changes are pending (dry-run) or were applied; 0 means in sync")
+	rootCmd.Flags().BoolVar(&detailedExitcode, "detailed-exitcode", false, "Exit with code 2 when changes are pending (dry-run) or were applied, or when --prune kept a managed object the YAML no longer declares; 0 means in sync")
 	rootCmd.Flags().StringSliceVar(&onlyPhases, "only", nil, fmt.Sprintf("Restrict the sync to specific phases (comma-separated or repeated): %s. \"device-types\" covers module types too; \"devices\" covers the modules installed in them", strings.Join(validPhases, ", ")))
 	rootCmd.Flags().StringVar(&siteFilter, "site", "", "Restrict reconciliation to devices and VMs of a single site slug")
 	rootCmd.Flags().StringVar(&deviceFilter, "device", "", "Restrict device reconciliation to a single device name")
@@ -209,6 +210,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	scope.report(logger)
+	// What the YAML declares before the scope narrows it: a device or VM out
+	// of scope keeps its NetBox object from the ones in scope.
+	every := ds
 	scope.narrow(phases, &ds)
 	scope.begin(c, logger)
 	skipped := scope.skipReason()
@@ -279,7 +283,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 3: Devices")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		later, err := runDevices(c, ds, scope.reportsUndeclared(), logger)
+		later, err := runDevices(c, ds, every.Devices, scope.reportsUndeclared(), logger)
 		if err != nil {
 			return err
 		}
@@ -296,7 +300,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 4: Virtualization")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runVirtualization(c, ds, laterClusters, scope.reportsUndeclared(), logger); err != nil {
+		if err := runVirtualization(c, ds, every.VMs, laterClusters, scope.reportsUndeclared(), logger); err != nil {
 			return err
 		}
 	} else {
@@ -333,9 +337,17 @@ func runSync(cmd *cobra.Command, args []string) error {
 
 		gate, advance := pruneGate(scope.repo, scope.paths, scope.state, &ds, logger)
 		c.SetPruneDecision(gate.Decide)
+		c.SetPruneKept(gate.Kept)
 		if err := c.Prune(pruneTargets(phases)); err != nil {
 			logger.Error("Failed to prune orphaned objects", err)
 			return err
+		}
+		// A removed key this run kept still counts as removed next run only
+		// while the base stays before the commit that removed it.
+		if held := gate.Held(); advance && len(held) > 0 {
+			logger.Warning("Prune: %d object(s) removed by a commit were not deleted this run (%s); the base stays at %s so they still count as removed next run",
+				len(held), strings.Join(held, ", "), short(cmp.Or(scope.state.Pruned, scope.state.Commit)))
+			advance = false
 		}
 		scope.pruned = advance
 		gate.Unmet(logger)
@@ -642,8 +654,9 @@ func resolveDeviceTypeLibrary() string {
 // runDevices loads the device inventory, applies the --site/--device
 // filters, loads the required site caches and reconciles the devices.
 // reportUndeclared lists the managed devices the YAML does not declare; only
-// a run over every declared device may ask for it.
-func runDevices(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
+// a run over every declared device may ask for it. everyDevice is every
+// device the YAML declares, also those the scope leaves out.
+func runDevices(c *client.NetBoxClient, ds loader.Dataset, everyDevice []*models.DeviceConfig, reportUndeclared bool, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
 	allDevices := ds.Devices
 	logger.Debug("Loaded %d devices from inventory", len(allDevices))
 
@@ -681,6 +694,7 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool
 	deviceReconciler.SetDeviceTypes(ds.DeviceTypes)
 	deviceReconciler.SetClusters(ds.Clusters)
 	deviceReconciler.ReportUndeclared(reportUndeclared)
+	deviceReconciler.SetOutOfScope(outOfScope(everyDevice, allDevices))
 	if err := deviceReconciler.ReconcileDevices(allDevices); err != nil {
 		logger.Error("Failed to reconcile devices", err)
 		return nil, err
@@ -693,8 +707,9 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool
 // then assigns the devices whose cluster did not exist yet, or was still at
 // another site, in the device phase (laterClusters), then the virtual machines.
 // reportUndeclared lists the managed VMs the YAML does not declare; only a run
-// over every declared VM may set it.
-func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, reportUndeclared bool, logger *utils.Logger) error {
+// over every declared VM may set it. everyVM is every VM the YAML declares,
+// also those the scope leaves out.
+func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, everyVM []*models.VMConfig, laterClusters []reconciler.DeviceCluster, reportUndeclared bool, logger *utils.Logger) error {
 	virtReconciler := reconciler.NewVirtualizationReconciler(c)
 	virtReconciler.ReportUndeclared(reportUndeclared)
 
@@ -752,6 +767,7 @@ func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters 
 		}
 	}
 
+	virtReconciler.SetOutOfScope(outOfScope(everyVM, vms))
 	if err := virtReconciler.ReconcileVMs(vms); err != nil {
 		logger.Error("Failed to reconcile virtual machines", err)
 		return err
@@ -983,4 +999,19 @@ func resolveDataDir(dir string, explicit bool, logger *utils.Logger) (string, er
 	}
 
 	return "", fmt.Errorf("no valid data directory found: checked '%s' and '%s'", dir, examplePath)
+}
+
+// outOfScope returns the declarations of every that are not in scope.
+func outOfScope[T comparable](every, scope []T) []T {
+	in := make(map[T]bool, len(scope))
+	for _, d := range scope {
+		in[d] = true
+	}
+	var out []T
+	for _, d := range every {
+		if !in[d] {
+			out = append(out, d)
+		}
+	}
+	return out
 }

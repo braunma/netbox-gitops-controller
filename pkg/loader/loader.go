@@ -31,6 +31,9 @@ type DataLoader struct {
 	// ignorePatterns are matched against each file's basename. Empty means
 	// nothing is skipped.
 	ignorePatterns []string
+	// loaded is a file loaded although it matches an ignore pattern (see
+	// LoadIgnoredFile); "" for none.
+	loaded string
 
 	// ignored accumulates the files skipped by those patterns, so a caller can
 	// report them before doing something destructive. Loading is sequential
@@ -59,6 +62,12 @@ func (dl *DataLoader) SetIgnorePatterns(patterns []string) {
 	dl.ignorePatterns = patterns
 }
 
+// LoadIgnoredFile loads the file at path (as IgnoredFiles names it) even
+// though it matches an ignore pattern; the other ignored files stay skipped.
+func (dl *DataLoader) LoadIgnoredFile(path string) {
+	dl.loaded = filepath.Clean(path)
+}
+
 // ValidateIgnorePatterns reports the first pattern that is not a valid glob,
 // so a typo in configuration fails at startup rather than silently matching
 // nothing.
@@ -73,6 +82,9 @@ func ValidateIgnorePatterns(patterns []string) error {
 
 // isIgnored reports whether a file's basename matches any ignore pattern.
 func (dl *DataLoader) isIgnored(path string) bool {
+	if dl.loaded != "" && filepath.Clean(path) == dl.loaded {
+		return false
+	}
 	base := filepath.Base(path)
 	for _, pattern := range dl.ignorePatterns {
 		// A malformed pattern is rejected by ValidateIgnorePatterns at

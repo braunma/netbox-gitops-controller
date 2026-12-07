@@ -439,11 +439,11 @@ func planFullSync(url, token string, ds *loader.Dataset, decide client.PruneDeci
 			return nil, err
 		}
 	}
-	laterClusters, err := runDevices(c, *ds, false, logger)
+	laterClusters, err := runDevices(c, *ds, ds.Devices, false, logger)
 	if err != nil {
 		return nil, err
 	}
-	if err := runVirtualization(c, *ds, laterClusters, false, logger); err != nil {
+	if err := runVirtualization(c, *ds, ds.VMs, laterClusters, false, logger); err != nil {
 		return nil, err
 	}
 	c.SetPruneDecision(decide)

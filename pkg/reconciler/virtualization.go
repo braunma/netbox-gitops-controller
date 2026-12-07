@@ -23,6 +23,17 @@ type VirtualizationReconciler struct {
 	// addressOf the match of each declared address (see matchIPAddresses).
 	addresses *ipPhase
 	addressOf map[*models.IPConfig]*ipMatch
+	// outOfScope are the declared VMs this run leaves out (see
+	// SetOutOfScope).
+	outOfScope []*models.VMConfig
+}
+
+// SetOutOfScope names the declared VMs a run limited in scope (--site, --vm,
+// a change-based sync) does not reconcile. The match gives none of their
+// objects to a VM in scope: not the one under their name or rename_from, nor
+// one their vmid finds.
+func (vr *VirtualizationReconciler) SetOutOfScope(vms []*models.VMConfig) {
+	vr.outOfScope = vms
 }
 
 // ReportUndeclared turns on the line that lists the managed VMs the YAML
@@ -442,12 +453,33 @@ var vmKind = matchKind{
 // name in its declared cluster (anywhere without one). A VM skipped for an
 // unresolved cluster and site only keeps its object from the report.
 func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements []vmPlacement) ([]int, error) {
+	// The VMs out of scope follow those in scope, by index. Only their
+	// cluster is resolved (once per cluster, without a warning): their vmid
+	// is looked for there.
+	inScope := len(vms)
+	vms = append(vms[:inScope:inScope], vr.outOfScope...)
+	placements = append(placements[:inScope:inScope], make([]vmPlacement, len(vr.outOfScope))...)
+	clusters := map[string]vmPlacement{}
+	for i := inScope; i < len(vms); i++ {
+		if cl := vms[i].Cluster; cl != "" {
+			p, ok := clusters[cl]
+			if !ok {
+				p.clusterID, p.clusterSiteID, p.hasCluster = vr.lookupCluster(cl)
+				clusters[cl] = p
+			}
+			placements[i] = p
+		}
+	}
+	others := make([]int, 0, len(vr.outOfScope))
+	for i := inScope; i < len(vms); i++ {
+		others = append(others, i)
+	}
 	name := func(i int) string { return vms[i].Name }
 	rename := func(i int) string { return vms[i].RenameFrom }
 	// A cluster only planned in this --dry-run holds no VM.
 	inCluster := func(i int) bool { return placements[i].hasCluster && placements[i].clusterID != 0 }
 	res, err := matchInput[int]{
-		record: vr.client, kind: vmKind, declared: seq(len(vms)), list: true, report: vr.reportUndeclared,
+		record: vr.client, kind: vmKind, declared: seq(inScope), others: others, list: true, report: vr.reportUndeclared,
 		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
 		skipped: func(i int) bool { return placements[i].skipped() },
 		origin:  func(i int) any { return vms[i] },

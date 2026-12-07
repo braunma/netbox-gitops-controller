@@ -52,6 +52,30 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A run limited in scope no longer takes another declared device's or VM's
+  object.** With `--device`, `--vm`, `--site` or a change-based sync, a
+  device or VM in scope could find, by serial, asset tag, slot or vmid, the
+  managed object of one the run left out and rename it into itself. The
+  objects under the name or `rename_from` of a declaration out of scope, and
+  those its own identities find, now stay its own.
+- **One untagged object is adopted by one declaration only.** Two
+  declarations whose adopt lookups found the same object (a VLAN by its
+  group and another by its site) both took it and overwrote each other on
+  every sync; the run now stops and names both. A managed object a
+  `rename_from` claimed is not adopted by another declaration either.
+- **`--prune` keeps the base while a removal is not done.** When an object a
+  commit removed was kept (another managed object has its key, it is still
+  referenced, its kind was not pruned in this run), the prune base no longer
+  moves past the removing commit, so the object still counts as removed next
+  run instead of being lost to `deletions.yaml`.
+- **An ignored file that does not load no longer stops commit-based
+  deletion.** Each ignored file is loaded on its own when they do not load
+  together; one that fails is reported, keeps only the removed objects it
+  names, and holds the base until it loads.
+- **`--detailed-exitcode` documents that kept objects exit 2.** An undeclared
+  managed object `--prune` keeps is a difference between the YAML and NetBox;
+  the flag help, CONFIGURATION.md and USAGE.md now say so.
+
 - **A pruning run that cannot tell what was removed no longer moves the base.**
   When the ignored files did not load, or the YAML at the last pruning run's
   commit did not load with this controller, `--full --prune` still recorded

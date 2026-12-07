@@ -530,3 +530,25 @@ func TestVLANConvergedRunMakesNoExtraRequest(t *testing.T) {
 		}
 	}
 }
+
+// A run limited to sw-b (--device, a change-based sync) leaves sw-a, which
+// the YAML moved from slot 10 to slot 12, to itself: sw-b, declared in slot
+// 10, is created, and sw-a keeps its name.
+func TestDeviceOutOfScopeKeepsItsObject(t *testing.T) {
+	m := newMatchFixture(t)
+	rackID := m.seedRack(t)
+	a := m.seedDeviceWith("sw-a", inSlot(rackID))
+	m.f.resetMutations()
+
+	dr := NewDeviceReconciler(m.c)
+	dr.SetOutOfScope([]*models.DeviceConfig{testDevice("sw-a", inRack("R01", 12))})
+	if err := dr.ReconcileDevices([]*models.DeviceConfig{testDevice("sw-b", inRack("R01", 10))}); err != nil {
+		t.Fatalf("ReconcileDevices() error = %v", err)
+	}
+	if got := m.device(a)["name"]; got != "sw-a" {
+		t.Errorf("the device out of scope was renamed to %v", got)
+	}
+	if got := len(m.f.objects("dcim", "devices")); got != 2 {
+		t.Errorf("expected sw-b created next to sw-a, got %d devices", got)
+	}
+}

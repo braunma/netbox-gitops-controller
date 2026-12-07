@@ -346,3 +346,18 @@ func TestVLANMatchPlanNamesTheVLAN(t *testing.T) {
 		t.Fatalf("plan = %+v, want one update of VLAN %d named name=mgmt", changes, id)
 	}
 }
+
+// Two declared VLANs whose adopt lookups find the one untagged VLAN (A by
+// its group, B by its site) stop the run: each would take it from the other
+// on every sync.
+func TestVLANMatchOneUntaggedVLANAdoptedTwiceStopsTheRun(t *testing.T) {
+	m := newVLANMatchFixture(t)
+	m.seedVLAN("shared", 100, m.berlin, m.groupID, false)
+	m.f.resetMutations()
+
+	err := m.reconcile(testVLAN("a", 100, "berlin-dc", "fabric"), testVLAN("b", 100, "berlin-dc", ""))
+	if err == nil || !strings.Contains(err.Error(), "both find the VLAN") {
+		t.Fatalf("ReconcileVLANs() error = %v, want both declarations named", err)
+	}
+	m.f.requireMutationCount(t, 0)
+}

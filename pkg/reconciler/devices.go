@@ -83,6 +83,17 @@ type DeviceReconciler struct {
 	// reportUndeclared says whether the run covers every declared device,
 	// so that a managed device none of them matched is truly undeclared.
 	reportUndeclared bool
+	// outOfScope are the declared devices this run leaves out (see
+	// SetOutOfScope).
+	outOfScope []*models.DeviceConfig
+}
+
+// SetOutOfScope names the declared devices a run limited in scope (--site,
+// --device, a change-based sync) does not reconcile. The match gives none of
+// their objects to a device in scope: not the one under their name or
+// rename_from, nor one their asset tag, serial or slot finds.
+func (dr *DeviceReconciler) SetOutOfScope(devices []*models.DeviceConfig) {
+	dr.outOfScope = devices
 }
 
 // ReportUndeclared turns on the line that lists the managed devices the YAML
@@ -1940,7 +1951,7 @@ func (dr *DeviceReconciler) matchDevices(devices []*models.DeviceConfig) error {
 		return declared != "" && have != "" && have != declared
 	}
 	in := matchInput[*models.DeviceConfig]{
-		record: dr.client, kind: deviceKind, declared: devices, list: true, report: dr.reportUndeclared,
+		record: dr.client, kind: deviceKind, declared: devices, others: dr.outOfScope, list: true, report: dr.reportUndeclared,
 		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
 		identities: []identity[*models.DeviceConfig]{
 			func(d *models.DeviceConfig) (string, objectTest) {

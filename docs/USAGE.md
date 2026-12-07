@@ -153,7 +153,9 @@ not change-based.
 ## Drift Detection (CI-friendly)
 
 With `--detailed-exitcode` the process exits with code `2` when changes are
-pending (exit `0` means NetBox is in sync with the YAML). Drift is what nobody
+pending, and also when `--prune` keeps a managed object the YAML no longer
+declares (exit `0` means NetBox is in sync with the YAML). A kept object stays
+a difference until `deletions.yaml` lists it or the YAML declares it again. Drift is what nobody
 changed in the YAML, so the check has to be a full plan. A scheduled CI job
 becomes a drift monitor with zero extra infrastructure:
 

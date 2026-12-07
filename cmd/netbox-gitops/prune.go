@@ -5,6 +5,7 @@ package main
 import (
 	"cmp"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 
@@ -20,9 +21,10 @@ import (
 // counts only with a base. advance says whether this run may become the next
 // base: only when what the commits removed since the base is known (or no base
 // is on record). Not while the base is missing from the clone or does not
-// load, the data is not committed, the checked-out commit does not descend
-// from the base, or the ignored files do not load: moving the base then would
-// lose what was removed in between for good.
+// load, the data is not committed, or the checked-out commit does not descend
+// from the base: moving the base then would lose what was removed in between
+// for good. The run moves the base only if, besides, the gate holds no removed
+// key once the prune is done (see changeset.Gate.Held).
 func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head *loader.Dataset, logger *utils.Logger) (gate *changeset.Gate, advance bool) {
 	base, why, retry := pruneBase(repo, paths, state)
 	if why != "" {
@@ -30,36 +32,81 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 		return changeset.NewGate(nil, &loader.Dataset{}), !retry
 	}
 	gone := changeset.Compare(base, head, nil).Gone
-	parked, err := loadParked()
+	parked, broken, err := loadParked()
 	if err != nil {
-		logger.Warning("Prune: the ignored files do not load (%s), so what they declare is not known; nothing counts as removed by a commit"+
-			" and the base stays at %s until they load", firstLine(err), short(cmp.Or(state.Pruned, state.Commit)))
+		logger.Warning("Prune: the ignored files cannot be listed (%s), so what they declare is not known; nothing counts as removed by a commit"+
+			" and the base stays at %s", firstLine(err), short(cmp.Or(state.Pruned, state.Commit)))
 		return changeset.NewGate(nil, head), false
 	}
-	gate = changeset.NewGate(gone, head, parked)
+	gate = changeset.NewGate(gone, head, parked...)
 	gate.SetBase(base)
+	for _, b := range broken {
+		logger.Warning("Prune: the ignored file %s does not load (%s); a removed object it names is kept, and the base stays until it loads or no longer names one",
+			b.path, firstLine(b.err))
+		gate.Mentioned(b.words)
+	}
 	return gate, true
 }
 
-// loadParked loads, for the gate only, the data with the files this run ignores,
-// if any: what they declare (a file renamed to an ignored name) is not removed.
-func loadParked() (*loader.Dataset, error) {
+// brokenFile is an ignored file that does not load, with its words.
+type brokenFile struct {
+	path  string
+	err   error
+	words map[string]bool
+}
+
+// loadParked loads, for the gate only, the data with each file this run
+// ignores, if any: what they declare (a file renamed to an ignored name) is
+// not removed. All of them are tried together first; when that fails, each
+// is loaded on its own with the data, and one that does not load (work in
+// progress, a copy of a file that declares the same objects) is returned as
+// broken, with its words, and spoils none of the others.
+func loadParked() (parked []*loader.Dataset, broken []brokenFile, err error) {
 	patterns, err := resolveIgnorePatterns()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	found := false
-	_ = filepath.WalkDir(dataDir, func(_ string, d fs.DirEntry, err error) error {
-		found = found || err == nil && !d.IsDir() && slices.ContainsFunc(patterns, func(p string) bool { ok, _ := filepath.Match(p, d.Name()); return ok })
+	var files []string
+	_ = filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && slices.ContainsFunc(patterns, func(pat string) bool { ok, _ := filepath.Match(pat, d.Name()); return ok }) {
+			files = append(files, p)
+		}
 		return nil
 	})
-	if !found {
-		return nil, nil
+	if len(files) == 0 {
+		return nil, nil, nil
 	}
-	dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
-	dl.SetIgnorePatterns(nil)
-	ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
-	return &ds, err
+	load := func(only string) (*loader.Dataset, error) {
+		dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
+		if only == "" {
+			dl.SetIgnorePatterns(nil)
+		} else {
+			dl.SetIgnorePatterns(patterns)
+			dl.LoadIgnoredFile(only)
+		}
+		ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
+		return &ds, err
+	}
+	if ds, err := load(""); err == nil {
+		return []*loader.Dataset{ds}, nil, nil
+	}
+	for _, f := range files {
+		ds, err := load(f)
+		if err == nil {
+			parked = append(parked, ds)
+			continue
+		}
+		text, readErr := os.ReadFile(f)
+		if readErr != nil {
+			return nil, nil, readErr
+		}
+		rel, relErr := filepath.Rel(dataDir, f)
+		if relErr != nil {
+			rel = f
+		}
+		broken = append(broken, brokenFile{path: rel, err: err, words: changeset.FileWords(string(text))})
+	}
+	return parked, broken, nil
 }
 
 // pruneBase loads the data of the last pruning run's commit, or says why not.

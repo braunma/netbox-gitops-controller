@@ -60,7 +60,10 @@ type ChangeSummary struct {
 }
 
 // HasChanges reports whether the run produced (or, in dry-run, would
-// produce) any mutation, or kept an undeclared object (NetBox differs either way).
+// produce) any mutation, or kept an undeclared object (NetBox differs either
+// way). --detailed-exitcode exits 2 on it, and says so in its help and in
+// CONFIGURATION.md: a drift monitor flags a kept object until it is listed in
+// deletions.yaml or declared again.
 func (s ChangeSummary) HasChanges() bool {
 	return s.Create > 0 || s.Update > 0 || s.Delete > 0 || s.Keep > 0
 }

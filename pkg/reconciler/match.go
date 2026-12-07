@@ -44,6 +44,12 @@ type matchInput[T any] struct {
 	// messages, renameFrom is its rename_from.
 	list             bool
 	name, renameFrom func(T) string
+	// others are the declarations of the kind a run limited in scope leaves
+	// out (--device, --vm, --site, a change-based sync). They match nothing
+	// and are written nowhere, but no declaration in scope takes an object
+	// that is theirs: a managed object under one of their keys or previous
+	// keys, or one of their identities finds.
+	others []T
 	// skipped marks a declaration skipped for an unresolved reference: it
 	// is matched by key and previous key only, and no other declaration
 	// takes an unclaimed object one of its identities finds.
@@ -130,6 +136,16 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 	}
 	claimed := make(map[int]bool)
 	reported := make(map[string]bool)
+	// reserved are the keys and previous keys of the declarations out of
+	// the run's scope.
+	reserved := make(map[string]bool, len(in.others))
+	for _, d := range in.others {
+		reserved[in.key(d)] = true
+		if in.previous != nil {
+			reserved[in.previous(d)] = true
+		}
+	}
+	delete(reserved, "")
 	// unique returns the one managed object of a key; a key with several is
 	// noted as a duplicate (once) and matches nothing.
 	unique := func(key string) (client.Object, bool) {
@@ -165,7 +181,7 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 			continue
 		}
 		prev := in.previous(d)
-		if prev == "" || prev == in.key(d) {
+		if prev == "" || prev == in.key(d) || reserved[prev] {
 			continue
 		}
 		if obj, ok := unique(prev); ok {
@@ -181,6 +197,14 @@ func matchObjects[T any](in matchInput[T]) (matchResult, error) {
 	if len(res.duplicates) > 0 {
 		in.write(res)
 		return res, nil
+	}
+	// What is under a key or previous key of a declaration out of scope is
+	// that one's: no declaration in scope finds it by identity or adopts it,
+	// and it is not undeclared.
+	for k := range reserved {
+		for _, obj := range byKey[k] {
+			claimed[utils.GetIDFromObject(obj)] = true
+		}
 	}
 	at, unclaimedToo := in.fallbackAt, in.fallbackAt != nil || in.fallbackUnclaimed != nil
 	if at == nil && in.fallbackUnclaimed != nil {
@@ -257,6 +281,16 @@ func (in matchInput[T]) decide() (matchResult, error) {
 			}
 		}
 	}
+	// A declaration out of the run's scope holds what it would find, as a
+	// skipped one does.
+	for _, d := range in.others {
+		keys[in.key(d)] = true
+		for _, ident := range in.identities {
+			if _, test := ident(d); test != nil {
+				skippedTests = append(skippedTests, test)
+			}
+		}
+	}
 	takenBy := map[int]int{}
 	by := make([]string, len(in.declared))
 	was := make([]client.Object, len(in.declared))
@@ -281,7 +315,7 @@ func (in matchInput[T]) decide() (matchResult, error) {
 				}
 				if ok && held {
 					c.Logger().Warning("  ⚠ %s %s: the %s %s tagged %s may be the one of a %s skipped for an unresolved"+
-						" reference; not taking it", k.label, in.name(d), k.label, k.describe([]client.Object{obj}),
+						" reference or not in this run's scope; not taking it", k.label, in.name(d), k.label, k.describe([]client.Object{obj}),
 						constants.ManagedTagSlug, k.label)
 				}
 				if ok && !held {
@@ -310,8 +344,10 @@ func (in matchInput[T]) decide() (matchResult, error) {
 		}
 		return 0, nil
 	}
-	// adopt finds a declaration as an object NetBox holds without the tag.
-	adopt := func(d T) (int, error) {
+	// adopt finds a declaration as an object NetBox holds without the tag,
+	// or a managed one no key claimed. An object is adopted once: a second
+	// declaration that finds it is an error, as for an identity.
+	adopt := func(i int, d T, unclaimed []client.Object) (int, error) {
 		if in.adopt == nil {
 			return 0, nil
 		}
@@ -325,16 +361,30 @@ func (in matchInput[T]) decide() (matchResult, error) {
 			}
 			var free []client.Object
 			for _, obj := range objs {
-				if key := in.objectKey(obj); !c.HasManagedTag(obj) || !keys[key] || key == in.key(d) {
+				key := in.objectKey(obj)
+				// A managed object is free only while no key claimed it
+				// (a rename_from, a declaration out of scope).
+				managedFree := !keys[key] && objectByID(unclaimed, utils.GetIDFromObject(obj)) != nil
+				if !c.HasManagedTag(obj) || managedFree || key == in.key(d) {
 					free = append(free, obj)
 				}
 			}
 			if len(free) > 0 {
 				id, err := k.fallbackID(in.name(d), l.where, free)
+				if err != nil || id == 0 {
+					return id, err
+				}
+				if j, ok := takenBy[id]; ok && j != i && !(in.oneObject && in.key(in.declared[j]) == in.key(d)) {
+					return 0, fmt.Errorf("%ss %s (by %s) and %s (by adoption %s) both find the %s %s, so it is not clear which"+
+						" of them it is; nothing was changed in the %s phase. Declare them so that only one of them finds it,"+
+						" or create the other in NetBox first",
+						k.label, in.name(in.declared[j]), by[j], in.name(d), l.where, k.label, k.describe(objectsByID(free, id)), k.label)
+				}
+				takenBy[id], by[i] = i, "adoption "+l.where
 				if obj := objectByID(free, id); obj != nil {
 					adopted = append(adopted, obj)
 				}
-				return id, err
+				return id, nil
 			}
 		}
 		return 0, nil
@@ -346,7 +396,7 @@ func (in matchInput[T]) decide() (matchResult, error) {
 		if id, err := identify(i, d, unclaimed); id != 0 || err != nil {
 			return id, err
 		}
-		return adopt(d)
+		return adopt(i, d, unclaimed)
 	}
 	res, err := matchObjects(in)
 	if err != nil {
@@ -629,6 +679,14 @@ func objectByID(objs []client.Object, id int) client.Object {
 		if utils.GetIDFromObject(obj) == id {
 			return obj
 		}
+	}
+	return nil
+}
+
+// objectsByID returns the object of objs with that ID as a list, for describe.
+func objectsByID(objs []client.Object, id int) []client.Object {
+	if obj := objectByID(objs, id); obj != nil {
+		return []client.Object{obj}
 	}
 	return nil
 }
