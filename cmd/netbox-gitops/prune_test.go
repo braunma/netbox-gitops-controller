@@ -129,8 +129,13 @@ func TestPruneBase(t *testing.T) {
 		f.devices("")
 		f.commit("fixed")
 		f.recorded(broken)
-		if removed, advance := f.gone(t); removed || !advance {
-			t.Errorf("removed %v advance %v", removed, advance)
+		// The base stays: moving it would drop what was removed since.
+		if removed, advance := f.gone(t); removed || advance {
+			t.Errorf("removed %v advance %v, want neither", removed, advance)
+		}
+		sc, _, _ := f.decide()
+		if _, why, retry := pruneBase(sc.repo, sc.paths, sc.state); !retry || !strings.Contains(why, "pruned=") || !strings.Contains(why, "deletions.yaml") {
+			t.Errorf("why %q retry %v, want the base kept and how to recover", why, retry)
 		}
 	})
 	t.Run("deletions.yaml counts only committed", func(t *testing.T) {
@@ -179,8 +184,15 @@ func TestPruneKeepsParkedObjects(t *testing.T) {
 	}
 	f.write("inventory/hardware/active/_parked.yaml", "- { name: \"srv-02\", nonsense: [\n")
 	f.commit("break the parked file")
-	if removed, _ := f.gone(t); removed {
-		t.Error("srv-02 is deleted while the parked file does not load")
+	if removed, advance := f.gone(t); removed || advance {
+		t.Errorf("removed %v advance %v, want srv-02 kept and the base kept", removed, advance)
+	}
+	// What a commit removed while the parked file did not load still goes
+	// once it loads again: the base did not move past it.
+	f.write("inventory/hardware/active/_parked.yaml", "[]\n")
+	f.commit("unpark: srv-02 removed for good")
+	if removed, advance := f.gone(t); !removed || !advance {
+		t.Errorf("removed %v advance %v, want srv-02 removed once the parked file loads", removed, advance)
 	}
 }
 

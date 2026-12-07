@@ -18,8 +18,11 @@ import (
 
 // pruneGate returns what --prune asks before deleting (D13); deletions.yaml
 // counts only with a base. advance says whether this run may become the next
-// base: not while the base is missing from the clone, the data is not
-// committed, or the checked-out commit does not descend from the base.
+// base: only when what the commits removed since the base is known (or no base
+// is on record). Not while the base is missing from the clone or does not
+// load, the data is not committed, the checked-out commit does not descend
+// from the base, or the ignored files do not load: moving the base then would
+// lose what was removed in between for good.
 func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head *loader.Dataset, logger *utils.Logger) (gate *changeset.Gate, advance bool) {
 	base, why, retry := pruneBase(repo, paths, state)
 	if why != "" {
@@ -29,10 +32,13 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 	gone := changeset.Compare(base, head, nil).Gone
 	parked, err := loadParked()
 	if err != nil {
-		logger.Warning("Prune: the ignored files do not load (%s), so what they declare is not known; nothing counts as removed by a commit", firstLine(err))
-		gone = nil
+		logger.Warning("Prune: the ignored files do not load (%s), so what they declare is not known; nothing counts as removed by a commit"+
+			" and the base stays at %s until they load", firstLine(err), short(cmp.Or(state.Pruned, state.Commit)))
+		return changeset.NewGate(nil, head), false
 	}
-	return changeset.NewGate(gone, head, parked), true
+	gate = changeset.NewGate(gone, head, parked)
+	gate.SetBase(base)
+	return gate, true
 }
 
 // loadParked loads, for the gate only, the data with the files this run ignores,
@@ -86,7 +92,11 @@ func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base
 	}
 	ds, err := loadBase(repo, resolved, paths)
 	if err != nil {
-		return nil, "the YAML at " + short(resolved) + " does not load with this controller: " + firstLine(err), false
+		// Keep the base: moving it would drop what was removed since without a
+		// trace. Say how to give it up deliberately.
+		return nil, "the YAML at " + short(resolved) + ", the last pruning run's commit, does not load with this controller: " + firstLine(err) +
+			"; the base stays at it. To recover: delete pruned= and commit= from the description of the NetBox tag " + constants.StateTagSlug +
+			", and the next --full --prune records a new base (list in deletions.yaml what was removed since " + short(resolved) + ")", true
 	}
 	return &ds, "", false
 }

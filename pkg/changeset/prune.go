@@ -66,6 +66,8 @@ func NetBoxKey(kind string, o map[string]interface{}) (key string, ok bool, err 
 	return "", false, nil
 }
 
+const ipAddresses = "ipam/ip-addresses"
+
 // Gate decides what a prune deletes (D13): what a commit removed (Gone of the
 // last pruning run's commit) or deletions.yaml lists with its key.
 type Gate struct {
@@ -73,12 +75,16 @@ type Gate struct {
 	head   *loader.Dataset
 	listed map[Key]*models.Deletion // by kind and ID
 	met    map[*models.Deletion]bool
+	anyVRF map[string]bool // addresses the base declares on an interface without a VRF
+	// managed holds, per kind Decide was asked about, the IDs of its managed
+	// objects: what Unmet tells an entry the prune never reached by.
+	managed map[string]map[int]bool
 }
 
 // NewGate returns the gate for the removed keys and head's deletions; a key head
 // or a parked dataset (files head ignores) still declares is not removed.
 func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
-	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}}
+	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}}
 	for _, k := range gone {
 		g.gone[k] = true
 	}
@@ -96,6 +102,29 @@ func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate 
 	return g
 }
 
+// SetBase tells the gate which addresses the base declared on an interface
+// without a VRF: the IP match pairs each with the one tagged address with its
+// host in whatever VRF, while Gone has it without one.
+func (g *Gate) SetBase(base *loader.Dataset) {
+	add := func(ips []*models.IPConfig) {
+		for _, ip := range ips {
+			if ip.VRF == "" && ip.Address != "" {
+				g.anyVRF[ip.Address] = true
+			}
+		}
+	}
+	for _, d := range base.Devices {
+		for _, i := range d.Interfaces {
+			add(i.Addresses())
+		}
+	}
+	for _, vm := range base.VMs {
+		for _, i := range vm.Interfaces {
+			add(i.Addresses())
+		}
+	}
+}
+
 // Declared is every key ds declares, as the log and deletions.yaml write it.
 func Declared(ds *loader.Dataset) map[Key]bool {
 	out := map[Key]bool{}
@@ -110,19 +139,38 @@ func (g *Gate) Unmet(logger *utils.Logger) {
 	declared := Declared(g.head)
 	for _, d := range g.head.Deletions {
 		if !g.met[d] {
-			why := map[bool]string{false: "already gone", true: "declared again"}[declared[Key{d.Kind, d.Key}]]
+			why := g.unmetReason(d, declared)
 			logger.Info("deletions.yaml: %s %s (ID %d) not deleted: %s", d.Kind, d.Key, d.ID, why)
 		}
 	}
 }
 
+func (g *Gate) unmetReason(d *models.Deletion, declared map[Key]bool) string {
+	ids, pruned := g.managed[d.Kind]
+	switch {
+	case declared[Key{d.Kind, d.Key}]:
+		return "declared again"
+	case !pruned:
+		return "its kind was not pruned this run (no prune target, or reconciliation was incomplete there; see the prune log)"
+	case ids[d.ID]:
+		return "managed, but not up for deletion this run (declared under another key, or still referenced by an object reconciled this run; see the prune log)"
+	}
+	return "no object of this kind tagged as managed has this ID (already gone, or not managed by netbox-gitops)"
+}
+
 // Decide is a client.PruneDecision; a key two managed objects share decides nothing.
 func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client.Object) (string, string) {
-	kind, count := app+"/"+endpoint, map[string]int{}
+	kind, count, addresses := app+"/"+endpoint, map[string]int{}, map[string]int{}
+	ids := map[int]bool{}
+	g.managed[kind] = ids
 	for _, o := range managed {
 		if key, ok, err := NetBoxKey(kind, o); ok && err == nil {
 			count[key]++
 		}
+		if a, err := req("address")(o); kind == ipAddresses && err == nil {
+			addresses[a]++
+		}
+		ids[utils.GetIDFromObject(o)] = true
 	}
 	return func(o client.Object) (string, string) {
 		key, ok, err := NetBoxKey(kind, o)
@@ -142,6 +190,14 @@ func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client
 			return Display(key), "another managed object has the same key"
 		case g.gone[Key{kind, key}]:
 			return Display(key), ""
+		case kind == ipAddresses:
+			// An address the base declared on an interface without a VRF is
+			// the one tagged address with its host, in whatever VRF (the IP
+			// match), and Gone has it without one. It is this object when no
+			// other managed address has its address.
+			if a, err := req("address")(o); err == nil && addresses[a] == 1 && g.anyVRF[a] && g.gone[Key{kind, a}] {
+				return Display(key), ""
+			}
 		}
 		return Display(key), "not removed by a commit; see drift"
 	}

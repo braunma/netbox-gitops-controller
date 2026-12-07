@@ -345,8 +345,22 @@ func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.
 		}
 		originals[p] = content
 	}
+	restore := func() error {
+		var errs []error
+		for p, content := range originals {
+			if content == nil {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, err)
+				}
+			} else {
+				errs = append(errs, os.WriteFile(p, content, 0o644)) // #nosec G306 -- repository file
+			}
+		}
+		return errors.Join(errs...)
+	}
 	if err := writeExport(os.Stderr, dataDir, dataDir, res, false, false, false); err != nil {
-		return err
+		// A write that stopped part way leaves no file half proposed either.
+		return errors.Join(err, restore())
 	}
 	var again []client.ChangeRecord
 	after, err := load()
@@ -362,15 +376,7 @@ func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.
 		return nil
 	}
 	logger.Warning("What the prune keeps was not written into the YAML, every file was put back: %s", why)
-	var errs []error
-	for p, content := range originals {
-		if content == nil {
-			errs = append(errs, os.Remove(p))
-		} else {
-			errs = append(errs, os.WriteFile(p, content, 0o644)) // #nosec G306 -- repository file
-		}
-	}
-	return errors.Join(errs...)
+	return restore()
 }
 
 // plannedOnly hides what the plan deletes and what is neither planned nor

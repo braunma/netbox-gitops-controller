@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -114,7 +115,9 @@ func (c *NetBoxClient) ReadSyncState() (SyncState, error) {
 	c.stateTagID = utils.GetIDFromObject(tags[0])
 	description, _ := tags[0]["description"].(string)
 	state := decodeSyncState(description)
-	c.statePruned = state.Pruned
+	// A state written before pruned= existed has the base only as commit=;
+	// the in-progress note must carry it all the same.
+	c.statePruned = cmp.Or(state.Pruned, state.Commit)
 	return state, nil
 }
 

@@ -303,12 +303,15 @@ func TestGateDeletesWhatDeletionsYAMLLists(t *testing.T) {
 	head.Deletions = []*models.Deletion{
 		{Kind: "dcim/devices", Key: "old", ID: 1}, {Kind: "dcim/devices", Key: "wrong", ID: 2},
 		{Kind: "dcim/devices", Key: "gone", ID: 3}, {Kind: "dcim/devices", Key: "sw-01", ID: 4},
-		{Kind: "dcim/devices", Key: "dup", ID: 6},
+		{Kind: "dcim/devices", Key: "dup", ID: 6}, {Kind: "dcim/devices", Key: "used", ID: 8},
+		{Kind: "ipam/vlans", Key: "10", ID: 9},
 	}
 	managed := []client.Object{{"id": float64(1), "name": "old"}, {"id": float64(2), "name": "other"},
 		{"id": float64(5), "name": "loose"}, {"id": float64(6), "name": "dup"}, {"id": float64(7), "name": "dup"}}
+	// used (ID 8) is managed but never decided: the prune kept it before
+	// asking (reconciled this run, or still referenced).
 	gate := NewGate(nil, head)
-	d := gate.Decide("dcim", "devices", managed)
+	d := gate.Decide("dcim", "devices", append(managed, client.Object{"id": float64(8), "name": "used"}))
 	var got []string
 	for _, o := range managed {
 		key, why := d(o)
@@ -326,7 +329,12 @@ func TestGateDeletesWhatDeletionsYAMLLists(t *testing.T) {
 	defer utils.SetDefaultOutput(previous)
 	gate.Unmet(utils.NewLogger(false))
 	out := logged.String()
-	for _, want := range []string{"dcim/devices gone (ID 3) not deleted: already gone", "dcim/devices sw-01 (ID 4) not deleted: declared again"} {
+	for _, want := range []string{
+		"dcim/devices gone (ID 3) not deleted: no object of this kind tagged as managed has this ID",
+		"dcim/devices sw-01 (ID 4) not deleted: declared again",
+		"dcim/devices used (ID 8) not deleted: managed, but not up for deletion this run",
+		"ipam/vlans 10 (ID 9) not deleted: its kind was not pruned this run",
+	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("Unmet logged %q, want %q", out, want)
 		}
@@ -350,5 +358,35 @@ func TestGateKeepsAKeyHeadStillDeclares(t *testing.T) {
 	addr := client.Object{"vrf": nil, "address": "10.0.0.1/24"}
 	if _, why := NewGate(gone, head).Decide("ipam", "ip-addresses", []client.Object{addr})(addr); why == "" {
 		t.Errorf("the address head declares on b is deleted (gone %v)", gone)
+	}
+}
+
+// An address declared on an interface without a VRF is matched to the one
+// tagged address with its host in whatever VRF; removed by a commit, that
+// address goes, though its NetBox key names the VRF and Gone does not.
+func TestGateRemovesAVRFLessInterfaceAddressInAnyVRF(t *testing.T) {
+	on := func(ips ...models.IPConfig) *loader.Dataset {
+		return &loader.Dataset{Devices: []*models.DeviceConfig{{Name: "sw-01", Interfaces: []models.InterfaceConfig{{Name: "eth0", IPs: ips}}}}}
+	}
+	base, head := on(models.IPConfig{Address: "10.0.0.1/24"}), on()
+	inLab := client.Object{"id": float64(1), "vrf": obj{"name": "Lab"}, "address": "10.0.0.1/24"}
+	decide := func(base *loader.Dataset, managed ...client.Object) string {
+		gate := NewGate(Compare(base, head, nil).Gone, head)
+		gate.SetBase(base)
+		_, why := gate.Decide("ipam", "ip-addresses", managed)(inLab)
+		return why
+	}
+	if why := decide(base, inLab); why != "" {
+		t.Errorf("the address removed from sw-01 eth0, in VRF Lab, is kept: %s", why)
+	}
+	// Another managed address with the host: which one it was is not known.
+	global := client.Object{"id": float64(2), "vrf": nil, "address": "10.0.0.1/24"}
+	if why := decide(base, inLab, global); why == "" {
+		t.Error("an address in VRF Lab is deleted while another managed address has its host")
+	}
+	// A standalone address without a VRF is the global table's only.
+	standalone := &loader.Dataset{IPAddresses: []*models.IPAddress{{Address: "10.0.0.1/24"}}}
+	if why := decide(standalone, inLab); why == "" {
+		t.Error("removing a global standalone address deletes the one in VRF Lab")
 	}
 }

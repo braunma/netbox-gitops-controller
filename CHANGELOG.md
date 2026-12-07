@@ -52,6 +52,28 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **A pruning run that cannot tell what was removed no longer moves the base.**
+  When the ignored files did not load, or the YAML at the last pruning run's
+  commit did not load with this controller, `--full --prune` still recorded
+  `pruned=` at HEAD, and what the commits in between removed was never
+  deleted. The base now stays; for a base that does not load, the warning says
+  how to give it up (reset `pruned=` and `commit=` on the state tag, and list
+  what was removed since in `deletions.yaml`).
+- **The base survives an interrupted sync after the upgrade.** A state from
+  before `pruned=` existed holds the base only as `commit=`; the in-progress
+  note left it out, so a sync that failed made the next prune start over and
+  drop the pending removals. The note now carries it.
+- **An interface address without a VRF, removed by a commit, is pruned in
+  whatever VRF it was matched.** The IP match pairs it with the one managed
+  address with its host in any VRF, but the prune compared the VRF-less key
+  with the object's `VRF/address` and kept it for ever. It now counts as
+  removed when no other managed address has that address.
+- **`deletions.yaml` entries need an `id`.** An entry without one loaded, never
+  matched, and was reported as "already gone". The log now also says why an
+  entry was not reached: declared again, its kind not pruned this run, kept
+  by the prune before asking, or no managed object with that ID.
+- **`drift --write` puts every file back when a write fails part way**, as it
+  already did when the written proposal did not prove out.
 - **An IP range whose start or end address changed is moved, not created a
   second time.** NetBox refuses a range that overlaps another one in the same
   VRF (`Defined addresses overlap with range …`), and the old range was only

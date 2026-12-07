@@ -2,7 +2,10 @@
 
 package models
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // Site represents a NetBox site
 type Site struct {
@@ -258,5 +261,11 @@ type Deletion struct {
 
 // Validate checks required fields of a Deletion.
 func (d *Deletion) Validate() error {
-	return wrap("deletion", d.Key, requireFields(map[string]string{"kind": d.Kind, "key": d.Key}))
+	errs := requireFields(map[string]string{"kind": d.Kind, "key": d.Key})
+	if d.ID <= 0 {
+		// The prune finds an entry by kind and ID: one without could never
+		// match, and would be reported as already gone.
+		errs = append(errs, fmt.Errorf("id must be the object's NetBox ID (a positive number), got %d", d.ID))
+	}
+	return wrap("deletion", d.Key, errs)
 }
