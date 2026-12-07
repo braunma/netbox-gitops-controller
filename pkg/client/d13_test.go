@@ -148,3 +148,14 @@ func TestKeptObjectsArePlanned(t *testing.T) {
 		}
 	}
 }
+
+// A part that goes with its removed owner is left to the owner's delete: no
+// delete of its own, and no kept record.
+func TestPruneLeavesWhatGoesWithItsOwner(t *testing.T) {
+	deletes, kept := pruneD13(t, false, func(_, _ string, _ []Object) func(Object) (string, string) {
+		return func(o Object) (string, string) { name, _ := o["name"].(string); return name, PruneWithOwner }
+	})
+	if len(kept) != 0 || !reflect.DeepEqual(deletes, []string{"/api/dcim/cables/5/"}) {
+		t.Errorf("deletes %v kept %v, want only the cable shell deleted and nothing kept", deletes, kept)
+	}
+}

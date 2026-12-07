@@ -38,6 +38,12 @@ type PruneTarget struct {
 // undeclared, unreferenced one (D13): its key, and "" to delete or why it stays.
 type PruneDecision func(app, endpoint string, managed []Object) func(Object) (key, kept string)
 
+// PruneWithOwner is the reason a PruneDecision gives for a part (a port its
+// device type gave a device, say) whose device or VM a commit removed: it
+// goes with its owner, which is decided later in the same prune, so it is
+// neither deleted on its own nor reported as kept.
+const PruneWithOwner = "goes with its device or VM, which a commit removed"
+
 // SetPruneDecision sets what Prune asks; without one it deletes nothing undeclared.
 func (c *NetBoxClient) SetPruneDecision(d PruneDecision) { c.decide = d }
 
@@ -179,7 +185,10 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 
 		label := pruneLabel(obj)
 		if reasons[id] == "" {
-			if key, why := decide(obj); why != "" {
+			if key, why := decide(obj); why == PruneWithOwner {
+				c.logger.Debug("  %s %s (ID %d) %s", t.Endpoint, key, id, why)
+				continue
+			} else if why != "" {
 				if key == "" {
 					key = label
 				}

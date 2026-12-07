@@ -450,3 +450,23 @@ func TestGateHoldsRemovedKeysItKept(t *testing.T) {
 		}
 	})
 }
+
+// A part the YAML never declared (a port the device type gave the device) of
+// a device or VM a commit removed goes with its owner: it is neither deleted
+// on its own nor reported as kept. One of an owner that stays is kept.
+func TestGateLeavesPartsOfARemovedOwnerToTheOwner(t *testing.T) {
+	gone := []Key{{"dcim/devices", "old"}, {"virtualization/virtual-machines", "vm-old"}}
+	iface := func(dev, name string) client.Object {
+		return client.Object{"device": map[string]interface{}{"name": dev}, "name": name}
+	}
+	got := decide(gone, "dcim/interfaces", iface("old", "eth0"), iface("stays", "eth0"))
+	want := []string{"old/eth0: " + client.PruneWithOwner, "stays/eth0: not removed by a commit; see drift"}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("interfaces: %q, want %q", got, want)
+	}
+	got = decide(gone, "ipam/services", client.Object{"parent_object_type": "virtualization.virtualmachine",
+		"parent": map[string]interface{}{"name": "vm-old"}, "name": "ssh"})
+	if want := []string{"VM/vm-old/ssh: " + client.PruneWithOwner}; !reflect.DeepEqual(got, want) {
+		t.Errorf("service: %q, want %q", got, want)
+	}
+}

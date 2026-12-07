@@ -29,14 +29,18 @@ func pruneGate(repo *gitrepo.Repo, paths []string, state client.SyncState, head 
 	base, why, retry := pruneBase(repo, paths, state)
 	if why != "" {
 		logger.Warning("Prune: nothing counts as removed by a commit and deletions.yaml is not read, so no undeclared object is deleted: %s", why)
-		return changeset.NewGate(nil, &loader.Dataset{}), !retry
+		gate = changeset.NewGate(nil, &loader.Dataset{})
+		gate.NoBase = why
+		return gate, !retry
 	}
 	gone := changeset.Compare(base, head, nil).Gone
 	parked, broken, err := loadParked()
 	if err != nil {
 		logger.Warning("Prune: the ignored files cannot be listed (%s), so what they declare is not known; nothing counts as removed by a commit"+
 			" and the base stays at %s", firstLine(err), short(cmp.Or(state.Pruned, state.Commit)))
-		return changeset.NewGate(nil, head), false
+		gate = changeset.NewGate(nil, head)
+		gate.NoBase = "the ignored files cannot be listed"
+		return gate, false
 	}
 	gate = changeset.NewGate(gone, head, parked...)
 	gate.SetBase(base)
@@ -55,12 +59,12 @@ type brokenFile struct {
 	words map[string]bool
 }
 
-// loadParked loads, for the gate only, the data with each file this run
+// loadParked loads, for the gate only, the data with the files this run
 // ignores, if any: what they declare (a file renamed to an ignored name) is
-// not removed. All of them are tried together first; when that fails, each
-// is loaded on its own with the data, and one that does not load (work in
-// progress, a copy of a file that declares the same objects) is returned as
-// broken, with its words, and spoils none of the others.
+// not removed. All of them are tried together first; a set that does not
+// load is halved until the files that spoil it stand alone. Such a file (work
+// in progress, a copy of a file that declares the same objects) is returned
+// as broken, with its words, and spoils none of the others.
 func loadParked() (parked []*loader.Dataset, broken []brokenFile, err error) {
 	patterns, err := resolveIgnorePatterns()
 	if err != nil {
@@ -68,43 +72,46 @@ func loadParked() (parked []*loader.Dataset, broken []brokenFile, err error) {
 	}
 	var files []string
 	_ = filepath.WalkDir(dataDir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && d.IsDir() && d.Name() == ".git" {
+			return filepath.SkipDir
+		}
 		if err == nil && !d.IsDir() && slices.ContainsFunc(patterns, func(pat string) bool { ok, _ := filepath.Match(pat, d.Name()); return ok }) {
 			files = append(files, p)
 		}
 		return nil
 	})
+	var split func(set []string) error
+	split = func(set []string) error {
+		dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
+		dl.SetIgnorePatterns(patterns)
+		dl.LoadIgnoredFile(set...)
+		ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
+		switch {
+		case err == nil:
+			parked = append(parked, &ds)
+			return nil
+		case len(set) > 1:
+			if err := split(set[:len(set)/2]); err != nil {
+				return err
+			}
+			return split(set[len(set)/2:])
+		}
+		text, readErr := os.ReadFile(set[0])
+		if readErr != nil {
+			return readErr
+		}
+		rel, relErr := filepath.Rel(dataDir, set[0])
+		if relErr != nil {
+			rel = set[0]
+		}
+		broken = append(broken, brokenFile{path: rel, err: err, words: changeset.FileWords(string(text))})
+		return nil
+	}
 	if len(files) == 0 {
 		return nil, nil, nil
 	}
-	load := func(only string) (*loader.Dataset, error) {
-		dl := loader.NewDataLoader(dataDir, utils.NewDiscardLogger())
-		if only == "" {
-			dl.SetIgnorePatterns(nil)
-		} else {
-			dl.SetIgnorePatterns(patterns)
-			dl.LoadIgnoredFile(only)
-		}
-		ds, err := dl.LoadDataset(loader.DatasetOptions{DeviceTypeLibrary: resolveDeviceTypeLibrary(), ModuleTypeLibrary: resolveModuleTypeLibrary()})
-		return &ds, err
-	}
-	if ds, err := load(""); err == nil {
-		return []*loader.Dataset{ds}, nil, nil
-	}
-	for _, f := range files {
-		ds, err := load(f)
-		if err == nil {
-			parked = append(parked, ds)
-			continue
-		}
-		text, readErr := os.ReadFile(f)
-		if readErr != nil {
-			return nil, nil, readErr
-		}
-		rel, relErr := filepath.Rel(dataDir, f)
-		if relErr != nil {
-			rel = f
-		}
-		broken = append(broken, brokenFile{path: rel, err: err, words: changeset.FileWords(string(text))})
+	if err := split(files); err != nil {
+		return nil, nil, err
 	}
 	return parked, broken, nil
 }
@@ -118,7 +125,9 @@ func pruneBase(repo *gitrepo.Repo, paths []string, state client.SyncState) (base
 	rel, _ := repo.Rel(dataDir)
 	if commit == "" {
 		return nil, "NetBox holds no commit of an earlier sync (the first run, or the last one did not finish)", false
-	} else if dirty, err := repo.Dirty(append(paths[:len(paths):len(paths)], rel+"/deletions.yaml")); err != nil || len(dirty) > 0 {
+	} else if dirty, err := repo.Dirty(append(paths[:len(paths):len(paths)], rel+"/deletions.yaml")); err != nil {
+		return nil, "git could not say whether the data directory has uncommitted changes: " + firstLine(err), true
+	} else if len(dirty) > 0 {
 		return nil, "the data directory has uncommitted changes; a removal counts once it is committed", true
 	}
 	resolved, err := repo.Resolve(commit)

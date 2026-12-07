@@ -52,6 +52,18 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **Second review of the delete-on-review work.** A prefix declared without
+  a VRF that NetBox also holds in a VRF is the one in the global table; the
+  sync no longer stops on it as ambiguous. `drift --write` proposes none of
+  what a prune would keep while the prune base is not known (uncommitted
+  changes, a commit missing from the clone): those may be objects a commit
+  removed. With findings written, the kept objects are planned and exported
+  against the YAML as it is after that write. A port its device type gave a
+  device that a commit removed goes with the device and is no longer reported
+  as kept. `deletions.yaml` rejects one kind and ID listed twice. A failed
+  `git status` is reported as such, not as uncommitted changes. Ignored
+  files that do not load together are told apart by halving, not by one
+  full load per file.
 - **A run limited in scope no longer takes another declared device's or VM's
   object.** With `--device`, `--vm`, `--site` or a change-based sync, a
   device or VM in scope could find, by serial, asset tag, slot or vmid, the

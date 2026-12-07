@@ -198,7 +198,15 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 	// deletions.yaml, at the root, lists what a merge request deletes (D13).
 	if list, e := declaredFromFile[*models.Deletion](filepath.Join(dl.basePath, "deletions.yaml"), false); !errors.Is(e, fs.ErrNotExist) {
 		errs = append(errs, e)
+		listed := map[string]string{}
 		for _, d := range list {
+			id := fmt.Sprintf("%s ID %d", d.Object.Kind, d.Object.ID)
+			if first, twice := listed[id]; twice {
+				// The prune finds an entry by kind and ID: of two, one would
+				// never be compared.
+				errs = append(errs, fmt.Errorf("deletions.yaml lists %s twice (as %s and as %s); remove one", id, first, d.Object.Key))
+			}
+			listed[id] = d.Object.Key
 			ds.Deletions = append(ds.Deletions, d.Object)
 		}
 	}

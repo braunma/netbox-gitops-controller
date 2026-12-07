@@ -50,6 +50,9 @@ type ensureSpec struct {
 	// secondary is the kind's second unique key (D12, G-GK), asked only
 	// when lookup and rename_from found nothing; nil for a kind without one.
 	secondary *secondaryKey
+	// narrow, when set, picks among several objects the lookup found the
+	// ones it means (a prefix without a VRF: the one in the global table).
+	narrow func(found []client.Object) []client.Object
 }
 
 // secondaryKey is a second key NetBox keeps unique next to the one an object
@@ -262,9 +265,13 @@ func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int,
 		if !lookupsSame(lookup, spec.lookup) {
 			// rename_from found the object under its previous key: applied
 			// exactly as before, without the secondary key.
-			obj, err = c.Apply(app, endpoint, lookup, spec.payload)
+			obj, err = c.ApplyWith(app, endpoint, lookup, spec.payload, client.Fallback{Select: spec.narrow})
 		} else {
-			obj, err = c.ApplyWith(app, endpoint, lookup, spec.payload, spec.secondary.fallback(c, app, endpoint, spec))
+			fb := spec.secondary.fallback(c, app, endpoint, spec)
+			if fb.Select == nil {
+				fb.Select = spec.narrow
+			}
+			obj, err = c.ApplyWith(app, endpoint, lookup, spec.payload, fb)
 		}
 	}
 	if err != nil {

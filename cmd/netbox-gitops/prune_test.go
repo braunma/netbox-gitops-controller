@@ -251,3 +251,19 @@ func TestPruneBrokenIgnoredFileDoesNotStopDeletion(t *testing.T) {
 		t.Errorf("removed %v advance %v, want srv-02 removed and the base set", removed, advance)
 	}
 }
+
+// The gate says when no base is known, and why: drift --write then proposes
+// none of what the prune keeps, which may be what a commit removed.
+func TestPruneGateSaysWhenNoBaseIsKnown(t *testing.T) {
+	f, first, _ := pruneFixture(t)
+	f.recorded(first)
+	sc, _, ds := f.decide()
+	if gate, _ := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger()); gate.NoBase != "" {
+		t.Errorf("with a base: NoBase = %q", gate.NoBase)
+	}
+	f.write("inventory/hardware/active/more.yaml", "- { name: \"srv-09\", site: \"berlin\", role: \"server\", device_type: \"server\" }\n")
+	sc, _, ds = f.decide()
+	if gate, _ := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger()); !strings.Contains(gate.NoBase, "uncommitted") {
+		t.Errorf("with uncommitted changes: NoBase = %q", gate.NoBase)
+	}
+}

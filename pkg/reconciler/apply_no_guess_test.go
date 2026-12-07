@@ -133,3 +133,31 @@ func TestIPRangeMatchedRangeIsLabelledByItsAddresses(t *testing.T) {
 		t.Errorf("log names the range by its ID:\n%s", m.log.String())
 	}
 }
+
+// A prefix declared without a VRF that NetBox holds in the global table and
+// in a VRF (each its own declaration) is the one in the global table: the run
+// does not stop, and the one in the VRF is not touched.
+func TestPrefixWithoutVRFIsTheGlobalOneBesideOneInAVRF(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	vrf := utils.GetIDFromObject(f.seed("ipam", "vrfs", client.Object{"name": "Prod"}))
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	inVRF := utils.GetIDFromObject(f.seed("ipam", "prefixes", client.Object{
+		"prefix": "10.0.0.0/24", "status": "active", "vrf": map[string]interface{}{"id": vrf, "name": "Prod"},
+	}))
+	global := utils.GetIDFromObject(f.seed("ipam", "prefixes", client.Object{"prefix": "10.0.0.0/24", "status": "active", "vrf": nil}))
+
+	err := NewNetworkReconciler(c).ReconcilePrefixes([]*models.Prefix{{Prefix: "10.0.0.0/24", Description: "servers"}})
+	if err != nil {
+		t.Fatalf("ReconcilePrefixes() error = %v", err)
+	}
+	for _, m := range f.mutationLog() {
+		if m.method != "PATCH" || !strings.HasSuffix(m.path, fmt.Sprintf("/prefixes/%d/", global)) {
+			t.Errorf("unexpected write %s %s (global prefix %d, in VRF %d)", m.method, m.path, global, inVRF)
+		}
+	}
+	if len(f.mutationLog()) == 0 {
+		t.Error("the global prefix was not updated")
+	}
+}

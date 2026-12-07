@@ -211,6 +211,7 @@ func runDrift(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	wrote := false
 	if driftWrite && rep.Drift() {
 		originals, err := snapshot(rep)
 		if err != nil {
@@ -223,16 +224,35 @@ func runDrift(cmd *cobra.Command, args []string) error {
 		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, gate.Decide, logger); err != nil {
 			return err
 		}
+		wrote = true
 	}
 	replan := func(ds *loader.Dataset) ([]client.ChangeRecord, error) {
 		return planFullSync(netboxURL, netboxToken, ds, gate.Decide)
 	}
-	if planned, err = keptPlan(planRan, planned, plan); err != nil {
-		logger.Error("The kept objects were not proposed: planning a full sync failed", err)
-		return err
-	}
-	if err := proposeKept(c, head, planned, patterns, load, replan, logger); err != nil {
-		return err
+	switch {
+	case gate.NoBase != "":
+		// Without a base the prune keeps every undeclared object, also one
+		// a commit removed: proposing them would undo that commit.
+		if driftWrite {
+			logger.Info("What a prune would keep is not written into the YAML: what the commits removed is not known (%s)", gate.NoBase)
+		}
+	default:
+		if wrote {
+			// The findings changed the YAML: what is kept is planned and
+			// exported against the YAML as it is now.
+			if head, err = load(); err != nil {
+				logger.Error("The kept objects were not proposed: the repository no longer loads", err)
+				return err
+			}
+			planRan = false
+		}
+		if planned, err = keptPlan(planRan, planned, plan); err != nil {
+			logger.Error("The kept objects were not proposed: planning a full sync failed", err)
+			return err
+		}
+		if err := proposeKept(c, head, planned, patterns, load, replan, logger); err != nil {
+			return err
+		}
 	}
 
 	if driftSummary != "" {

@@ -83,12 +83,16 @@ type Gate struct {
 	// kept: their removal is not done, so the base must not move past it
 	// (see Held).
 	held map[Key]bool
+	// NoBase says why no base is known ("" when one is): nothing then counts
+	// as removed by a commit, so what the gate keeps says nothing about what
+	// a commit removed (drift --write proposes none of it).
+	NoBase string
 }
 
 // NewGate returns the gate for the removed keys and head's deletions; a key head
 // or a parked dataset (files head ignores) still declares is not removed.
 func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
-	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}, map[Key]bool{}}
+	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}, map[Key]bool{}, ""}
 	for _, k := range gone {
 		g.gone[k] = true
 	}
@@ -289,8 +293,29 @@ func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client
 				return Display(key), ""
 			}
 		}
+		if owner, ok := partOwner(kind, key); ok && g.gone[owner] {
+			return Display(key), client.PruneWithOwner
+		}
 		return Display(key), "not removed by a commit; see drift"
 	}
+}
+
+// partOwner is the device or VM a part's key names as its owner; ok is false
+// for a kind that is no part.
+func partOwner(kind, key string) (Key, bool) {
+	parts := strings.Split(key, "\x00")
+	switch kind {
+	case "dcim/interfaces", "dcim/front-ports", "dcim/rear-ports", "dcim/modules":
+		return Key{"dcim/devices", parts[0]}, len(parts) > 1
+	case "virtualization/interfaces", "dcim/mac-addresses":
+		return Key{"virtualization/virtual-machines", parts[0]}, len(parts) > 1
+	case "ipam/services":
+		if len(parts) == 3 && parts[0] == "VM" {
+			return Key{"virtualization/virtual-machines", parts[1]}, true
+		}
+		return Key{"dcim/devices", parts[min(1, len(parts)-1)]}, len(parts) == 3
+	}
+	return Key{}, false
 }
 
 // cableEnd is one end of a data cable as a key has it: its type, device and port.

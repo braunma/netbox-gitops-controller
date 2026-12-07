@@ -120,4 +120,8 @@ func TestLoadDatasetReadsDeletions(t *testing.T) {
 	if _, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{}); err == nil {
 		t.Error("an entry without a key loaded")
 	}
+	writeFile(t, dir, "", "deletions.yaml", "- { kind: dcim/devices, key: old-sw, id: 12 }\n- { kind: dcim/devices, key: other-sw, id: 12 }\n")
+	if _, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("one kind and ID listed twice: err = %v, want an error", err)
+	}
 }

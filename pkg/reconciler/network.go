@@ -485,7 +485,8 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 		}
 		lookup := map[string]interface{}{"prefix": prefix.Prefix}
 		// A prefix without a VRF is looked up in every VRF, as it always
-		// was. One whose VRF does not resolve is skipped rather than looked
+		// was; where several VRFs hold it, it is the one in the global table
+		// (the others are their own declarations). One whose VRF does not resolve is skipped rather than looked
 		// up in every VRF, where it could find the same prefix in another
 		// one. A VRF only planned in this --dry-run (ID 0) holds nothing
 		// yet: NetBox rejects 0 as a value, and in the lookup it plans the
@@ -556,12 +557,28 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 			renameFrom:  nonEmpty(prefix.RenameFrom),
 			payload:     payload,
 			tags:        prefix.Tags,
+			narrow:      globalTableOnly(prefix.VRFName),
 		}); err != nil {
 			return err
 		}
 	}
 
 	return nil
+}
+
+// globalTableOnly is the narrow of a prefix declared without a VRF: of
+// several prefixes found, the ones in no VRF. nil for a prefix with a VRF,
+// whose lookup names it.
+func globalTableOnly(vrf string) func([]client.Object) []client.Object {
+	if vrf != "" {
+		return nil
+	}
+	return func(found []client.Object) []client.Object {
+		if len(found) < 2 {
+			return found
+		}
+		return filterObjects(found, func(obj client.Object) bool { return obj["vrf"] == nil })
+	}
 }
 
 // ReconcileIPAddresses reconciles the addresses that sit on no interface
