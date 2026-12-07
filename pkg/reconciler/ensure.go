@@ -231,6 +231,16 @@ func byName(name, slug string, declared declaredKeys) *secondaryKey {
 	}
 }
 
+// byNameIn is byName for a kind whose name NetBox keeps unique only within
+// a parent (a tenant within its group, a tenant group within its parent):
+// the name is looked for among the objects whose field holds id (0: none).
+func byNameIn(name, slug string, declared declaredKeys, field string, id int) *secondaryKey {
+	key := byName(name, slug, declared)
+	key.what += " in its " + field
+	key.inScope = func(obj client.Object) bool { return utils.GetIDFromObject(obj[field]) == id }
+	return key
+}
+
 // renamedSlug is the slug a declaration's rename_from names, for declaredKeys.
 func renamedSlug(renameFrom string) string {
 	if previous, ok := client.SlugifiedRename(renameFrom).(string); ok {

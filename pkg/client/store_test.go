@@ -661,3 +661,17 @@ func TestStoreModuleMoveDropsBothDevices(t *testing.T) {
 	find(t, c, "interfaces", ifaceLookup(7, "eth1"))
 	cs.requireLists(t, 3, "both devices' interfaces are live after the module moved")
 }
+
+// NetBox answers several tag values with the objects that carry all of them;
+// the store leaves such a lookup to NetBox.
+func TestStoreDoesNotDecideSeveralTags(t *testing.T) {
+	obj := Object{"id": 1, "tags": []interface{}{map[string]interface{}{"slug": "gitops"}}}
+	if pass, known := decide("dcim/devices", obj, "tag", []string{"gitops"}); !pass || !known {
+		t.Errorf("one tag: pass %v known %v", pass, known)
+	}
+	for _, field := range []string{"tag", "tag__n"} {
+		if _, known := decide("dcim/devices", obj, field, []string{"gitops", "core"}); known {
+			t.Errorf("%s with two values was decided by the store", field)
+		}
+	}
+}

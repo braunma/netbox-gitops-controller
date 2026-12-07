@@ -281,10 +281,14 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			payload["description"] = group.Description
 		}
 
+		// NetBox keeps a group's name unique within its parent, not globally.
+		secondary := byNameIn(group.Name, group.Slug, declared, "parent", 0)
 		if group.ParentSlug != "" {
 			if parentID, ok := fr.lookupTenantGroupID(group.ParentSlug); ok {
 				payload["parent"] = parentID
+				secondary = byNameIn(group.Name, group.Slug, declared, "parent", parentID)
 			} else {
+				secondary = byName(group.Name, group.Slug, declared)
 				fr.logger.Warning("Parent tenant group %s not found for %s, leaving unset", group.ParentSlug, group.Name)
 			}
 		}
@@ -296,7 +300,7 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			lookup:      map[string]interface{}{"slug": group.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(group.RenameFrom),
-			secondary:   byName(group.Name, group.Slug, declared),
+			secondary:   secondary,
 			payload:     payload,
 			tags:        group.Tags,
 		}); err != nil {
@@ -326,10 +330,14 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 			payload["description"] = tenant.Description
 		}
 
+		// NetBox keeps a tenant's name unique within its group, not globally.
+		secondary := byNameIn(tenant.Name, tenant.Slug, declared, "group", 0)
 		if tenant.GroupSlug != "" {
 			if groupID, ok := fr.lookupTenantGroupID(tenant.GroupSlug); ok {
 				payload["group"] = groupID
+				secondary = byNameIn(tenant.Name, tenant.Slug, declared, "group", groupID)
 			} else {
+				secondary = byName(tenant.Name, tenant.Slug, declared)
 				fr.logger.Warning("Tenant group %s not found for tenant %s, leaving unset", tenant.GroupSlug, tenant.Name)
 			}
 		}
@@ -341,7 +349,7 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 			lookup:      map[string]interface{}{"slug": tenant.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(tenant.RenameFrom),
-			secondary:   byName(tenant.Name, tenant.Slug, declared),
+			secondary:   secondary,
 			payload:     payload,
 			tags:        tenant.Tags,
 			// Register so the sites, racks, VRFs, VLANs, prefixes, devices,

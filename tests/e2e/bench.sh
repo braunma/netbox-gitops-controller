@@ -36,7 +36,7 @@
 #   BENCH_KEEP         1 leaves the dataset in NetBox and the work directory
 #
 # Isolation is that of run.sh: before and after, every gitops-managed object
-# is pruned (a run over an empty data directory) and the sync state tag is
+# is deleted through the API (export_fixture.py wipe-managed) and the sync state tag is
 # deleted, so the initial run starts from nothing this controller manages.
 # WARNING: this creates and prunes objects. Never point it at production.
 set -uo pipefail

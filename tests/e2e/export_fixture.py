@@ -562,7 +562,13 @@ def cleanup():
 def wipe_managed():
     """Delete every object that carries the gitops tag, as `--full --prune`
     on an empty data directory did before D13 (it now deletes only what a
-    commit removed). Tags and custom fields stay, as they did."""
+    commit removed). Tags and custom fields stay, as they did. Like guard.sh,
+    it runs only against a NetBox on this machine unless
+    E2E_ALLOW_REMOTE_NETBOX=yes says the remote one is disposable."""
+    host = (urllib.parse.urlsplit(URL).hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost", "::1") and os.environ.get("E2E_ALLOW_REMOTE_NETBOX") != "yes":
+        sys.exit(f"error: NETBOX_URL points at '{host or '?'}', which is not this machine; wipe-managed deletes every"
+                 " gitops-tagged object there. Set E2E_ALLOW_REMOTE_NETBOX=yes for a disposable remote NetBox.")
     for _ in range(4):
         left = 0
         for ep in CLEANUP_ORDER:

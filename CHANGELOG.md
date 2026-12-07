@@ -63,7 +63,10 @@ are about to run before applying a sync with pruning enabled.
   as kept. `deletions.yaml` rejects one kind and ID listed twice. A failed
   `git status` is reported as such, not as uncommitted changes. Ignored
   files that do not load together are told apart by halving, not by one
-  full load per file.
+  full load per file. A new tenant whose name a tenant of another group
+  has, or a tenant group whose name a group under another parent has, is
+  created: the name is the second key only within the group or parent, as
+  NetBox keeps it unique.
 - **A run limited in scope no longer takes another declared device's or VM's
   object.** With `--device`, `--vm`, `--site` or a change-based sync, a
   device or VM in scope could find, by serial, asset tag, slot or vmid, the

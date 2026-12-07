@@ -144,6 +144,10 @@ func decide(kindKey string, obj Object, field string, values []string) (pass, kn
 		}
 		return false, true
 	case "tag", "tag__n":
+		if len(values) != 1 {
+			// NetBox wants every tag of several, not any: its to answer.
+			return false, false
+		}
 		tags, ok := obj["tags"].([]interface{})
 		has := false
 		for _, t := range tags {

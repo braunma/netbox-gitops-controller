@@ -629,3 +629,37 @@ func TestVLANGroupConvergedRunMakesNoAdditionalRequest(t *testing.T) {
 			got, len(groups), m.f.listQueries("/api/ipam/vlan-groups/"))
 	}
 }
+
+// NetBox keeps a tenant's name unique within its group, not globally: a new
+// tenant whose name a tenant of another group has is created, not refused
+// for that one's sake. Within one group the name is still the second key.
+func TestTenantNameIsAKeyWithinItsGroupOnly(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	fr := NewFoundationReconciler(c)
+	groups := []*models.TenantGroup{{Name: "A", Slug: "a"}, {Name: "B", Slug: "b"}}
+	opsA := &models.Tenant{Name: "Ops", Slug: "ops-a", GroupSlug: "a"}
+	if err := fr.ReconcileTenantGroups(groups); err != nil {
+		t.Fatal(err)
+	}
+	if err := fr.ReconcileTenants([]*models.Tenant{opsA}); err != nil {
+		t.Fatal(err)
+	}
+	f.resetMutations()
+
+	if err := fr.ReconcileTenants([]*models.Tenant{opsA, {Name: "Ops", Slug: "ops-b", GroupSlug: "b"}}); err != nil {
+		t.Fatalf("a tenant of the name in another group: %v", err)
+	}
+	if muts := f.requireMutationCount(t, 1); muts[0].method != "POST" || muts[0].body["slug"] != "ops-b" {
+		t.Fatalf("expected ops-b to be created, got %+v", muts[0])
+	}
+	if n := len(f.objects("tenancy", "tenants")); n != 2 {
+		t.Errorf("%d tenants, want 2", n)
+	}
+
+	// The same name in the same group under another slug is the same tenant
+	// (or another declaration's): it is not created beside it.
+	err := fr.ReconcileTenants([]*models.Tenant{opsA, {Name: "Ops", Slug: "ops-a2", GroupSlug: "a"}})
+	if err == nil || !strings.Contains(err.Error(), "not taking it") {
+		t.Fatalf("err = %v, want the claimed-candidate error within one group", err)
+	}
+}
