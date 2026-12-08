@@ -56,6 +56,10 @@ func NewVirtualizationReconciler(c *client.NetBoxClient) *VirtualizationReconcil
 func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.ClusterType) error {
 	vr.logger.Info("Reconciling %d cluster types...", len(types))
 
+	if err := declaredOnce(vr.client, "cluster type", len(types), func(i int) string { return types[i].Slug },
+		func(i int) string { return renamedSlug(types[i].RenameFrom) }, func(i int) any { return types[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, ct := range types {
 		declared.add(ct.Name, ct.Slug, renamedSlug(ct.RenameFrom))
@@ -96,6 +100,10 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.ClusterGroup) error {
 	vr.logger.Info("Reconciling %d cluster groups...", len(groups))
 
+	if err := declaredOnce(vr.client, "cluster group", len(groups), func(i int) string { return groups[i].Slug },
+		func(i int) string { return renamedSlug(groups[i].RenameFrom) }, func(i int) any { return groups[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, cg := range groups {
 		declared.add(cg.Name, cg.Slug, renamedSlug(cg.RenameFrom))

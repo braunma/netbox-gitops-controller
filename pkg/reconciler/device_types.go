@@ -311,6 +311,10 @@ func (dtr *DeviceTypeReconciler) ReconcileDeviceTypes(deviceTypes []*models.Devi
 
 	// Everything recorded for a type (its templates) is recorded for it.
 	defer dtr.client.Recorder().SetSubject(nil)
+	if err := declaredOnce(dtr.client, "device type", len(deviceTypes), func(i int) string { return deviceTypes[i].Slug },
+		func(i int) string { return renamedSlug(deviceTypes[i].RenameFrom) }, func(i int) any { return deviceTypes[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	// The templates of the device types NetBox holds are listed together, a
 	// chunk of types per request; one created in this run on its own.

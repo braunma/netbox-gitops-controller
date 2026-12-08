@@ -161,3 +161,51 @@ func TestPrefixWithoutVRFIsTheGlobalOneBesideOneInAVRF(t *testing.T) {
 		t.Error("the global prefix was not updated")
 	}
 }
+
+// A prefix declared without a VRF, whose CIDR NetBox holds only in a VRF the
+// YAML also declares it in, is created in the global table: the VRF one is
+// the other declaration's and is not touched.
+func TestPrefixWithoutVRFLeavesTheDeclaredVRFOne(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	vrf := utils.GetIDFromObject(f.seed("ipam", "vrfs", client.Object{"name": "Prod"}))
+	if err := c.Cache().LoadGlobal(); err != nil {
+		t.Fatalf("LoadGlobal() error = %v", err)
+	}
+	f.seed("ipam", "prefixes", client.Object{"prefix": "10.0.0.0/24", "status": "active", "description": "prod",
+		"vrf": map[string]interface{}{"id": vrf, "name": "Prod"}})
+	f.resetMutations()
+	err := NewNetworkReconciler(c).ReconcilePrefixes([]*models.Prefix{
+		{Prefix: "10.0.0.0/24", VRFName: "Prod", Description: "prod"}, {Prefix: "10.0.0.0/24", Description: "global"}})
+	if err != nil {
+		t.Fatalf("ReconcilePrefixes() error = %v", err)
+	}
+	posts := 0
+	for _, m := range f.mutationLog() {
+		switch {
+		case m.method == "POST" && m.body["description"] == "global":
+			posts++
+		case m.body["description"] != nil || m.body["vrf"] != nil:
+			t.Errorf("the VRF prefix was changed: %+v", m)
+		}
+	}
+	if posts != 1 {
+		t.Errorf("writes %+v, want one create of the global prefix", f.mutationLog())
+	}
+}
+
+// Two tenants under one slug, or a rename_from naming another declaration's
+// slug, stop the tenants before any is written.
+func TestSlugKindsDeclaredTwiceStopBeforeAnyWrite(t *testing.T) {
+	for name, tenants := range map[string][]*models.Tenant{
+		"twice": {{Name: "A", Slug: "a"}, {Name: "B", Slug: "a"}},
+		"swap":  {{Name: "A", Slug: "a"}, {Name: "B", Slug: "b", RenameFrom: "a"}},
+	} {
+		f, c := newFakeNetBox(t)
+		f.resetMutations()
+		err := NewFoundationReconciler(c).ReconcileTenants(tenants)
+		if err == nil || !strings.Contains(err.Error(), "no tenant was written") {
+			t.Errorf("%s: err = %v, want the declared-twice error", name, err)
+		}
+		f.requireMutationCount(t, 0)
+	}
+}

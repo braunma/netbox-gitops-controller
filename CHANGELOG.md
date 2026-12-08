@@ -64,9 +64,34 @@ are about to run before applying a sync with pruning enabled.
   `git status` is reported as such, not as uncommitted changes. Ignored
   files that do not load together are told apart by halving, not by one
   full load per file. A new tenant whose name a tenant of another group
-  has, or a tenant group whose name a group under another parent has, is
-  created: the name is the second key only within the group or parent, as
-  NetBox keeps it unique.
+  has is created: a tenant's name is its second key only within its group,
+  as NetBox keeps it unique (a tenant group's name stays unique across every
+  parent).
+- **Scenario test of the delete-on-review work** (200 devices, five NetBoxes
+  incl. 4.2.6). A removal a change-based sync announced is deleted by the
+  next pruning run: every commit since the last pruning run's commit counts,
+  not only that commit. A power cable with an end on a device a commit
+  removed goes with the device instead of staying with one end, kept for
+  ever; a cable the power cabling took off in the same run is no longer
+  also reported as kept (or, in a dry run, planned twice); and
+  `deletions.yaml` deletes an object whose key cannot be read (a cable with
+  one end) by its ID. The parts of an object deleted through
+  `deletions.yaml` (its interfaces, MAC and IP addresses, services) go with
+  it, not reported as kept; an entry whose ID is wrong deletes nothing and
+  hides none of them. A commit since the last pruning run whose YAML does
+  not load no longer holds the prune base: what only it declared is kept and
+  reported. An ignored file that
+  does not load holds an address it names by host and a cable it names by
+  one end, and such a key is reported as held for that reason. `drift
+  --write` proposes a kept device: the gitops tag the sync then adds to
+  what NetBox made for it no longer rolls the proposal back, and the report
+  shows the proposed objects as written. A prefix
+  declared without a VRF no longer takes over the same CIDR the YAML
+  declares in a VRF; it is created in the global table. Two declarations of
+  a slug-keyed kind (site, role, platform, tenant group, tenant, tag, RIR,
+  cluster type, cluster group, device type) under one slug, or a
+  `rename_from` naming another declaration's slug, stop that kind before
+  any of it is written, as for devices, VLANs and VMs.
 - **A run limited in scope no longer takes another declared device's or VM's
   object.** With `--device`, `--vm`, `--site` or a change-based sync, a
   device or VM in scope could find, by serial, asset tag, slot or vmid, the

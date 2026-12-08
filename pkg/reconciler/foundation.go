@@ -38,6 +38,10 @@ func NewFoundationReconciler(c *client.NetBoxClient) *FoundationReconciler {
 func (fr *FoundationReconciler) ReconcileSites(sites []*models.Site) error {
 	fr.logger.Info("Reconciling %d sites...", len(sites))
 
+	if err := declaredOnce(fr.client, "site", len(sites), func(i int) string { return sites[i].Slug },
+		func(i int) string { return renamedSlug(sites[i].RenameFrom) }, func(i int) any { return sites[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, site := range sites {
 		declared.add(site.Name, site.Slug, renamedSlug(site.RenameFrom))
@@ -177,6 +181,10 @@ func (fr *FoundationReconciler) ReconcileRacks(racks []*models.Rack) error {
 func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 	fr.logger.Info("Reconciling %d roles...", len(roles))
 
+	if err := declaredOnce(fr.client, "role", len(roles), func(i int) string { return roles[i].Slug },
+		func(i int) string { return renamedSlug(roles[i].RenameFrom) }, func(i int) any { return roles[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, role := range roles {
 		declared.add(role.Name, role.Slug, renamedSlug(role.RenameFrom))
@@ -218,6 +226,10 @@ func (fr *FoundationReconciler) ReconcileRoles(roles []*models.Role) error {
 func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform) error {
 	fr.logger.Info("Reconciling %d platforms...", len(platforms))
 
+	if err := declaredOnce(fr.client, "platform", len(platforms), func(i int) string { return platforms[i].Slug },
+		func(i int) string { return renamedSlug(platforms[i].RenameFrom) }, func(i int) any { return platforms[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, platform := range platforms {
 		declared.add(platform.Name, platform.Slug, renamedSlug(platform.RenameFrom))
@@ -268,6 +280,10 @@ func (fr *FoundationReconciler) ReconcilePlatforms(platforms []*models.Platform)
 func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGroup) error {
 	fr.logger.Info("Reconciling %d tenant groups...", len(groups))
 
+	if err := declaredOnce(fr.client, "tenant group", len(groups), func(i int) string { return groups[i].Slug },
+		func(i int) string { return renamedSlug(groups[i].RenameFrom) }, func(i int) any { return groups[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, group := range groups {
 		declared.add(group.Name, group.Slug, renamedSlug(group.RenameFrom))
@@ -281,14 +297,12 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			payload["description"] = group.Description
 		}
 
-		// NetBox keeps a group's name unique within its parent, not globally.
-		secondary := byNameIn(group.Name, group.Slug, declared, "parent", 0)
+		// NetBox keeps a tenant group's name unique across every parent.
+		secondary := byName(group.Name, group.Slug, declared)
 		if group.ParentSlug != "" {
 			if parentID, ok := fr.lookupTenantGroupID(group.ParentSlug); ok {
 				payload["parent"] = parentID
-				secondary = byNameIn(group.Name, group.Slug, declared, "parent", parentID)
 			} else {
-				secondary = byName(group.Name, group.Slug, declared)
 				fr.logger.Warning("Parent tenant group %s not found for %s, leaving unset", group.ParentSlug, group.Name)
 			}
 		}
@@ -317,6 +331,10 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error {
 	fr.logger.Info("Reconciling %d tenants...", len(tenants))
 
+	if err := declaredOnce(fr.client, "tenant", len(tenants), func(i int) string { return tenants[i].Slug },
+		func(i int) string { return renamedSlug(tenants[i].RenameFrom) }, func(i int) any { return tenants[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, tenant := range tenants {
 		declared.add(tenant.Name, tenant.Slug, renamedSlug(tenant.RenameFrom))
@@ -414,6 +432,10 @@ func (fr *FoundationReconciler) ReconcileCustomFields(fields []*models.CustomFie
 func (fr *FoundationReconciler) ReconcileTags(tags []*models.Tag) error {
 	fr.logger.Info("Reconciling %d tags...", len(tags))
 
+	if err := declaredOnce(fr.client, "tag", len(tags), func(i int) string { return tags[i].Slug },
+		func(i int) string { return renamedSlug(tags[i].RenameFrom) }, func(i int) any { return tags[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, tag := range tags {
 		declared.add(tag.Name, tag.Slug, renamedSlug(tag.RenameFrom))

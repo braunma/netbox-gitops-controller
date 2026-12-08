@@ -42,6 +42,7 @@ package drift
 import (
 	"fmt"
 	"sort"
+	"strconv"
 	"time"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -147,6 +148,20 @@ type Finding struct {
 	staked *bool
 	// refs are the NetBox objects the finding is about.
 	refs []planRef
+}
+
+// MarkWritten records as written the findings about the given NetBox
+// objects ("app/endpoint#ID"): drift --write proposed them into the YAML in a
+// step of its own (the objects a prune keeps).
+func (r *Report) MarkWritten(objects map[string]bool) {
+	for i := range r.Findings {
+		f := &r.Findings[i]
+		for _, ref := range f.refs {
+			if objects[ref.ep+"#"+strconv.Itoa(ref.id)] {
+				f.Written, f.NotWritten = true, ""
+			}
+		}
+	}
 }
 
 // Label is the finding's object as one phrase.

@@ -159,3 +159,21 @@ func TestPruneLeavesWhatGoesWithItsOwner(t *testing.T) {
 		t.Errorf("deletes %v kept %v, want only the cable shell deleted and nothing kept", deletes, kept)
 	}
 }
+
+// An object the run already deleted (in a dry run: plans to delete), a power
+// cable the cabling took off, is not decided again: not counted as kept, not
+// deleted twice.
+func TestPruneSkipsWhatTheRunDeleted(t *testing.T) {
+	p, c := newPruneTestServer(t, true)
+	c.decide = func(_, _ string, _ []Object) func(Object) (string, string) {
+		return func(Object) (string, string) { return "", "kept" }
+	}
+	p.store["dcim/cables"] = []Object{managedObj(7, map[string]interface{}{"a_terminations": []interface{}{}, "b_terminations": []interface{}{}})}
+	c.Recorder().Record(ChangeRecord{Action: ActionDelete, App: "dcim", Endpoint: "cables", ID: 7})
+	if err := c.Prune([]PruneTarget{{App: "dcim", Endpoint: "cables", Also: map[string]interface{}{"unterminated": "true"}, AlsoReason: "shell"}}); err != nil {
+		t.Fatal(err)
+	}
+	if s := c.Recorder().Summary(); s.Delete != 1 || s.Keep != 0 {
+		t.Errorf("summary %+v, want the one planned delete and nothing kept", s)
+	}
+}

@@ -250,7 +250,7 @@ func runDrift(cmd *cobra.Command, args []string) error {
 			logger.Error("The kept objects were not proposed: planning a full sync failed", err)
 			return err
 		}
-		if err := proposeKept(c, head, planned, patterns, load, replan, logger); err != nil {
+		if err := proposeKept(c, rep, head, planned, patterns, load, replan, logger); err != nil {
 			return err
 		}
 	}
@@ -337,12 +337,15 @@ func keptPlan(ran bool, planned []client.ChangeRecord, plan func() ([]client.Cha
 // the YAML, and checks it as proveWrite checks the findings: the repository
 // must still load, and the plan of a sync after the write may only be
 // smaller. Otherwise every file is put back as it was.
-func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.ChangeRecord, patterns []string,
+func proposeKept(c *client.NetBoxClient, rep *drift.Report, head *loader.Dataset, planned []client.ChangeRecord, patterns []string,
 	load func() (*loader.Dataset, error), replan func(*loader.Dataset) ([]client.ChangeRecord, error), logger *utils.Logger) error {
-	ids, kept := map[string]bool{}, false
+	ids, kept, proposed := map[string]bool{}, false, map[string]bool{}
 	for _, r := range planned {
 		ids[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = r.Action != client.ActionDelete
 		kept = kept || r.Action == client.ActionKeep
+		if r.Action == client.ActionKeep {
+			proposed[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = true
+		}
 	}
 	if !driftWrite || !kept {
 		return nil
@@ -387,16 +390,74 @@ func proposeKept(c *client.NetBoxClient, head *loader.Dataset, planned []client.
 	if err == nil {
 		again, err = replan(after)
 	}
+	// Declaring an object nobody declared takes it under management: the
+	// sync then adds the gitops tag to it and to what NetBox made for it
+	// (a device's console and power ports). That is what was asked for.
+	again = withoutManagedTagUpdates(again, managedTagID(c))
 	why := ""
 	if v := drift.Prove(&drift.Report{}, planned, again); err != nil {
 		why = err.Error()
 	} else if len(v) > 0 {
 		why = v[0].String()
 	} else {
+		if rep != nil {
+			rep.MarkWritten(proposed)
+		}
 		return nil
 	}
 	logger.Warning("What the prune keeps was not written into the YAML, every file was put back: %s", why)
 	return restore()
+}
+
+// managedTagID is the ID of the gitops tag. The drift client is a dry-run
+// one, which does not ensure the tag and so holds no ID until it reads it.
+func managedTagID(c *client.NetBoxClient) int {
+	if c.ManagedTagID() == 0 {
+		_ = c.ResolveManagedTagForPlan()
+	}
+	return c.ManagedTagID()
+}
+
+// withoutManagedTagUpdates drops the planned updates that only add the
+// gitops tag (managed) to an object: what taking a kept object under
+// management does to it and to what NetBox made for it.
+func withoutManagedTagUpdates(records []client.ChangeRecord, managed int) []client.ChangeRecord {
+	out := records[:0:0]
+	for _, r := range records {
+		if r.Action == client.ActionUpdate && len(r.Fields) == 1 && addsOnly(r.Before["tags"], r.Fields["tags"], managed) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// addsOnly reports whether the tag list after is the one before plus tag.
+func addsOnly(before, after interface{}, tag int) bool {
+	ids := func(v interface{}) map[int]bool {
+		out := map[int]bool{}
+		switch list := v.(type) {
+		case []int:
+			for _, id := range list {
+				out[id] = true
+			}
+		case []interface{}:
+			for _, item := range list {
+				out[utils.GetIDFromObject(item)] = true
+			}
+		}
+		return out
+	}
+	was, now := ids(before), ids(after)
+	if tag == 0 || !now[tag] || was[tag] || len(now) != len(was)+1 {
+		return false
+	}
+	for id := range was {
+		if !now[id] {
+			return false
+		}
+	}
+	return true
 }
 
 // plannedOnly hides what the plan deletes and what is neither planned nor

@@ -106,7 +106,7 @@ func TestProposeKeptIsCheckedLikeTheFindings(t *testing.T) {
 			}
 			before := files()
 			replan := func(*loader.Dataset) ([]client.ChangeRecord, error) { return tc.replan, nil }
-			if err := proposeKept(c, &loader.Dataset{}, planned, nil, tc.load, replan, utils.NewDiscardLogger()); err != nil {
+			if err := proposeKept(c, nil, &loader.Dataset{}, planned, nil, tc.load, replan, utils.NewDiscardLogger()); err != nil {
 				t.Fatal(err)
 			}
 			after := files()
@@ -118,7 +118,7 @@ func TestProposeKeptIsCheckedLikeTheFindings(t *testing.T) {
 			}
 		})
 	}
-	if err := proposeKept(c, nil, []client.ChangeRecord{{Action: client.ActionUpdate}}, nil, nil, nil, nil); err != nil {
+	if err := proposeKept(c, nil, nil, []client.ChangeRecord{{Action: client.ActionUpdate}}, nil, nil, nil, nil); err != nil {
 		t.Errorf("nothing kept: %v", err)
 	}
 }
@@ -153,11 +153,42 @@ func TestProposeKeptWithoutEdits(t *testing.T) {
 	}
 	load := func() (*loader.Dataset, error) { return &loader.Dataset{}, nil }
 	replan := func(*loader.Dataset) ([]client.ChangeRecord, error) { return nil, nil }
-	if err := proposeKept(c, &loader.Dataset{}, planned, nil, load, replan, utils.NewDiscardLogger()); err != nil {
+	if err := proposeKept(c, nil, &loader.Dataset{}, planned, nil, load, replan, utils.NewDiscardLogger()); err != nil {
 		t.Fatal(err)
 	}
 	written, _ := os.ReadFile(filepath.Join(dataDir, "definitions", "sites", "sites.yaml")) // #nosec G304 -- the test's own directory
 	if !strings.Contains(string(written), "slug: kept") {
 		t.Errorf("the kept site is not proposed without an edit in the window:\n%s", written)
+	}
+}
+
+// The proof of a proposal ignores the updates that only add the gitops tag
+// (ID 1): declaring a kept device takes it, and what NetBox made for it,
+// under management. Any other tag change still counts.
+func TestWithoutManagedTagUpdates(t *testing.T) {
+	tags := func(ids ...int) []interface{} {
+		var out []interface{}
+		for _, id := range ids {
+			out = append(out, map[string]interface{}{"id": float64(id)})
+		}
+		return out
+	}
+	got := withoutManagedTagUpdates([]client.ChangeRecord{
+		{Action: client.ActionUpdate, Endpoint: "console-ports", Fields: map[string]interface{}{"tags": []int{1}}, Before: map[string]interface{}{"tags": tags()}},
+		{Action: client.ActionUpdate, Endpoint: "interfaces", Fields: map[string]interface{}{"tags": []int{1, 5}}, Before: map[string]interface{}{"tags": tags(5)}},
+		{Action: client.ActionUpdate, Endpoint: "devices", Fields: map[string]interface{}{"tags": []int{1, 7}}, Before: map[string]interface{}{"tags": tags(1)}},
+		{Action: client.ActionUpdate, Endpoint: "sites", Fields: map[string]interface{}{"tags": []int{1}, "name": "x"}, Before: map[string]interface{}{"tags": tags()}},
+	}, 1)
+	if len(got) != 2 || got[0].Endpoint != "devices" || got[1].Endpoint != "sites" {
+		t.Errorf("got %+v, want the two updates that only add the gitops tag dropped", got)
+	}
+}
+
+// The drift client is a dry-run client: the gitops tag's ID is read from
+// NetBox, or the proof of a proposal would never recognise the tag it adds.
+func TestManagedTagIDOfTheDriftClient(t *testing.T) {
+	c := netBoxWith(t, map[string][]client.Object{"extras/tags": {{"id": 3, "slug": "gitops", "name": "GitOps"}}})
+	if got := managedTagID(c); got != 3 {
+		t.Errorf("managed tag ID %d, want 3 read from NetBox", got)
 	}
 }

@@ -231,6 +231,38 @@ func byName(name, slug string, declared declaredKeys) *secondaryKey {
 	}
 }
 
+// declaredOnce stops a kind's reconcile before its first write when two
+// declarations have one key, or a rename_from names the key another
+// declaration has: the second would overwrite the first, or the two would
+// swap their attributes. key and previous give declaration i's key and
+// rename_from key ("" for none); origin the loaded object, for its file.
+func declaredOnce(c *client.NetBoxClient, kind string, n int, key, previous func(int) string, origin func(int) any) error {
+	where := func(i int) string {
+		return key(i) + strings.TrimSuffix(" ("+c.Origin(origin(i))+")", " ()")
+	}
+	first := map[string]int{}
+	var problems []string
+	for i := 0; i < n; i++ {
+		if j, twice := first[key(i)]; twice && key(i) != "" {
+			problems = append(problems, fmt.Sprintf("%s and %s are declared under one key", where(j), where(i)))
+		} else if key(i) != "" {
+			first[key(i)] = i
+		}
+	}
+	for i := 0; i < n; i++ {
+		if prev := previous(i); prev != "" && prev != key(i) {
+			if j, ok := first[prev]; ok {
+				problems = append(problems, fmt.Sprintf("%s has rename_from %s, which %s declares: the two would swap", where(i), prev, where(j)))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s: %s; no %s was written. Remove or rename one of each pair, or rename in two commits",
+			kind, strings.Join(problems, "; "), kind)
+	}
+	return nil
+}
+
 // byNameIn is byName for a kind whose name NetBox keeps unique only within
 // a parent (a tenant within its group, a tenant group within its parent):
 // the name is looked for among the objects whose field holds id (0: none).

@@ -83,6 +83,16 @@ func (r *Repo) IsAncestor(a, b string) bool {
 	return err == nil
 }
 
+// Commits lists the commits that are in to's history and not in from's and
+// change something under paths, newest first.
+func (r *Repo) Commits(from, to string, paths []string) ([]string, error) {
+	out, err := run(r.Root, append([]string{"rev-list", from + ".." + to, "--"}, paths...)...)
+	if err != nil || out == "" {
+		return nil, err
+	}
+	return strings.Split(out, "\n"), nil
+}
+
 // MergeBase returns the best common ancestor of two commits.
 func (r *Repo) MergeBase(a, b string) (string, error) {
 	return run(r.Root, "merge-base", a, b)

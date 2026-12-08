@@ -159,6 +159,16 @@ func (c *NetBoxClient) pruneTarget(t PruneTarget) (int, error) {
 	}
 
 	seen := c.seenIDs(t.App, t.Endpoint)
+	// What the run deleted (or, in a dry run, plans to delete) already, a
+	// cable the power cabling took off, is not the prune's to decide again.
+	for _, rec := range c.Recorder().Records() {
+		if rec.Action == ActionDelete && rec.App == t.App && rec.Endpoint == t.Endpoint && rec.ID > 0 {
+			if seen == nil {
+				seen = map[int]bool{}
+			}
+			seen[rec.ID] = true
+		}
+	}
 
 	deleted := 0
 	var errs []error

@@ -91,7 +91,7 @@ func TestPruneBase(t *testing.T) {
 		f, _, _ := pruneFixture(t)
 		f.recorded(strings.Repeat("ab", 20))
 		sc, _, _ := f.decide()
-		_, why, retry := pruneBase(sc.repo, sc.paths, sc.state)
+		_, _, why, retry := pruneBase(sc.repo, sc.paths, sc.state)
 		if !strings.Contains(why, "GIT_DEPTH: 0") || !retry {
 			t.Errorf("why %q retry %v", why, retry)
 		}
@@ -111,7 +111,7 @@ func TestPruneBase(t *testing.T) {
 		}
 		dryRun = true
 		sc, _, _ := f.decide()
-		if _, why, _ := pruneBase(sc.repo, sc.paths, sc.state); why != "" {
+		if _, _, why, _ := pruneBase(sc.repo, sc.paths, sc.state); why != "" {
 			t.Errorf("a dry run on the branch plans from where it left: %s", why)
 		}
 	})
@@ -135,7 +135,7 @@ func TestPruneBase(t *testing.T) {
 			t.Errorf("removed %v advance %v, want neither", removed, advance)
 		}
 		sc, _, _ := f.decide()
-		if _, why, retry := pruneBase(sc.repo, sc.paths, sc.state); !retry || !strings.Contains(why, "pruned=") || !strings.Contains(why, "deletions.yaml") {
+		if _, _, why, retry := pruneBase(sc.repo, sc.paths, sc.state); !retry || !strings.Contains(why, "pruned=") || !strings.Contains(why, "deletions.yaml") {
 			t.Errorf("why %q retry %v, want the base kept and how to recover", why, retry)
 		}
 	})
@@ -162,7 +162,7 @@ func TestPruneBase(t *testing.T) {
 		}
 	})
 	t.Run("no git", func(t *testing.T) {
-		if _, why, _ := pruneBase(nil, nil, client.SyncState{}); !strings.Contains(why, "git") {
+		if _, _, why, _ := pruneBase(nil, nil, client.SyncState{}); !strings.Contains(why, "git") {
 			t.Errorf("why %q", why)
 		}
 	})
@@ -207,7 +207,7 @@ func TestPruneBaseLostSaysHowToRecover(t *testing.T) {
 	f.write("inventory/hardware/active/servers.yaml", "[]\n")
 	f.commit("rewritten")
 	sc, _, _ := f.decide()
-	_, why, _ := pruneBase(sc.repo, sc.paths, sc.state)
+	_, _, why, _ := pruneBase(sc.repo, sc.paths, sc.state)
 	for _, want := range []string{"pruned=", "gitops-state", "--full --prune", short(second)} {
 		if !strings.Contains(why, want) {
 			t.Errorf("why %q does not say %q", why, want)
@@ -265,5 +265,35 @@ func TestPruneGateSaysWhenNoBaseIsKnown(t *testing.T) {
 	sc, _, ds = f.decide()
 	if gate, _ := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger()); !strings.Contains(gate.NoBase, "uncommitted") {
 		t.Errorf("with uncommitted changes: NoBase = %q", gate.NoBase)
+	}
+}
+
+// What a commit after the prune base added and a later one removed counts as
+// removed: the change-based sync announced it, the prune deletes it.
+func TestPruneCountsWhatCommitsSinceTheBaseAddedAndRemoved(t *testing.T) {
+	f, first, _ := pruneFixture(t)
+	f.recorded(first)
+	f.write("inventory/hardware/active/more.yaml", "- { name: \"srv-09\", site: \"berlin\", role: \"server\", device_type: \"server\" }\n")
+	f.commit("add srv-09")
+	f.write("inventory/hardware/active/more.yaml", "[]\n")
+	f.commit("remove srv-09")
+	sc, _, ds := f.decide()
+	gate, advance := pruneGate(sc.repo, sc.paths, sc.state, &ds, utils.NewDiscardLogger())
+	if key, why := gate.Decide("dcim", "devices", nil)(client.Object{"name": "srv-09"}); key != "srv-09" || why != "" || !advance {
+		t.Errorf("srv-09: key %q why %q advance %v, want it deleted and the base moved", key, why, advance)
+	}
+}
+
+// A commit since the base whose YAML does not load does not hold the base:
+// it would hold it for ever. What only it declared is kept, never deleted.
+func TestPruneUnloadableCommitDoesNotHoldTheBase(t *testing.T) {
+	f, first, _ := pruneFixture(t)
+	f.recorded(first)
+	f.write("inventory/hardware/active/broken.yaml", "- { name: \"srv-01\", site: [\n")
+	f.commit("a broken file")
+	f.write("inventory/hardware/active/broken.yaml", "[]\n")
+	f.commit("fixed")
+	if removed, advance := f.gone(t); !removed || !advance {
+		t.Errorf("removed %v advance %v, want srv-02 removed and the base moved", removed, advance)
 	}
 }

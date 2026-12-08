@@ -5,6 +5,7 @@ package changeset
 import (
 	"cmp"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strconv"
 	"strings"
@@ -83,6 +84,12 @@ type Gate struct {
 	// kept: their removal is not done, so the base must not move past it
 	// (see Held).
 	held map[Key]bool
+	// mentioned are the removed keys an ignored file that does not load
+	// names (see Mentioned): kept, and said so.
+	mentioned map[Key]bool
+	// listedKeys are the keys deletions.yaml lists, as Display writes them:
+	// the parts of an owner listed there go with it.
+	listedKeys map[Key]int // by key: the ID the entry names
 	// NoBase says why no base is known ("" when one is): nothing then counts
 	// as removed by a commit, so what the gate keeps says nothing about what
 	// a commit removed (drift --write proposes none of it).
@@ -92,7 +99,7 @@ type Gate struct {
 // NewGate returns the gate for the removed keys and head's deletions; a key head
 // or a parked dataset (files head ignores) still declares is not removed.
 func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate {
-	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}, map[Key]bool{}, ""}
+	g := &Gate{map[Key]bool{}, head, map[Key]*models.Deletion{}, map[*models.Deletion]bool{}, map[string]bool{}, map[string]map[int]bool{}, map[Key]bool{}, map[Key]bool{}, map[Key]int{}, ""}
 	for _, k := range gone {
 		g.gone[k] = true
 	}
@@ -106,6 +113,7 @@ func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate 
 	}
 	for _, d := range head.Deletions {
 		g.listed[Key{d.Kind, strconv.Itoa(d.ID)}] = d
+		g.listedKeys[Key{d.Kind, d.Key}] = d.ID
 	}
 	return g
 }
@@ -116,17 +124,42 @@ func NewGate(gone []Key, head *loader.Dataset, parked ...*loader.Dataset) *Gate 
 // base stays until the file loads or no longer names it.
 func (g *Gate) Mentioned(words map[string]bool) {
 	for k := range g.gone {
-		if keyMentioned(k.Key, words) {
+		if keyMentioned(k.Kind, k.Key, words) {
 			delete(g.gone, k)
 			g.held[k] = true
+			g.mentioned[k] = true
 		}
 	}
 }
 
-// keyMentioned reports whether every part of a key (its site, owner, name,
+// keyMentioned reports whether an ignored file with these words may declare
+// the key. An address counts when its host is named (the file of a device
+// names no VRF and may write another mask), a cable when either end's device
+// and port are (a patch panel's side is often only a `via`); any other key
+// when every part is (partsMentioned).
+func keyMentioned(kind, key string, words map[string]bool) bool {
+	switch kind {
+	case ipAddresses:
+		for _, p := range strings.Split(strings.ToLower(key), "/") {
+			if _, err := netip.ParseAddr(p); err == nil {
+				return words[p]
+			}
+		}
+	case "dcim/cables":
+		for _, end := range strings.Split(key, " <-> ") {
+			if partsMentioned(end, words) {
+				return true
+			}
+		}
+		return false
+	}
+	return partsMentioned(key, words)
+}
+
+// partsMentioned reports whether every part of a key (its site, owner, name,
 // address ...) is one of words; a part with dashes also counts when each
 // piece is (an IP range's two ends).
-func keyMentioned(key string, words map[string]bool) bool {
+func partsMentioned(key string, words map[string]bool) bool {
 	parts := strings.FieldsFunc(strings.ToLower(key), func(r rune) bool { return strings.ContainsRune("/\x00 []", r) })
 	found := false
 	for _, p := range parts {
@@ -273,8 +306,16 @@ func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client
 				return Display(key), "deletions.yaml lists it as " + d.Key + ": key differs"
 			}
 			return Display(key), ""
+		case d != nil && ok && err != nil:
+			// An object whose key cannot be read (a cable left with one
+			// end) is listed by its ID alone: the entry names it exactly.
+			return "", ""
 		case !ok:
 			return "", "no key to compare for this kind, so no commit can be said to have removed it"
+		case err != nil && kind == "dcim/cables" && g.endOnRemovedDevice(o):
+			// A cable (a power cable has no key) with an end on a device a
+			// commit removed goes: NetBox would leave it with one end.
+			return "", ""
 		case err != nil:
 			return "", "its key cannot be read (" + err.Error() + ")"
 		case count[key] > 1:
@@ -293,11 +334,53 @@ func (g *Gate) Decide(app, endpoint string, managed []client.Object) func(client
 				return Display(key), ""
 			}
 		}
-		if owner, ok := partOwner(kind, key); ok && g.gone[owner] {
+		if owner, id, ok := ownerOf(kind, key, o); ok && (g.gone[owner] || (id != 0 && g.listedKeys[owner] == id)) {
 			return Display(key), client.PruneWithOwner
+		}
+		if g.mentioned[Key{kind, key}] {
+			return Display(key), "removed by a commit, but an ignored file that does not load may declare it"
 		}
 		return Display(key), "not removed by a commit; see drift"
 	}
+}
+
+// endOnRemovedDevice reports whether an end of a cable is on a device a
+// commit removed.
+func (g *Gate) endOnRemovedDevice(cable map[string]interface{}) bool {
+	for _, side := range []string{"a_terminations", "b_terminations"} {
+		list, _ := cable[side].([]interface{})
+		for _, item := range list {
+			end, _ := item.(map[string]interface{})
+			if name, err := req("object", "device", "name")(end); err == nil && g.gone[Key{"dcim/devices", name}] {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// ownerOf is the device or VM a part belongs to (an address: the one it is
+// assigned to), with the owner's NetBox ID (0 when the object does not say);
+// ok is false for an object that is no part of one.
+func ownerOf(kind, key string, o map[string]interface{}) (owner Key, id int, ok bool) {
+	assigned, _ := o["assigned_object"].(map[string]interface{})
+	if kind == ipAddresses {
+		for _, f := range []struct{ field, ep string }{{"device", "dcim/devices"}, {"virtual_machine", "virtualization/virtual-machines"}} {
+			if name, err := req(f.field, "name")(assigned); err == nil {
+				return Key{f.ep, name}, utils.GetIDFromObject(assigned[f.field]), true
+			}
+		}
+		return Key{}, 0, false
+	}
+	if owner, ok = partOwner(kind, key); !ok {
+		return owner, 0, false
+	}
+	for _, ref := range []interface{}{o["device"], o["virtual_machine"], o["parent"], assigned["virtual_machine"]} {
+		if id = utils.GetIDFromObject(ref); id != 0 {
+			break
+		}
+	}
+	return owner, id, true
 }
 
 // partOwner is the device or VM a part's key names as its owner; ok is false

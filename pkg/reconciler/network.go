@@ -477,6 +477,17 @@ func (nr *NetworkReconciler) matchVLANs(vlans []*models.VLAN, placements []vlanP
 func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error {
 	nr.logger.Info("Reconciling %d prefixes...", len(prefixes))
 
+	// The VRFs each CIDR is declared in: a prefix declared without a VRF is
+	// never the one of such a declaration.
+	inVRFs := map[string]map[int]bool{}
+	for _, prefix := range prefixes {
+		if id, ok := nr.client.Cache().GetGlobalID("vrfs", prefix.VRFName); prefix.VRFName != "" && ok && id != 0 {
+			if inVRFs[prefix.Prefix] == nil {
+				inVRFs[prefix.Prefix] = map[int]bool{}
+			}
+			inVRFs[prefix.Prefix][id] = true
+		}
+	}
 	for _, prefix := range prefixes {
 		payload := map[string]interface{}{
 			"prefix":  prefix.Prefix,
@@ -557,7 +568,7 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 			renameFrom:  nonEmpty(prefix.RenameFrom),
 			payload:     payload,
 			tags:        prefix.Tags,
-			narrow:      globalTableOnly(prefix.VRFName),
+			narrow:      globalTableOnly(prefix.VRFName, inVRFs[prefix.Prefix]),
 		}); err != nil {
 			return err
 		}
@@ -566,14 +577,16 @@ func (nr *NetworkReconciler) ReconcilePrefixes(prefixes []*models.Prefix) error 
 	return nil
 }
 
-// globalTableOnly is the narrow of a prefix declared without a VRF: of
-// several prefixes found, the ones in no VRF. nil for a prefix with a VRF,
-// whose lookup names it.
-func globalTableOnly(vrf string) func([]client.Object) []client.Object {
+// globalTableOnly is the narrow of a prefix declared without a VRF: never
+// one in a VRF the same CIDR is declared in (declared), and of several left,
+// the ones in no VRF. A prefix in another VRF is still found, as it always
+// was. nil for a prefix with a VRF, whose lookup names it.
+func globalTableOnly(vrf string, declared map[int]bool) func([]client.Object) []client.Object {
 	if vrf != "" {
 		return nil
 	}
 	return func(found []client.Object) []client.Object {
+		found = filterObjects(found, func(obj client.Object) bool { return !declared[utils.GetIDFromObject(obj["vrf"])] })
 		if len(found) < 2 {
 			return found
 		}
@@ -675,6 +688,10 @@ func (nr *NetworkReconciler) scopeToVRF(vrf string, payload, lookup map[string]i
 // the network phase: aggregates and ASNs are allocated from one.
 func (nr *NetworkReconciler) ReconcileRIRs(rirs []*models.RIR) error {
 	nr.logger.Info("Reconciling %d RIRs...", len(rirs))
+	if err := declaredOnce(nr.client, "RIR", len(rirs), func(i int) string { return rirs[i].Slug },
+		func(i int) string { return renamedSlug(rirs[i].RenameFrom) }, func(i int) any { return rirs[i] }); err != nil {
+		return err
+	}
 	declared := declaredKeys{}
 	for _, rir := range rirs {
 		declared.add(rir.Slug, rir.Slug, renamedSlug(rir.RenameFrom))

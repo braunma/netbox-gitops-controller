@@ -470,3 +470,71 @@ func TestGateLeavesPartsOfARemovedOwnerToTheOwner(t *testing.T) {
 		t.Errorf("service: %q, want %q", got, want)
 	}
 }
+
+// A power cable has no key. One with an end on a device a commit removed goes
+// with it (NetBox would leave it with one end); one between devices that stay
+// is kept. deletions.yaml deletes a cable whose key cannot be read by its ID.
+func TestGateDecidesKeylessCables(t *testing.T) {
+	power := func(dev string) client.Object {
+		return client.Object(cableObj(end("dcim.powerport", dev, "PSU1"), end("dcim.poweroutlet", "pdu", "1")))
+	}
+	gone := []Key{{"dcim/devices", "old"}}
+	got := decide(gone, "dcim/cables", power("old"), power("stays"))
+	if !strings.HasSuffix(got[0], ": ") || strings.HasSuffix(got[1], ": ") {
+		t.Errorf("power cables: %q, want the removed device's deleted and the other kept", got)
+	}
+
+	half := client.Object{"id": float64(9), "a_terminations": []interface{}{}, "b_terminations": []interface{}{end("dcim.poweroutlet", "pdu", "2")}}
+	head := &loader.Dataset{Deletions: []*models.Deletion{{Kind: "dcim/cables", Key: "#9", ID: 9}}}
+	if _, why := NewGate(nil, head).Decide("dcim", "cables", []client.Object{half})(half); why != "" {
+		t.Errorf("a cable with one end listed in deletions.yaml by its ID is kept: %q", why)
+	}
+}
+
+// The parts of a device deleted through deletions.yaml go with it: they are
+// neither deleted on their own nor reported as kept.
+func TestGateLeavesPartsOfAListedOwnerToTheOwner(t *testing.T) {
+	head := &loader.Dataset{Deletions: []*models.Deletion{{Kind: "virtualization/virtual-machines", Key: "vm-old", ID: 4}}}
+	iface := client.Object{"virtual_machine": map[string]interface{}{"id": float64(4), "name": "vm-old"}, "name": "eth0"}
+	if _, why := NewGate(nil, head).Decide("virtualization", "interfaces", []client.Object{iface})(iface); why != client.PruneWithOwner {
+		t.Errorf("interface of a listed VM: %q, want %q", why, client.PruneWithOwner)
+	}
+}
+
+// An ignored file that does not load holds an address when it names the host
+// (a device file names no VRF), and a cable when it names one end; such a
+// key is kept with that reason, not as "not removed by a commit".
+func TestMentionedHoldsAddressesByHostAndCablesByOneEnd(t *testing.T) {
+	cable, _, _ := NetBoxKey("dcim/cables", cableObj(end("dcim.interface", "srv", "idrac"), end("dcim.frontport", "pp", "7")))
+	gone := []Key{{ipAddresses, "Mgmt/10.0.0.5/24"}, {"dcim/cables", cable}, {ipAddresses, "10.0.0.6/24"}}
+	g := NewGate(gone, &loader.Dataset{})
+	g.Mentioned(FileWords("- name: srv\n  interfaces:\n    idrac: { ip: 10.0.0.5/26, link: { via: [pp] } }\n"))
+	addr := client.Object{"vrf": map[string]interface{}{"name": "Mgmt"}, "address": "10.0.0.5/24"}
+	if _, why := g.Decide("ipam", "ip-addresses", []client.Object{addr})(addr); !strings.Contains(why, "ignored file") {
+		t.Errorf("address named by host: %q, want it held with the ignored-file reason", why)
+	}
+	other := client.Object{"vrf": nil, "address": "10.0.0.6/24"}
+	if _, why := g.Decide("ipam", "ip-addresses", []client.Object{other})(other); why != "" {
+		t.Errorf("an address the file does not name: %q, want it deleted", why)
+	}
+	if !slices.Contains(g.Held(), "dcim/cables "+Display(cable)) {
+		t.Errorf("held %v, want the cable with one end named", g.Held())
+	}
+}
+
+// An address assigned to a VM that deletions.yaml lists by its key and ID goes
+// with it. With a wrong ID the VM stays, and so its parts are reported kept.
+func TestGateListedOwnerMatchesByID(t *testing.T) {
+	addr := client.Object{"vrf": nil, "address": "10.9.9.9/24", "assigned_object": map[string]interface{}{
+		"virtual_machine": map[string]interface{}{"id": float64(4), "name": "vm-old"}, "name": "eth0"}}
+	iface := client.Object{"virtual_machine": map[string]interface{}{"id": float64(4), "name": "vm-old"}, "name": "eth0"}
+	for id, want := range map[int]bool{4: true, 5: false} {
+		head := &loader.Dataset{Deletions: []*models.Deletion{{Kind: "virtualization/virtual-machines", Key: "vm-old", ID: id}}}
+		g := NewGate(nil, head)
+		_, whyAddr := g.Decide("ipam", "ip-addresses", []client.Object{addr})(addr)
+		_, whyIface := g.Decide("virtualization", "interfaces", []client.Object{iface})(iface)
+		if got := whyAddr == client.PruneWithOwner && whyIface == client.PruneWithOwner; got != want {
+			t.Errorf("entry ID %d: address %q, interface %q; going with the owner = %v, want %v", id, whyAddr, whyIface, got, want)
+		}
+	}
+}
