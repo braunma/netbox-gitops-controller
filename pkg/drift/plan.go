@@ -289,6 +289,7 @@ func (d *detector) safetyNet(handled map[objectID]bool) {
 		user, at := h.who()
 		_, model, _ := strings.Cut(id.typ, ".")
 		f := Finding{Class: Unsupported, Kind: model, Object: h.last.Repr, User: user, Time: at, staked: boolPtr(true)}
+		d.nameByDevice(&f, id, h)
 
 		if h.deleted != nil {
 			_, orig := h.snapshot()
@@ -339,6 +340,24 @@ func (d *detector) safetyNet(handled map[objectID]bool) {
 			" back to what the YAML says; the detector could not put the change into the YAML, so do it by hand or let the sync revert it"
 		d.place(&f, p.subject())
 		d.add(f)
+	}
+}
+
+// nameByDevice names a finding about a part of a device (a power port
+// "PSU1") with the device, as Object, and the part as Entry: the part's own
+// name is the same on every server.
+func (d *detector) nameByDevice(f *Finding, id objectID, h history) {
+	if id.typ == "ipam.ipaddress" {
+		return
+	}
+	top, ok := d.topOf(id, h)
+	if !ok {
+		return
+	}
+	if k := kindOf(top.typ); k != nil {
+		if raw := d.raw[k.endpoint][top.id]; raw != nil && text(raw, "name") != "" {
+			f.Object, f.Entry = text(raw, "name"), h.last.Repr
+		}
 	}
 }
 

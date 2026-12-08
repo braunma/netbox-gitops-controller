@@ -242,7 +242,11 @@ func (dr *DeviceReconciler) reconcilePower() error {
 	// look at the ports of all of them.
 	loadComponents(dr.client, "dcim", "device_id", dr.reconciledIDs(), "power-ports")
 	loadComponents(dr.client, "dcim", "device_id", withOutlets, "power-outlets")
+	defer dr.client.Recorder().SetSubject(nil)
 	for _, job := range dr.powerJobs {
+		// What the plan records for the ports and outlets names the device
+		// that declares them, for drift to point at.
+		dr.client.Recorder().SetSubject(job.device)
 		if err := dr.reconcilePowerPorts(job.deviceID, job.device); err != nil {
 			return fmt.Errorf("failed to reconcile device %s: failed to reconcile power ports: %w", job.device.Name, err)
 		}

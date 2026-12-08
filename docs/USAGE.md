@@ -334,7 +334,14 @@ in a scheduled pipeline only with `NETBOX_SCHEDULED_APPLY=true`) deletes it. Set
 
 Pruning runs after all selected phases and deletes endpoints in reverse
 dependency order (device/VM children first, then sites/platforms/tenants
-last) to respect NetBox foreign-key constraints. It is scoped to the phases that
+last) to respect NetBox foreign-key constraints; within one endpoint a
+subinterface goes before the interface it belongs to. A removed tenant, or a
+removed VLAN, that objects in NetBox still carry because the YAML leaves that
+field alone on them is kept and reported with the objects that hold it, and
+its removal stays open (exit 2 with `--detailed-exitcode`): clear it there, or
+give those objects another value in the YAML, and the next pruning run
+deletes it. Anything else NetBox refuses to delete for the same reason is kept
+the same way rather than failing the run. It is scoped to the phases that
 run via `--only`, and cannot be combined with `--site`/`--device`/`--vm` (a
 filtered run would delete the out-of-scope objects the filter excluded). **Tags
 and custom fields are never pruned:** a tag removed from `definitions/extras` stays in NetBox,

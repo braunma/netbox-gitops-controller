@@ -16,6 +16,11 @@ type FoundationReconciler struct {
 	// reportUndeclared says whether the run covers every declared rack, so
 	// a managed rack none of them matches may be named as undeclared.
 	reportUndeclared bool
+	// groupIDs holds the tenant groups this run reconciled, by declared
+	// slug. In a dry run a group whose slug was changed by hand is found by
+	// its name and only planned back to its slug, so a live lookup by slug
+	// does not find it for its children.
+	groupIDs map[string]int
 }
 
 // ReportUndeclared turns on the line that lists the managed racks the YAML
@@ -307,7 +312,7 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			}
 		}
 
-		if _, err := ensure(fr.client, "tenancy", "tenant-groups", ensureSpec{
+		id, err := ensure(fr.client, "tenancy", "tenant-groups", ensureSpec{
 			subject:     group,
 			kind:        "tenant group",
 			name:        group.Name,
@@ -317,8 +322,15 @@ func (fr *FoundationReconciler) ReconcileTenantGroups(groups []*models.TenantGro
 			secondary:   secondary,
 			payload:     payload,
 			tags:        group.Tags,
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if id > 0 {
+			if fr.groupIDs == nil {
+				fr.groupIDs = map[string]int{}
+			}
+			fr.groupIDs[group.Slug] = id
 		}
 	}
 
@@ -388,6 +400,9 @@ func (fr *FoundationReconciler) ReconcileTenants(tenants []*models.Tenant) error
 // lookupTenantGroupID resolves a tenant group slug to its ID with a live API
 // lookup, so groups created earlier in the same run are found.
 func (fr *FoundationReconciler) lookupTenantGroupID(slug string) (int, bool) {
+	if id, ok := fr.groupIDs[slug]; ok {
+		return id, true
+	}
 	return lookupRef(fr.client, "", "tenancy", "tenant-groups", slug, "slug")
 }
 

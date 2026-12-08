@@ -71,12 +71,16 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 		payload["phase"] = p.FeedPhase()
 		payload["supply"] = p.FeedSupply()
 		var err error
+		// The rack declares its feeds: the plan says so, for drift to point
+		// at the rack's file.
+		previous := fr.client.Recorder().SetSubject(rack)
 		if i < len(feedIDs) && feedIDs[i] > 0 {
 			_, err = fr.client.ApplyByID("dcim", "power-feeds", feedIDs[i], "", payload)
 		} else {
 			_, err = fr.client.Apply("dcim", "power-feeds",
 				map[string]interface{}{"power_panel_id": panelID, "name": name}, payload)
 		}
+		fr.client.Recorder().SetSubject(previous)
 		if err != nil {
 			return fmt.Errorf("failed to reconcile power feed %s: %w", name, err)
 		}
@@ -113,6 +117,8 @@ type feedCable struct {
 	// handMade: untagged, never changed; where a declaration (who) would, the phase stops.
 	handMade bool
 	who      string
+	// whoDevice is the declaration of who, for the plan and drift.
+	whoDevice *models.DeviceConfig
 }
 
 // reconcileFeedCables cables the power ports of the devices that declare
@@ -169,10 +175,13 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		return fc, nil
 	}
 	// need loads the cable of a feed a declaration (who) needs.
-	need := func(feed client.Object, who string) (*feedCable, error) {
+	need := func(feed client.Object, who string, whoDevice ...*models.DeviceConfig) (*feedCable, error) {
 		fc, err := loadCable(feed)
 		if err == nil && fc.who == "" {
 			fc.who = who
+			if len(whoDevice) > 0 {
+				fc.whoDevice = whoDevice[0]
+			}
 		}
 		return fc, err
 	}
@@ -253,7 +262,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				}
 				continue
 			}
-			target, err := need(feed, device.Name)
+			target, err := need(feed, device.Name, device)
 			if err != nil {
 				return err
 			}
@@ -299,7 +308,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 					if err != nil {
 						return fmt.Errorf("failed to read the power feed %s %s is on: %w", device.Name, portName(port), err)
 					}
-					from, err := need(other, device.Name)
+					from, err := need(other, device.Name, device)
 					if err != nil {
 						return err
 					}
@@ -424,7 +433,9 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 			"status":         "connected",
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
-		created, err := dr.client.Create("dcim", "cables", payload)
+		dr.client.Recorder().SetSubject(fc.whoDevice)
+		created, err := dr.client.CreateAs("dcim", "cables", fmt.Sprintf("power feed %s <-> %s", fc.feedName, fc.who), payload)
+		dr.client.Recorder().SetSubject(nil)
 		if err != nil {
 			return fmt.Errorf("failed to cable power feed %s: %w", fc.feedName, err)
 		}

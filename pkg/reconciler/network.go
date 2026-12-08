@@ -215,6 +215,38 @@ func (nr *NetworkReconciler) vlanGroupSecondary(group *models.VLANGroup, declare
 	}
 }
 
+// CheckVLANGroupSites stops a run before anything is written when the
+// connected NetBox cannot hold a declared VLAN: NetBox 4.2 before 4.2.9
+// refuses a VLAN at a site in a group that is not scoped to that site, and
+// the run used to stop with NetBox's 400 halfway through the network phase,
+// on every run. Only groups the YAML declares are looked at.
+func CheckVLANGroupSites(c *client.NetBoxClient, vlans []*models.VLAN, groups []*models.VLANGroup) error {
+	if !c.RefusesVLANSiteOutsideGroupScope() {
+		return nil
+	}
+	scope := make(map[string]string, len(groups))
+	for _, g := range groups {
+		scope[g.Slug] = g.SiteSlug
+	}
+	var bad []string
+	for _, v := range vlans {
+		site, declared := scope[v.GroupSlug]
+		if v.GroupSlug == "" || !declared || site == v.SiteSlug {
+			continue
+		}
+		where := "no site"
+		if site != "" {
+			where = "site " + site
+		}
+		bad = append(bad, fmt.Sprintf("VLAN %s (site %s) is in VLAN group %s, which is scoped to %s", v.Name, v.SiteSlug, v.GroupSlug, where))
+	}
+	if len(bad) == 0 {
+		return nil
+	}
+	return fmt.Errorf("NetBox %s refuses a VLAN at a site in a VLAN group that is not scoped to that site (fixed in NetBox 4.2.9):\n  %s\nScope the group to the VLAN's site, take `group` off the VLAN, or upgrade NetBox; nothing was written",
+		c.ConnectedVersion(), strings.Join(bad, "\n  "))
+}
+
 // ReconcileVLANs reconciles VLAN definitions
 func (nr *NetworkReconciler) ReconcileVLANs(vlans []*models.VLAN) error {
 	nr.logger.Info("Reconciling %d VLANs...", len(vlans))

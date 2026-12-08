@@ -549,32 +549,13 @@ func (vr *VirtualizationReconciler) reconcileVMInterfaces(vmID, siteID int, vm *
 		// The MAC address is not part of the interface payload: since NetBox
 		// 4.2 it is an object of its own that the interface points at (see
 		// reconcileVMMAC). The interface's mac_address field is read-only.
-		if iface.Mode != "" {
-			payload["mode"] = iface.Mode
-		}
-
 		// VLANs are resolved with site-scoped cache keys, exactly like device
 		// interfaces. A clustered VM inherits its cluster's site.
-		if iface.UntaggedVLAN != "" {
-			if vlanID, ok := vr.lookupSiteVLAN(siteID, iface.UntaggedVLAN); ok {
-				payload["untagged_vlan"] = vlanID
-			} else {
-				vr.logger.Warning("      Untagged VLAN %s not found at site %d for VM %s", iface.UntaggedVLAN, siteID, vm.Name)
-			}
-		}
-		if len(iface.TaggedVLANs) > 0 {
-			var vlanIDs []int
-			for _, vlanName := range iface.TaggedVLANs {
-				if vlanID, ok := vr.lookupSiteVLAN(siteID, vlanName); ok {
-					vlanIDs = append(vlanIDs, vlanID)
-				} else {
-					vr.logger.Warning("      Tagged VLAN %s not found at site %d for VM %s", vlanName, siteID, vm.Name)
-				}
-			}
-			if len(vlanIDs) > 0 {
-				payload["tagged_vlans"] = vlanIDs
-			}
-		}
+		setInterfaceVLANs(payload, iface.Mode, iface.UntaggedVLAN, iface.TaggedVLANs, func(name string) (int, bool) {
+			return vr.lookupSiteVLAN(siteID, name)
+		}, func(kind, name string) {
+			vr.logger.Warning("      %s VLAN %s not found at site %d for VM %s", kind, name, siteID, vm.Name)
+		})
 
 		// A parent interface (e.g. for a sub-interface) is resolved live, as it
 		// is created earlier in this same loop.

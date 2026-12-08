@@ -193,7 +193,7 @@ func declaredFromFile[T models.Validator](path string, parked bool) ([]Declared[
 	var ifaceDefaultKeys map[string][]string
 	var errs []error
 	if defaultsNode != nil {
-		if err := defaultsNode.Decode(&defaults); err != nil {
+		if err := decodeRaw(defaultsNode, &defaults); err != nil {
 			return nil, prefixed(file+": defaults: must be a mapping of fields", err)
 		}
 		if ifaceDefaults, alwaysIfaces, ifaceDefaultKeys, err = interfaceDefaults(defaults, modelType); err != nil {
@@ -222,7 +222,7 @@ func declaredFromFile[T models.Validator](path string, parked bool) ([]Declared[
 		// jumped to; the entry number stays for files where it is spoken of.
 		entry := fmt.Sprintf("%s:%d: entry %d", file, node.Line, i+1)
 		var raw map[string]interface{}
-		if err := node.Decode(&raw); err != nil {
+		if err := decodeRaw(node, &raw); err != nil {
 			errs = append(errs, fmt.Errorf("%s: must be a mapping of fields", entry))
 			continue
 		}

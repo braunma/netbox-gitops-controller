@@ -24,9 +24,12 @@ type pduWish struct {
 // pduPlan is one power port to cable to a free outlet of a PDU.
 type pduPlan struct {
 	device, port string
-	portID       int
-	pdu          string
-	pduID        int
+	// subject is the declaration the cable is made for, so the plan and
+	// drift name the file that declares it.
+	subject *models.DeviceConfig
+	portID  int
+	pdu     string
+	pduID   int
 	// drop is the cable the port has to leave first, 0 for none.
 	drop int
 	// outletID and outlet are the free outlet chosen for the port.
@@ -180,7 +183,7 @@ func (dr *DeviceReconciler) planPDUCables() error {
 				}
 				continue
 			}
-			cand := pduCandidate{plan: pduPlan{device: device.Name, port: portName(port), portID: utils.GetIDFromObject(port), pdu: pduName, pduID: pduID}}
+			cand := pduCandidate{plan: pduPlan{device: device.Name, subject: device, port: portName(port), portID: utils.GetIDFromObject(port), pdu: pduName, pduID: pduID}}
 
 			peerType, _ := port["link_peers_type"].(string)
 			peers, _ := port["link_peers"].([]interface{})
@@ -366,7 +369,9 @@ func (dr *DeviceReconciler) applyPDUCables() error {
 			"status":         "connected",
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
-		_, err := dr.client.Create("dcim", "cables", payload)
+		dr.client.Recorder().SetSubject(plan.subject)
+		_, err := dr.client.CreateAs("dcim", "cables", fmt.Sprintf("%s[%s] <-> %s[%s]", plan.device, plan.port, plan.pdu, plan.outlet), payload)
+		dr.client.Recorder().SetSubject(nil)
 		if err != nil {
 			return fmt.Errorf("failed to cable %s %s to PDU %s: %w", plan.device, plan.port, plan.pdu, err)
 		}

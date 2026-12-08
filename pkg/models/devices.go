@@ -122,6 +122,11 @@ func (ip *IPConfig) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// InterfaceModeNone is the `mode` that takes an interface out of 802.1Q:
+// the sync clears its mode, untagged VLAN and tagged VLANs. Leaving `mode`
+// out leaves them as NetBox has them.
+const InterfaceModeNone = "none"
+
 // InterfaceConfig represents an interface configuration (for concrete devices)
 type InterfaceConfig struct {
 	Name string `yaml:"name" json:"name"`

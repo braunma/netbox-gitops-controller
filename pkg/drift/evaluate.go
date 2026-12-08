@@ -40,6 +40,9 @@ func (d *detector) evaluate() {
 		if h.created == nil && h.deleted == nil && len(h.fields) == 0 {
 			continue
 		}
+		if id.typ == "dcim.macaddress" && d.evaluateMAC(id, h) {
+			continue
+		}
 		before := len(d.rep.Findings)
 		switch {
 		case id.typ == "ipam.ipaddress":
@@ -212,10 +215,12 @@ func (d *detector) evaluateOther(id objectID, h history) {
 	// Made by hand: nobody declares it. Whether a sync touches it (a cable
 	// in the way of a declared one) is marked from the plan.
 	user, at := h.who()
-	d.add(Finding{
+	f := Finding{
 		Class: Unsupported, Kind: model, Object: h.last.Repr, User: user, Time: at,
 		Note: "created by hand; the detector does not write this kind of object, so check whether the YAML should follow",
-	})
+	}
+	d.nameByDevice(&f, id, h)
+	d.add(f)
 }
 
 // exists reports whether NetBox holds an object of a kind under an identity.

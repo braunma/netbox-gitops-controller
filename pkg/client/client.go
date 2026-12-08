@@ -461,12 +461,21 @@ func (c *NetBoxClient) reads() *Store {
 // bays, power ports), so prune never takes one the run made. What the
 // payload points at is recorded as referenced, as for Apply.
 func (c *NetBoxClient) Create(app, endpoint string, data map[string]interface{}) (Object, error) {
+	return c.CreateAs(app, endpoint, "", data)
+}
+
+// CreateAs is Create for an object without a name of its own, a cable:
+// label names it in the plan ("" names it by the payload).
+func (c *NetBoxClient) CreateAs(app, endpoint, label string, data map[string]interface{}) (Object, error) {
+	if label == "" {
+		label = objectLabel(data)
+	}
 	c.markReferenced(app, endpoint, data)
 	obj, err := c.create(app, endpoint, data)
 	if err == nil {
 		c.Recorder().Record(ChangeRecord{
 			Action: ActionCreate, App: app, Endpoint: endpoint,
-			Object: objectLabel(data), Fields: data,
+			Object: label, Fields: data,
 		})
 		c.markSeen(app, endpoint, utils.GetIDFromObject(obj))
 	}

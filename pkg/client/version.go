@@ -38,6 +38,9 @@ var MinSupportedNetBoxVersion = NetBoxVersion{Major: 3, Minor: 6}
 type NetBoxVersion struct {
 	Major int
 	Minor int
+	// Patch is the third number, 0 when the server gave none. AtLeast does
+	// not look at it; a check that depends on one patch release does.
+	Patch int
 	Raw   string
 }
 
@@ -85,7 +88,11 @@ func ParseNetBoxVersion(raw string) (NetBoxVersion, error) {
 		return NetBoxVersion{}, fmt.Errorf("malformed version %q: minor component: %w", raw, err)
 	}
 
-	return NetBoxVersion{Major: major, Minor: minor, Raw: trimmed}, nil
+	patch := 0
+	if len(parts) > 2 {
+		patch, _ = strconv.Atoi(parts[2])
+	}
+	return NetBoxVersion{Major: major, Minor: minor, Patch: patch, Raw: trimmed}, nil
 }
 
 // Version queries /api/status/ and returns the NetBox release the server
@@ -158,6 +165,17 @@ func (c *NetBoxClient) UsesServiceParent() bool {
 	}
 	return c.version.AtLeast(ServiceParentVersion)
 }
+
+// RefusesVLANSiteOutsideGroupScope reports whether the connected NetBox
+// refuses a VLAN at a site in a group whose scope is not that site, a group
+// without a scope included: NetBox 4.2 before 4.2.9 (netbox#18706). Later
+// releases accept it, and a VLAN group has no scope before 4.2 the same way.
+func (c *NetBoxClient) RefusesVLANSiteOutsideGroupScope() bool {
+	return c.version.Major == 4 && c.version.Minor == 2 && c.version.Patch < 9
+}
+
+// ConnectedVersion is the release CheckVersion found; zero before.
+func (c *NetBoxClient) ConnectedVersion() NetBoxVersion { return c.version }
 
 // SetVersionForTesting pins the detected version without contacting a server.
 func (c *NetBoxClient) SetVersionForTesting(v NetBoxVersion) { c.version = v }

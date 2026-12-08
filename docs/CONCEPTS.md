@@ -138,7 +138,7 @@ same order runs every time.
 | 1 | `foundation` | tags → roles → custom fields → platforms → tenant groups → tenants → sites → racks |
 | 2 | `network` | VRFs → VLAN groups → VLANs → prefixes |
 | 2 | `device-types` | module types → device types (each incl. its component templates); manufacturers are created on first use |
-| 3 | `devices` | per device: device → interfaces (with IP address, primary IP, LAG members) → rear ports → front ports → device bays → modules; **then all cables** |
+| 3 | `devices` | per device: device → device bays → modules → interfaces (with IP address, primary IP, LAG members) → rear ports → front ports; **then all cables** |
 | 4 | `virtualization` | cluster types → cluster groups → clusters → VMs → VM interfaces → VM IPs |
 
 Two orderings inside a phase are worth knowing about, because both solve

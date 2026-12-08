@@ -127,6 +127,7 @@ func (r *Role) Validate() error {
 		"slug": r.Slug,
 	})
 	errs = appendNonNil(errs, validateRename("slug", r.RenameFrom, r.Slug))
+	errs = appendNonNil(errs, validateColor(r.Color))
 	return wrap("role", r.Name, errs)
 }
 
@@ -137,6 +138,7 @@ func (t *Tag) Validate() error {
 		"slug": t.Slug,
 	})
 	errs = appendNonNil(errs, validateRename("slug", t.RenameFrom, t.Slug))
+	errs = appendNonNil(errs, validateColor(t.Color))
 	return wrap("tag", t.Name, errs)
 }
 
@@ -812,6 +814,25 @@ func KindOf(v Validator) string {
 // field names the identifying attribute for this object type, so the message
 // can say which one rename_from refers to — they differ per object (slug, name,
 // model, prefix, vid).
+// validateColor accepts what the sync can send: six or three hex digits, with
+// or without a leading #. Anything else used to go out as a blank colour that
+// NetBox refused at apply time, after every check had passed.
+func validateColor(color string) error {
+	if color == "" {
+		return nil
+	}
+	hex := strings.TrimPrefix(color, "#")
+	if len(hex) != 6 && len(hex) != 3 {
+		return fmt.Errorf("color %q: must be six hex digits such as 009688 (quote it if it starts with 0)", color)
+	}
+	for _, c := range strings.ToLower(hex) {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return fmt.Errorf("color %q: must be six hex digits such as 009688", color)
+		}
+	}
+	return nil
+}
+
 func validateRename(field, renameFrom, current string) error {
 	if renameFrom == "" {
 		return nil

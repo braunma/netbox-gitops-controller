@@ -11,6 +11,7 @@ import (
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/lint"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
+	"github.com/braunma/netbox-gitops-controller/pkg/reconciler"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 	"github.com/braunma/netbox-gitops-controller/pkg/validate"
 )
@@ -106,6 +107,10 @@ func runValidate(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		logger.Error("Validation could not run", err)
 		return err
+	}
+	// A VLAN this release cannot hold, whatever its values (e-01).
+	if err := reconciler.CheckVLANGroupSites(c, dataset.VLANs, dataset.VLANGroups); err != nil {
+		findings = append(findings, lint.Finding{Severity: lint.Error, Check: "vlan-site-outside-group-scope", Object: "VLANs", Message: err.Error()})
 	}
 
 	return reportFindings(findings, logger)

@@ -92,6 +92,30 @@ are about to run before applying a sync with pruning enabled.
   cluster type, cluster group, device type) under one slug, or a
   `rename_from` naming another declaration's slug, stop that kind before
   any of it is written, as for devices, VLANs and VMs.
+- **Older bugs the scenario test found.** An unquoted colour of digits
+  (`color: 009688`) keeps its digits instead of going out blank and failing
+  the apply, and a colour that is not one is an error of `yamlcheck` and
+  `validate`. The ports an installed module brings get the `gitops` tag like
+  the device type's, are never pruned on their own, and can be listed in the
+  commit that installs the module: modules are installed before the ports
+  are looked at, adopt a port of their name that exists already, and need no
+  `type` on it in `yamlcheck`. A module whose `module_type` changes is
+  installed again, so the device gets the new type's ports. `yamlcheck`
+  takes an interface renamed with `rename_from` from a template interface as
+  typed. `--only devices` loads the device types and racks devices need,
+  so cable paths through panels resolve and racks are found.
+  `tagged_vlans: []` removes the last tagged VLAN, and `mode: none` takes a
+  port out of 802.1Q. A link on a panel's rear port is no longer laid on the
+  front port of the same name. A dry run finds a tenant within a group whose
+  slug it plans back. A prune deletes a subinterface before its interface,
+  and keeps a removed tenant or VLAN that objects in NetBox still carry
+  (reported with them, removal held open) instead of failing with a 409
+  after deleting everything else. A device that moves site with its cluster
+  moves in one sync. On NetBox 4.2 before 4.2.9 a VLAN at a site in a group
+  not scoped to that site is reported before anything is written, by the
+  sync and by `validate`. `drift` reports a MAC address changed by hand on a
+  declared VM interface as a change of its `mac_address`, and names the file,
+  line and device of power ports, feeds and power cables.
 - **A run limited in scope no longer takes another declared device's or VM's
   object.** With `--device`, `--vm`, `--site` or a change-based sync, a
   device or VM in scope could find, by serial, asset tag, slot or vmid, the
@@ -155,9 +179,11 @@ are about to run before applying a sync with pruning enabled.
   elsewhere, now gets it after the clusters, like a cluster new in the run,
   and a dry run plans it the same way. That later assignment also kept only
   the `gitops` tag on the device and dropped the tags the YAML gives it, for
-  clusters new in the run too; it now sends them along. One move still takes
-  two syncs: a device that changes site together with a cluster it already
-  belongs to, since NetBox moves neither while the other is at the old site.
+  clusters new in the run too; it now sends them along. A device that changes
+  site together with a cluster it already belongs to leaves the cluster in
+  the same write that moves it, since NetBox moves neither while the other
+  is at the old site, and gets it back once the cluster has moved: one
+  commit and one sync.
 
 - **An ASN's sites are stored on NetBox 4.2.** That release keeps the
   assignment on the site (`asns`) and drops a `sites` sent to the ASN

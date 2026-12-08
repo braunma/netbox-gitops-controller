@@ -59,6 +59,10 @@ func (p *pruneTestServer) handle(w http.ResponseWriter, r *http.Request) {
 			if wantTag != "" && !objectHasTag(obj, wantTag) {
 				continue
 			}
+			// A reference filter (tenant_id=3) as NetBox applies it.
+			if !matchesRefFilters(obj, r.URL.Query()) {
+				continue
+			}
 			// As NetBox's filter: a cable missing either end is unterminated.
 			if unterminated && len(terminations(obj, "a_terminations")) > 0 && len(terminations(obj, "b_terminations")) > 0 {
 				continue
@@ -68,8 +72,16 @@ func (p *pruneTestServer) handle(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]interface{}{"results": results, "next": nil})
 
 	case "DELETE":
-		p.deletes = append(p.deletes, r.URL.Path)
 		id, _ := strconv.Atoi(parts[3])
+		// As NetBox protects a parent: refused while a child points at it.
+		for _, obj := range p.store[key] {
+			if utils.GetIDFromObject(obj["parent"]) == id {
+				w.WriteHeader(http.StatusConflict)
+				w.Write([]byte(`{"detail":"Unable to delete object. 1 dependent objects were found"}`))
+				return
+			}
+		}
+		p.deletes = append(p.deletes, r.URL.Path)
 		objs := p.store[key]
 		for i, obj := range objs {
 			if utils.GetIDFromObject(obj) == id {
@@ -82,6 +94,21 @@ func (p *pruneTestServer) handle(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, `{"detail":"method not allowed"}`, http.StatusMethodNotAllowed)
 	}
+}
+
+// matchesRefFilters applies the query's `<field>_id` filters to obj.
+func matchesRefFilters(obj Object, q map[string][]string) bool {
+	for k, vs := range q {
+		field, ok := strings.CutSuffix(k, "_id")
+		if !ok || len(vs) == 0 {
+			continue
+		}
+		want, _ := strconv.Atoi(vs[0])
+		if utils.GetIDFromObject(obj[field]) != want {
+			return false
+		}
+	}
+	return true
 }
 
 func terminations(obj Object, key string) []interface{} {
@@ -360,5 +387,66 @@ func TestPruneOnlyAlsoSweepsDespiteIncompleteRun(t *testing.T) {
 	}
 	if len(p.deletes) != 1 || p.deletes[0] != "/api/dcim/cables/1/" {
 		t.Errorf("deletes = %v, want only the shell", p.deletes)
+	}
+}
+
+// TestPruneDeletesSubinterfaceFirst covers c-04: eth0 before eth0.500 made
+// NetBox answer 409 and the run fail.
+func TestPruneDeletesSubinterfaceFirst(t *testing.T) {
+	p, c := newPruneTestServer(t, false)
+	p.store["virtualization/interfaces"] = []Object{
+		managedObj(315, map[string]interface{}{"name": "eth0"}),
+		managedObj(317, map[string]interface{}{"name": "eth0.500", "parent": map[string]interface{}{"id": float64(315)}}),
+	}
+	if err := c.Prune([]PruneTarget{{App: "virtualization", Endpoint: "interfaces"}}); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"/api/virtualization/interfaces/317/", "/api/virtualization/interfaces/315/"}
+	if strings.Join(p.deletes, " ") != strings.Join(want, " ") {
+		t.Fatalf("deletes %v, want %v", p.deletes, want)
+	}
+}
+
+// TestPruneKeepsTenantStillSetInNetBox covers c-03: a removed tenant still
+// set on a device the YAML leaves it on is kept, with the device named, and
+// the run is not a failure. A device this run deletes does not count.
+func TestPruneKeepsTenantStillSetInNetBox(t *testing.T) {
+	p, c := newPruneTestServer(t, true)
+	tenant := map[string]interface{}{"id": float64(3)}
+	p.store["dcim/devices"] = []Object{
+		managedObj(10, map[string]interface{}{"name": "gone-01", "tenant": tenant}),
+		{"id": float64(11), "name": "zrh1-srv023", "tenant": tenant},
+	}
+	p.store["tenancy/tenants"] = []Object{managedObj(3, map[string]interface{}{"name": "Uni Bioinformatics", "slug": "uni-bio"})}
+	var held []string
+	c.SetPruneKept(func(app, endpoint string, obj Object) { held = append(held, endpoint) })
+	targets := []PruneTarget{{App: "dcim", Endpoint: "devices"}, {App: "tenancy", Endpoint: "tenants"}}
+	if err := c.Prune(targets); err != nil {
+		t.Fatal(err)
+	}
+	var keep *ChangeRecord
+	for _, rec := range c.Recorder().Records() {
+		if rec.Action == ActionKeep && rec.Endpoint == "tenants" {
+			keep = &rec
+		}
+	}
+	if keep == nil || !strings.Contains(keep.Reason, "zrh1-srv023") || strings.Contains(keep.Reason, "gone-01") {
+		t.Fatalf("want the tenant kept for zrh1-srv023 only, got %+v", keep)
+	}
+	if len(held) != 1 {
+		t.Fatalf("want the removal held, got %v", held)
+	}
+
+	// Once nothing else uses it, it goes.
+	p.store["dcim/devices"] = p.store["dcim/devices"][:1]
+	_, c2 := newPruneTestServer(t, true)
+	c2.baseURL = c.baseURL
+	if err := c2.Prune(targets); err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range c2.Recorder().Records() {
+		if rec.Endpoint == "tenants" && rec.Action != ActionDelete {
+			t.Fatalf("tenant not deleted: %+v", rec)
+		}
 	}
 }
