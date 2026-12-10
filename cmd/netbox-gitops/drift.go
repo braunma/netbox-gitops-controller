@@ -8,14 +8,17 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/drift"
+	"github.com/braunma/netbox-gitops-controller/pkg/export"
 	"github.com/braunma/netbox-gitops-controller/pkg/gitrepo"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -175,13 +178,15 @@ func runDrift(cmd *cobra.Command, args []string) error {
 	}
 
 	base := driftBase(c, head, logger)
+	gate := driftGate(c, head, logger)
 
 	// The plan of a full sync, as the detector reads it: what a sync would
 	// change is the truth about what is at stake, for every kind of object.
 	var planned []client.ChangeRecord
+	planRan := false
 	plan := func() ([]client.ChangeRecord, error) {
-		records, err := planFullSync(netboxURL, netboxToken, head)
-		planned = records
+		records, err := planFullSync(netboxURL, netboxToken, head, gate.Decide)
+		planned, planRan = records, true
 		return records, err
 	}
 
@@ -206,6 +211,7 @@ func runDrift(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	wrote := false
 	if driftWrite && rep.Drift() {
 		originals, err := snapshot(rep)
 		if err != nil {
@@ -215,7 +221,36 @@ func runDrift(cmd *cobra.Command, args []string) error {
 			logger.Error("Nothing was written", err)
 			return err
 		}
-		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, logger); err != nil {
+		if err := proveWrite(rep, originals, planned, load, netboxURL, netboxToken, gate.Decide, logger); err != nil {
+			return err
+		}
+		wrote = true
+	}
+	replan := func(ds *loader.Dataset) ([]client.ChangeRecord, error) {
+		return planFullSync(netboxURL, netboxToken, ds, gate.Decide)
+	}
+	switch {
+	case gate.NoBase != "":
+		// Without a base the prune keeps every undeclared object, also one
+		// a commit removed: proposing them would undo that commit.
+		if driftWrite {
+			logger.Info("What a prune would keep is not written into the YAML: what the commits removed is not known (%s)", gate.NoBase)
+		}
+	default:
+		if wrote {
+			// The findings changed the YAML: what is kept is planned and
+			// exported against the YAML as it is now.
+			if head, err = load(); err != nil {
+				logger.Error("The kept objects were not proposed: the repository no longer loads", err)
+				return err
+			}
+			planRan = false
+		}
+		if planned, err = keptPlan(planRan, planned, plan); err != nil {
+			logger.Error("The kept objects were not proposed: planning a full sync failed", err)
+			return err
+		}
+		if err := proposeKept(c, rep, head, planned, patterns, load, replan, logger); err != nil {
 			return err
 		}
 	}
@@ -277,10 +312,176 @@ func driftBase(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logge
 	return &ds
 }
 
+// driftGate is what the planned sync's prune asks before deleting (D13).
+func driftGate(c *client.NetBoxClient, head *loader.Dataset, logger *utils.Logger) *changeset.Gate {
+	state, _ := c.ReadSyncState()
+	repo, paths := (*gitrepo.Repo)(nil), []string(nil)
+	if r, err := gitrepo.Open(dataDir); err == nil {
+		repo = r
+		paths, _ = dataPaths(r)
+	}
+	gate, _ := pruneGate(repo, paths, state, head, logger)
+	return gate
+}
+
+// keptPlan is the plan proposeKept reads: the detector's (made only on edits in
+// the change-log window), else, with --write, one made for the kept objects.
+func keptPlan(ran bool, planned []client.ChangeRecord, plan func() ([]client.ChangeRecord, error)) ([]client.ChangeRecord, error) {
+	if ran || !driftWrite {
+		return planned, nil
+	}
+	return plan()
+}
+
+// proposeKept writes, with --write, what the planned prune keeps (D13) into
+// the YAML, and checks it as proveWrite checks the findings: the repository
+// must still load, and the plan of a sync after the write may only be
+// smaller. Otherwise every file is put back as it was.
+func proposeKept(c *client.NetBoxClient, rep *drift.Report, head *loader.Dataset, planned []client.ChangeRecord, patterns []string,
+	load func() (*loader.Dataset, error), replan func(*loader.Dataset) ([]client.ChangeRecord, error), logger *utils.Logger) error {
+	ids, kept, proposed := map[string]bool{}, false, map[string]bool{}
+	for _, r := range planned {
+		ids[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = r.Action != client.ActionDelete
+		kept = kept || r.Action == client.ActionKeep
+		if r.Action == client.ActionKeep {
+			proposed[r.App+"/"+r.Endpoint+"#"+strconv.Itoa(r.ID)] = true
+		}
+	}
+	if !driftWrite || !kept {
+		return nil
+	}
+	res, err := export.Export(plannedOnly{c, ids}, export.Options{Declared: head, DataDir: dataDir, IgnorePatterns: patterns,
+		Note: "undeclared in NetBox; keep it, or move it to deletions.yaml to delete it"})
+	if err != nil {
+		return err
+	}
+	files, err := planExport(dataDir, dataDir, res, false, false)
+	if err != nil {
+		return err
+	}
+	originals := map[string][]byte{} // nil for a file the write creates
+	for _, f := range files {
+		p := filepath.Join(dataDir, f.path)
+		content, err := os.ReadFile(p) // #nosec G304 -- a path of the export under the data directory
+		if err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		originals[p] = content
+	}
+	restore := func() error {
+		var errs []error
+		for p, content := range originals {
+			if content == nil {
+				if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+					errs = append(errs, err)
+				}
+			} else {
+				errs = append(errs, os.WriteFile(p, content, 0o644)) // #nosec G306 -- repository file
+			}
+		}
+		return errors.Join(errs...)
+	}
+	if err := writeExport(os.Stderr, dataDir, dataDir, res, false, false, false); err != nil {
+		// A write that stopped part way leaves no file half proposed either.
+		return errors.Join(err, restore())
+	}
+	var again []client.ChangeRecord
+	after, err := load()
+	if err == nil {
+		again, err = replan(after)
+	}
+	// Declaring an object nobody declared takes it under management: the
+	// sync then adds the gitops tag to it and to what NetBox made for it
+	// (a device's console and power ports). That is what was asked for.
+	again = withoutManagedTagUpdates(again, managedTagID(c))
+	why := ""
+	if v := drift.Prove(&drift.Report{}, planned, again); err != nil {
+		why = err.Error()
+	} else if len(v) > 0 {
+		why = v[0].String()
+	} else {
+		if rep != nil {
+			rep.MarkWritten(proposed)
+		}
+		return nil
+	}
+	logger.Warning("What the prune keeps was not written into the YAML, every file was put back: %s", why)
+	return restore()
+}
+
+// managedTagID is the ID of the gitops tag. The drift client is a dry-run
+// one, which does not ensure the tag and so holds no ID until it reads it.
+func managedTagID(c *client.NetBoxClient) int {
+	if c.ManagedTagID() == 0 {
+		_ = c.ResolveManagedTagForPlan()
+	}
+	return c.ManagedTagID()
+}
+
+// withoutManagedTagUpdates drops the planned updates that only add the
+// gitops tag (managed) to an object: what taking a kept object under
+// management does to it and to what NetBox made for it.
+func withoutManagedTagUpdates(records []client.ChangeRecord, managed int) []client.ChangeRecord {
+	out := records[:0:0]
+	for _, r := range records {
+		if r.Action == client.ActionUpdate && len(r.Fields) == 1 && addsOnly(r.Before["tags"], r.Fields["tags"], managed) {
+			continue
+		}
+		out = append(out, r)
+	}
+	return out
+}
+
+// addsOnly reports whether the tag list after is the one before plus tag.
+func addsOnly(before, after interface{}, tag int) bool {
+	ids := func(v interface{}) map[int]bool {
+		out := map[int]bool{}
+		switch list := v.(type) {
+		case []int:
+			for _, id := range list {
+				out[id] = true
+			}
+		case []interface{}:
+			for _, item := range list {
+				out[utils.GetIDFromObject(item)] = true
+			}
+		}
+		return out
+	}
+	was, now := ids(before), ids(after)
+	if tag == 0 || !now[tag] || was[tag] || len(now) != len(was)+1 {
+		return false
+	}
+	for id := range was {
+		if !now[id] {
+			return false
+		}
+	}
+	return true
+}
+
+// plannedOnly hides what the plan deletes and what is neither planned nor
+// managed (a hand-made tag, say), so the export adds what is kept, no more.
+type plannedOnly struct {
+	*client.NetBoxClient
+	ids map[string]bool
+}
+
+func (p plannedOnly) List(path string, filters map[string]interface{}) ([]client.Object, error) {
+	objs, err := p.NetBoxClient.List(path, filters)
+	ep, out := strings.Trim(strings.TrimPrefix(path, "/api/"), "/"), []client.Object{}
+	for _, o := range objs {
+		if shown, planned := p.ids[ep+"#"+strconv.Itoa(utils.GetIDFromObject(o))]; shown || !planned && p.HasManagedTag(o) {
+			out = append(out, o)
+		}
+	}
+	return out, err
+}
+
 // planFullSync runs a full sync with pruning as a dry run and returns every
 // record of it, the unchanged objects included. The client plans its writes
 // and refuses to send any.
-func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord, error) {
+func planFullSync(url, token string, ds *loader.Dataset, decide client.PruneDecision) ([]client.ChangeRecord, error) {
 	// A plan prints a line for everything it would do; here it is read, not
 	// shown. Loggers take their output when they are created.
 	out := utils.DefaultOutput()
@@ -306,20 +507,27 @@ func planFullSync(url, token string, ds *loader.Dataset) ([]client.ChangeRecord,
 	if err != nil {
 		return nil, err
 	}
+	runFoundationQuietly := func(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+		return runFoundation(c, ds, false, logger)
+	}
+	runNetworkQuietly := func(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+		return runNetwork(c, ds, false, logger)
+	}
 	for _, run := range []func(*client.NetBoxClient, loader.Dataset, *utils.Logger) error{
-		runFoundation, runNetwork, runDeviceTypes,
+		runFoundationQuietly, runNetworkQuietly, runDeviceTypes,
 	} {
 		if err := run(c, *ds, logger); err != nil {
 			return nil, err
 		}
 	}
-	laterClusters, err := runDevices(c, *ds, logger)
+	laterClusters, err := runDevices(c, *ds, ds.Devices, false, logger)
 	if err != nil {
 		return nil, err
 	}
-	if err := runVirtualization(c, *ds, laterClusters, logger); err != nil {
+	if err := runVirtualization(c, *ds, ds.VMs, laterClusters, false, logger); err != nil {
 		return nil, err
 	}
+	c.SetPruneDecision(decide)
 	if err := c.Prune(pruneTargets(phases)); err != nil {
 		return nil, err
 	}
@@ -352,7 +560,7 @@ func snapshot(rep *drift.Report) (map[string][]byte, error) {
 // written, the write did not do what it says: every file is put back and
 // the findings are reported as not written.
 func proveWrite(rep *drift.Report, originals map[string][]byte, before []client.ChangeRecord,
-	load func() (*loader.Dataset, error), url, token string, logger *utils.Logger) error {
+	load func() (*loader.Dataset, error), url, token string, decide client.PruneDecision, logger *utils.Logger) error {
 	written := false
 	for _, f := range rep.Findings {
 		written = written || f.Written
@@ -373,7 +581,7 @@ func proveWrite(rep *drift.Report, originals map[string][]byte, before []client.
 	if err != nil {
 		return restore("with the changes written the repository no longer loads; every file was put back")
 	}
-	after, err := planFullSync(url, token, head)
+	after, err := planFullSync(url, token, head, decide)
 	if err != nil {
 		logger.Error("The check after the write could not be made; every file was put back", err)
 		return restore("the plan after the write could not be made (" + err.Error() + "); every file was put back")

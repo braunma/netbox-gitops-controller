@@ -16,6 +16,32 @@ import (
 type VirtualizationReconciler struct {
 	client *client.NetBoxClient
 	logger *utils.Logger
+	// reportUndeclared says whether the run covers every declared VM, so
+	// that a managed VM none of them matched is truly undeclared.
+	reportUndeclared bool
+	// addresses is the match of the addresses on the VMs' interfaces,
+	// addressOf the match of each declared address (see matchIPAddresses).
+	addresses *ipPhase
+	addressOf map[*models.IPConfig]*ipMatch
+	// outOfScope are the declared VMs this run leaves out (see
+	// SetOutOfScope).
+	outOfScope []*models.VMConfig
+}
+
+// SetOutOfScope names the declared VMs a run limited in scope (--site, --vm,
+// a change-based sync) does not reconcile. The match gives none of their
+// objects to a VM in scope: not the one under their name or rename_from, nor
+// one their vmid finds.
+func (vr *VirtualizationReconciler) SetOutOfScope(vms []*models.VMConfig) {
+	vr.outOfScope = vms
+}
+
+// ReportUndeclared turns on the line that lists the managed VMs the YAML
+// does not declare. Only a sync that reconciles every declared VM may turn
+// it on: a change-based sync, or one limited with --site, --vm or --only,
+// leaves most declared VMs out and would list them all.
+func (vr *VirtualizationReconciler) ReportUndeclared(on bool) {
+	vr.reportUndeclared = on
 }
 
 // NewVirtualizationReconciler creates a new virtualization reconciler
@@ -30,6 +56,14 @@ func NewVirtualizationReconciler(c *client.NetBoxClient) *VirtualizationReconcil
 func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.ClusterType) error {
 	vr.logger.Info("Reconciling %d cluster types...", len(types))
 
+	if err := declaredOnce(vr.client, "cluster type", len(types), func(i int) string { return types[i].Slug },
+		func(i int) string { return renamedSlug(types[i].RenameFrom) }, func(i int) any { return types[i] }); err != nil {
+		return err
+	}
+	declared := declaredKeys{}
+	for _, ct := range types {
+		declared.add(ct.Name, ct.Slug, renamedSlug(ct.RenameFrom))
+	}
 	for _, ct := range types {
 		payload := map[string]interface{}{
 			"name": ct.Name,
@@ -46,6 +80,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 			lookup:      map[string]interface{}{"slug": ct.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(ct.RenameFrom),
+			secondary:   byName(ct.Name, ct.Slug, declared),
 			payload:     payload,
 			tags:        ct.Tags,
 			// Register so a cluster can resolve a type created in this same
@@ -65,6 +100,14 @@ func (vr *VirtualizationReconciler) ReconcileClusterTypes(types []*models.Cluste
 func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.ClusterGroup) error {
 	vr.logger.Info("Reconciling %d cluster groups...", len(groups))
 
+	if err := declaredOnce(vr.client, "cluster group", len(groups), func(i int) string { return groups[i].Slug },
+		func(i int) string { return renamedSlug(groups[i].RenameFrom) }, func(i int) any { return groups[i] }); err != nil {
+		return err
+	}
+	declared := declaredKeys{}
+	for _, cg := range groups {
+		declared.add(cg.Name, cg.Slug, renamedSlug(cg.RenameFrom))
+	}
 	for _, cg := range groups {
 		payload := map[string]interface{}{
 			"name": cg.Name,
@@ -81,6 +124,7 @@ func (vr *VirtualizationReconciler) ReconcileClusterGroups(groups []*models.Clus
 			lookup:      map[string]interface{}{"slug": cg.Slug},
 			renameField: "slug",
 			renameFrom:  client.SlugifiedRename(cg.RenameFrom),
+			secondary:   byName(cg.Name, cg.Slug, declared),
 			payload:     payload,
 			tags:        cg.Tags,
 			register: func(id int) {
@@ -196,6 +240,26 @@ func (vr *VirtualizationReconciler) AssignDeviceClusters(later []DeviceCluster) 
 	return nil
 }
 
+// markSkippedVMParts marks not complete the endpoints of the parts a skipped
+// VM declares: its interfaces, their MAC addresses and its services are
+// declarations skipped before they could be matched, so prune must leave
+// those endpoints alone this run (D9). Its addresses need nothing: the
+// address match has recorded them.
+func markSkippedVMParts(c *client.NetBoxClient, vm *models.VMConfig) {
+	if len(vm.Interfaces) > 0 {
+		c.MarkReconcileIncomplete("virtualization", "interfaces")
+	}
+	for _, iface := range vm.Interfaces {
+		if iface.MACAddress != "" {
+			c.MarkReconcileIncomplete("dcim", "mac-addresses")
+			break
+		}
+	}
+	if len(vm.Services) > 0 {
+		c.MarkReconcileIncomplete("ipam", "services")
+	}
+}
+
 // ReconcileVMs reconciles virtual machine definitions, including their
 // interfaces and IP addresses. A VM is attached to its cluster and/or site
 // (at least one is required, per VMConfig.Validate). The optional role,
@@ -204,10 +268,44 @@ func (vr *VirtualizationReconciler) AssignDeviceClusters(later []DeviceCluster) 
 func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	vr.logger.Info("Reconciling %d virtual machines...", len(vms))
 
+	// Where each VM goes is resolved first: the fallback of the match looks
+	// a VM up in its declared cluster.
+	placements := make([]vmPlacement, len(vms))
+	for i, vm := range vms {
+		placements[i] = vr.resolvePlacement(vm)
+	}
+	// Every declared VM is paired with the NetBox VM it is before the first
+	// one is written, so a VM that cannot be told apart stops the run while
+	// nothing has changed yet.
+	matched, err := vr.matchVMs(vms, placements)
+	if err != nil {
+		return err
+	}
+	// So is every address on their interfaces.
+	if err := vr.matchAddresses(vms, matched); err != nil {
+		return err
+	}
+	// The interfaces of the VMs the match paired are listed together, a
+	// chunk of VMs per request; a VM created in this run on its own.
+	var withIfaces []int
+	for i, vm := range vms {
+		if len(vm.Interfaces) > 0 {
+			withIfaces = append(withIfaces, matched[i])
+		}
+	}
+	loadComponents(vr.client, "virtualization", "virtual_machine_id", withIfaces, "interfaces")
+
 	// Everything recorded while a VM is reconciled (its interfaces, their
 	// addresses) is recorded for that VM.
 	defer vr.client.Recorder().SetSubject(nil)
-	for _, vm := range vms {
+	for i, vm := range vms {
+		p := placements[i]
+		if p.skipped() {
+			vr.logger.Warning("VM %s has no resolvable cluster or site, skipping", vm.Name)
+			vr.client.MarkReconcileIncomplete("virtualization", "virtual-machines")
+			markSkippedVMParts(vr.client, vm)
+			continue
+		}
 		vr.client.Recorder().SetSubject(vm)
 		payload := map[string]interface{}{"name": vm.Name}
 		if vm.Status != "" {
@@ -239,35 +337,11 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 			payload["custom_fields"] = customFields
 		}
 
-		// Resolve cluster and/or site. The effective site (used for VLAN
-		// lookups on interfaces) is the VM's own site, or its cluster's site.
-		clusterID, clusterSiteID, hasCluster := 0, 0, false
-		if vm.Cluster != "" {
-			if id, siteID, ok := vr.lookupCluster(vm.Cluster); ok {
-				clusterID, clusterSiteID, hasCluster = id, siteID, true
-			} else {
-				vr.logger.Warning("Cluster %s not found for VM %s", vm.Cluster, vm.Name)
-			}
+		if p.hasCluster {
+			payload["cluster"] = p.clusterID
 		}
-		siteID, hasSite := 0, false
-		if vm.SiteSlug != "" {
-			if id, ok := vr.lookupSiteID(vm.SiteSlug); ok {
-				siteID, hasSite = id, true
-			} else {
-				vr.logger.Warning("Site %s not found for VM %s", vm.SiteSlug, vm.Name)
-			}
-		}
-
-		if !hasCluster && !hasSite {
-			vr.logger.Warning("VM %s has no resolvable cluster or site, skipping", vm.Name)
-			vr.client.MarkReconcileIncomplete("virtualization", "virtual-machines")
-			continue
-		}
-		if hasCluster {
-			payload["cluster"] = clusterID
-		}
-		if hasSite {
-			payload["site"] = siteID
+		if p.hasSite {
+			payload["site"] = p.siteID
 		}
 
 		if vm.RoleSlug != "" {
@@ -286,31 +360,27 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 		}
 		setTenant(vr.client, payload, vm.Tenant, "VM", vm.Name)
 
-		lookup := map[string]interface{}{"name": vm.Name}
-		if hasCluster {
-			lookup["cluster_id"] = clusterID
-			if vm.RenameFrom == "" {
-				lookup = vr.vmLookupAcrossClusters(vm.Name, clusterID, lookup)
-			}
-		}
-
+		// A VM matchVMs paired with one in NetBox is that one, in whatever
+		// cluster and under whatever name; any other is created without a
+		// second lookup, named in the plan by the lookup it always had. The
+		// match has settled rename_from, so ensure gets none.
 		vmID, err := ensure(vr.client, "virtualization", "virtual-machines", ensureSpec{
-			subject:     vm,
-			kind:        "VM",
-			name:        vm.Name,
-			lookup:      lookup,
-			renameField: "name",
-			renameFrom:  nonEmpty(vm.RenameFrom),
-			payload:     payload,
-			tags:        vm.Tags,
+			subject: vm,
+			kind:    "VM",
+			name:    vm.Name,
+			lookup:  p.lookup(vm.Name),
+			matched: true,
+			id:      matched[i],
+			payload: payload,
+			tags:    vm.Tags,
 		})
 		if err != nil {
 			return err
 		}
 
-		effectiveSiteID := siteID
-		if !hasSite {
-			effectiveSiteID = clusterSiteID
+		effectiveSiteID := p.siteID
+		if !p.hasSite {
+			effectiveSiteID = p.clusterSiteID
 		}
 
 		if err := vr.reconcileVMInterfaces(vmID, effectiveSiteID, vm); err != nil {
@@ -324,36 +394,135 @@ func (vr *VirtualizationReconciler) ReconcileVMs(vms []*models.VMConfig) error {
 	return nil
 }
 
-// vmLookupAcrossClusters returns the lookup for a VM that this tool manages
-// in another cluster. A clustered VM is looked up by name within its declared
-// cluster, so after the YAML moved it to another cluster the lookup misses it:
-// a second VM is created, moving its primary address over fails ("Cannot
-// reassign IP address while it is designated as the primary IP"), and prune
-// would delete the original with its interfaces and services. The lint keeps
-// VM names unique across the repository, so a single managed VM of that name
-// elsewhere is the declared one: it is looked up by ID and the update moves
-// it. An unmanaged VM of the same name is left alone, like rename_from does,
-// since it may be something unrelated.
-func (vr *VirtualizationReconciler) vmLookupAcrossClusters(name string, clusterID int, clusterLookup map[string]interface{}) map[string]interface{} {
-	found, err := vr.client.Filter("virtualization", "virtual-machines", map[string]interface{}{"name": name})
-	if err != nil || len(found) == 0 {
-		return clusterLookup
+// vmPlacement is where a declared VM goes: its cluster and its own site, as
+// far as they resolve.
+type vmPlacement struct {
+	clusterID, clusterSiteID, siteID int
+	hasCluster, hasSite              bool
+}
+
+// skipped reports a VM with neither a cluster nor a site that resolves; it
+// is not written in this run.
+func (p vmPlacement) skipped() bool {
+	return !p.hasCluster && !p.hasSite
+}
+
+// lookup is the filter a VM has always been found by: name in its cluster,
+// or name alone for a VM without one.
+func (p vmPlacement) lookup(name string) map[string]interface{} {
+	lookup := map[string]interface{}{"name": name}
+	if p.hasCluster {
+		lookup["cluster_id"] = p.clusterID
 	}
-	var managed []client.Object
-	for _, vm := range found {
-		if clusterID != 0 && utils.GetIDFromObject(vm["cluster"]) == clusterID {
-			return clusterLookup
+	return lookup
+}
+
+// resolvePlacement resolves a VM's cluster and/or site. The effective site
+// (used for VLAN lookups on interfaces) is the VM's own site, or its
+// cluster's site.
+func (vr *VirtualizationReconciler) resolvePlacement(vm *models.VMConfig) vmPlacement {
+	var p vmPlacement
+	if vm.Cluster != "" {
+		if id, siteID, ok := vr.lookupCluster(vm.Cluster); ok {
+			p.clusterID, p.clusterSiteID, p.hasCluster = id, siteID, true
+		} else {
+			vr.logger.Warning("Cluster %s not found for VM %s", vm.Cluster, vm.Name)
 		}
-		if vr.client.HasManagedTag(vm) {
-			managed = append(managed, vm)
+	}
+	if vm.SiteSlug != "" {
+		if id, ok := vr.lookupSiteID(vm.SiteSlug); ok {
+			p.siteID, p.hasSite = id, true
+		} else {
+			vr.logger.Warning("Site %s not found for VM %s", vm.SiteSlug, vm.Name)
 		}
 	}
-	if len(managed) != 1 {
-		return clusterLookup
+	return p
+}
+
+// vmKind names VMs in what the match tells the operator.
+var vmKind = matchKind{
+	label: "VM", app: "virtualization", endpoint: "virtual-machines",
+	placement: func(obj client.Object) string {
+		if cluster := nestedRef(obj, "cluster", "name"); cluster != "" {
+			return "cluster " + cluster
+		}
+		if site := nestedRef(obj, "site", "slug"); site != "" {
+			return "site " + site
+		}
+		return "no cluster or site"
+	},
+}
+
+// matchVMs pairs every declared VM with the NetBox VM it is, before any VM
+// is written (see decide), and returns per VM its ID, 0 for a new one. The
+// key is the name, unique in the repository, in whatever cluster. A VM
+// renamed in the GUI or in the YAML without rename_from is found by its
+// vmid within its declared cluster (D12). Adopted: an untagged VM of the
+// name in its declared cluster (anywhere without one). A VM skipped for an
+// unresolved cluster and site only keeps its object from the report.
+func (vr *VirtualizationReconciler) matchVMs(vms []*models.VMConfig, placements []vmPlacement) ([]int, error) {
+	// The VMs out of scope follow those in scope, by index. Only their
+	// cluster is resolved (once per cluster, without a warning): their vmid
+	// is looked for there.
+	inScope := len(vms)
+	vms = append(vms[:inScope:inScope], vr.outOfScope...)
+	placements = append(placements[:inScope:inScope], make([]vmPlacement, len(vr.outOfScope))...)
+	clusters := map[string]vmPlacement{}
+	for i := inScope; i < len(vms); i++ {
+		if cl := vms[i].Cluster; cl != "" {
+			p, ok := clusters[cl]
+			if !ok {
+				p.clusterID, p.clusterSiteID, p.hasCluster = vr.lookupCluster(cl)
+				clusters[cl] = p
+			}
+			placements[i] = p
+		}
 	}
-	id := utils.GetIDFromObject(managed[0])
-	vr.logger.Info("  ⟳ Moving VM %s to its declared cluster (ID: %d)", name, id)
-	return map[string]interface{}{"id": id}
+	others := make([]int, 0, len(vr.outOfScope))
+	for i := inScope; i < len(vms); i++ {
+		others = append(others, i)
+	}
+	name := func(i int) string { return vms[i].Name }
+	rename := func(i int) string { return vms[i].RenameFrom }
+	// A cluster only planned in this --dry-run holds no VM.
+	inCluster := func(i int) bool { return placements[i].hasCluster && placements[i].clusterID != 0 }
+	res, err := matchInput[int]{
+		record: vr.client, kind: vmKind, declared: seq(inScope), others: others, list: true, report: vr.reportUndeclared,
+		key: name, objectKey: objectName, previous: rename, name: name, renameFrom: rename,
+		skipped: func(i int) bool { return placements[i].skipped() },
+		origin:  func(i int) any { return vms[i] },
+		identities: []identity[int]{func(i int) (string, objectTest) {
+			vm, p := vms[i], placements[i]
+			if vm.VMID <= 0 || !inCluster(i) {
+				return "", nil
+			}
+			return fmt.Sprintf("vmid %d in cluster %s", vm.VMID, vm.Cluster), func(obj client.Object) (bool, error) {
+				return utils.GetIDFromObject(obj["cluster"]) == p.clusterID && customFieldInt(obj, "vmid") == vm.VMID, nil
+			}
+		}},
+		adopt: func(i int) []adoptLookup {
+			switch {
+			case inCluster(i):
+				return []adoptLookup{{filter: placements[i].lookup(vms[i].Name), where: "in cluster " + vms[i].Cluster}}
+			case !placements[i].hasCluster:
+				return []adoptLookup{{filter: placements[i].lookup(vms[i].Name), where: "in NetBox"}}
+			}
+			return nil
+		},
+		previousLookup: func(i int) map[string]interface{} {
+			if prev := vms[i].RenameFrom; prev != "" && prev != vms[i].Name {
+				return map[string]interface{}{"name": prev}
+			}
+			return nil
+		},
+		placed: func(i int) string {
+			if !inCluster(i) {
+				return ""
+			}
+			return "cluster " + vms[i].Cluster
+		},
+	}.decide()
+	return res.ids, err
 }
 
 // reconcileVMInterfaces reconciles a VM's interfaces, including site-scoped
@@ -361,7 +530,7 @@ func (vr *VirtualizationReconciler) vmLookupAcrossClusters(name string, clusterI
 // reconciler but cannot cable, so there is no link handling.
 func (vr *VirtualizationReconciler) reconcileVMInterfaces(vmID, siteID int, vm *models.VMConfig) error {
 	if len(vm.Interfaces) > 0 {
-		defer preloadComponents(vr.client, "virtualization", "virtual_machine_id", vmID, "interfaces")()
+		loadComponents(vr.client, "virtualization", "virtual_machine_id", []int{vmID}, "interfaces")
 	}
 	for i, iface := range vm.Interfaces {
 		vr.logger.Debug("    VM interface %d/%d: %s", i+1, len(vm.Interfaces), iface.Name)
@@ -380,32 +549,13 @@ func (vr *VirtualizationReconciler) reconcileVMInterfaces(vmID, siteID int, vm *
 		// The MAC address is not part of the interface payload: since NetBox
 		// 4.2 it is an object of its own that the interface points at (see
 		// reconcileVMMAC). The interface's mac_address field is read-only.
-		if iface.Mode != "" {
-			payload["mode"] = iface.Mode
-		}
-
 		// VLANs are resolved with site-scoped cache keys, exactly like device
 		// interfaces. A clustered VM inherits its cluster's site.
-		if iface.UntaggedVLAN != "" {
-			if vlanID, ok := vr.lookupSiteVLAN(siteID, iface.UntaggedVLAN); ok {
-				payload["untagged_vlan"] = vlanID
-			} else {
-				vr.logger.Warning("      Untagged VLAN %s not found at site %d for VM %s", iface.UntaggedVLAN, siteID, vm.Name)
-			}
-		}
-		if len(iface.TaggedVLANs) > 0 {
-			var vlanIDs []int
-			for _, vlanName := range iface.TaggedVLANs {
-				if vlanID, ok := vr.lookupSiteVLAN(siteID, vlanName); ok {
-					vlanIDs = append(vlanIDs, vlanID)
-				} else {
-					vr.logger.Warning("      Tagged VLAN %s not found at site %d for VM %s", vlanName, siteID, vm.Name)
-				}
-			}
-			if len(vlanIDs) > 0 {
-				payload["tagged_vlans"] = vlanIDs
-			}
-		}
+		setInterfaceVLANs(payload, iface.Mode, iface.UntaggedVLAN, iface.TaggedVLANs, func(name string) (int, bool) {
+			return vr.lookupSiteVLAN(siteID, name)
+		}, func(kind, name string) {
+			vr.logger.Warning("      %s VLAN %s not found at site %d for VM %s", kind, name, siteID, vm.Name)
+		})
 
 		// A parent interface (e.g. for a sub-interface) is resolved live, as it
 		// is created earlier in this same loop.
@@ -505,10 +655,28 @@ func (vr *VirtualizationReconciler) reconcileVMMAC(ifaceID int, ifaceObj client.
 	return nil
 }
 
+// matchAddresses pairs every address on the interfaces of the declared VMs
+// with the NetBox address it is (see matchIPAddresses). matched holds the
+// VMs' IDs, as matchVMs returned them.
+func (vr *VirtualizationReconciler) matchAddresses(vms []*models.VMConfig, matched []int) (err error) {
+	var ifaces []ifaceAddresses
+	for i, vm := range vms {
+		for _, iface := range vm.Interfaces {
+			ifaces = append(ifaces, ifaceAddresses{ipParent{"virtual_machine", max(matched[i], 0)}, "on VM " + vm.Name + " " + iface.Name, iface.Addresses()})
+		}
+	}
+	vr.addresses, vr.addressOf, err = matchInterfaceAddresses(vr.client, ifaces)
+	return err
+}
+
 // reconcileVMIP reconciles an IP address bound to a VM interface, and
 // optionally promotes it to the VM's primary IP. Mirrors the device
 // reconciler's reconcileIPAddress.
 func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *models.IPConfig, primary bool) error {
+	m := vr.addressOf[ipConfig]
+	if m == nil || m.skip {
+		return nil
+	}
 
 	payload := map[string]interface{}{
 		"address":              ipConfig.Address,
@@ -527,27 +695,24 @@ func (vr *VirtualizationReconciler) reconcileVMIP(vmID, ifaceID int, ipConfig *m
 	if ipConfig.Role != "" {
 		payload["role"] = ipConfig.Role
 	}
-	if ipConfig.VRF != "" {
-		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
-			payload["vrf"] = vrfID
-		}
-	}
+	m.setVRF(payload)
 
+	// A new address is named in the plan by the lookup it always had.
 	lookup := map[string]interface{}{"address": ipConfig.Address}
-	if ipConfig.VRF != "" {
-		if vrfID, ok := vr.client.Cache().GetGlobalID("vrfs", ipConfig.VRF); ok {
-			lookup["vrf_id"] = vrfID
-		}
+	if m.hasVRF {
+		lookup["vrf_id"] = m.vrfID
 	}
 
-	setTags(vr.client, payload, ipConfig.Tags, "IP address", ipConfig.Address)
-	ipObj, err := vr.client.Apply("ipam", "ip-addresses", lookup, payload)
+	ipID, err := vr.addresses.apply(m, ipConfig.Address, nil, lookup, payload, ipConfig.Tags, &ipTarget{
+		ifaceType: constants.AssignedObjectVMInterface, ifaceID: ifaceID,
+		parent: ipParent{field: "virtual_machine", id: vmID},
+	})
 	if err != nil {
 		return fmt.Errorf("failed to apply IP address: %w", err)
 	}
 
 	if primary {
-		if ipID := utils.GetIDFromObject(ipObj); ipID > 0 {
+		if ipID > 0 {
 			if err := vr.setVMPrimaryIP(vmID, ipID); err != nil {
 				return fmt.Errorf("failed to set primary IP: %w", err)
 			}
@@ -626,7 +791,7 @@ func (vr *VirtualizationReconciler) lookupCluster(name string) (id, siteID int, 
 
 // lookupVMInterface resolves a VM interface by name on a given VM.
 func (vr *VirtualizationReconciler) lookupVMInterface(vmID int, name string) (int, bool) {
-	ifaces, err := vr.client.FindComponent("virtualization", "interfaces", map[string]interface{}{
+	ifaces, err := vr.client.Filter("virtualization", "interfaces", map[string]interface{}{
 		"virtual_machine_id": vmID,
 		"name":               name,
 	})
@@ -650,24 +815,11 @@ func (vr *VirtualizationReconciler) lookupSiteVLAN(siteID int, name string) (int
 // objects created earlier in the same run are found (the cache is loaded
 // before any reconciliation and is not updated by Apply).
 func (vr *VirtualizationReconciler) lookupID(app, endpoint, slug string) (int, bool) {
-	objs, err := vr.client.Filter(app, endpoint, map[string]interface{}{"slug": slug})
-	if err != nil || len(objs) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(objs[0])
-	return id, id != 0
+	return lookupRef(vr.client, "", app, endpoint, slug, "slug")
 }
 
 // lookupSiteID resolves a site by slug, falling back to its name, mirroring
 // the rack/VLAN reconcilers (the site may have been created this run).
 func (vr *VirtualizationReconciler) lookupSiteID(slug string) (int, bool) {
-	sites, err := vr.client.Filter("dcim", "sites", map[string]interface{}{"slug": slug})
-	if err != nil || len(sites) == 0 {
-		sites, err = vr.client.Filter("dcim", "sites", map[string]interface{}{"name": slug})
-	}
-	if err != nil || len(sites) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(sites[0])
-	return id, id != 0
+	return lookupRef(vr.client, "", "dcim", "sites", slug, "slug", "name")
 }

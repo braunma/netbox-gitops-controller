@@ -48,7 +48,7 @@ NetBox variables above and the BMC credentials its sources name.
 
 | Flag | Default | What it does |
 |---|---|---|
-| `--dry-run` | off | Plans without writing. Every run ends with `Plan: N to create, N to update, N to delete, N unchanged`. |
+| `--dry-run` | off | Plans without writing. Every run ends with `Plan: N to create, N to update, N to delete, N unchanged, N kept`. |
 | `--full` | off | Reconciles everything the YAML declares. Without it, a run in a git checkout is change-based: only what changed since the commit NetBox was last synced to (recorded in the tag `gitops-state`) is reconciled. See [What a sync looks at](USAGE.md#what-a-sync-looks-at) for the cases that are full anyway. |
 | `--changed-since <commit>` | the recorded commit | Compares against the commit you name instead of the one NetBox has on record. Not combinable with `--full` or the four scope flags below. |
 | `--verbose` | off | Prints a line for everything the sync looks at: what is loaded, each derived value and cable path, and every object found unchanged. Without it the output is the scope, the changes, the warnings and the summary. `validate` always prints derived values. |
@@ -56,7 +56,7 @@ NetBox variables above and the BMC credentials its sources name.
 | `--site <slug>` | — | Restricts the **device and virtualization** phases to one site. Foundation and network objects are still reconciled in full. |
 | `--device <name>` | — | Restricts device reconciliation to a single device. |
 | `--vm <name>` | — | Restricts VM reconciliation to a single VM. |
-| `--prune` | off | Deletes objects that carry the `gitops` tag but are no longer declared. Untagged objects are never touched. Refused in combination with `--site`/`--device`/`--vm`, because a filtered run cannot tell an out-of-scope object from an orphan. Only a full sync deletes: a change-based one lists what is no longer declared and leaves it for the next `--full --prune`. |
+| `--prune` | off | Deletes the objects with the `gitops` tag that a merged commit removed from the YAML, or that `deletions.yaml` lists. Any other undeclared one (never declared, or declared only in an ignored file) is kept and reported as `not deleted`, counted as kept in the summary; `drift --write` proposes it for the YAML. Untagged objects are never touched. Refused in combination with `--site`/`--device`/`--vm`, because a filtered run cannot tell an out-of-scope object from an orphan. Only a full sync deletes: a change-based one lists what is no longer declared and leaves it for the next `--full --prune`. |
 
 > Skipped phases are not validated. `--only devices` assumes the sites, roles
 > and device types it references already exist in NetBox; it does not create
@@ -78,7 +78,7 @@ NetBox variables above and the BMC credentials its sources name.
 | Flag | Default | What it does |
 |---|---|---|
 | `--output <format>` | `text` | `text` or `json`. `json` prints the plan to stdout and moves all logging to stderr, so the plan can be piped. Any other value is rejected. |
-| `--detailed-exitcode` | off | Exit `0` when already in sync, `2` when changes are pending or were applied, `1` on error — the `terraform plan` convention, so a scheduled `--dry-run` becomes a drift monitor. |
+| `--detailed-exitcode` | off | Exit `0` when already in sync, `2` when changes are pending or were applied, or when `--prune` kept a managed object the YAML no longer declares (a kept object is a difference too: delete it with `deletions.yaml` or declare it again), `1` on error — the `terraform plan` convention, so a scheduled `--dry-run` becomes a drift monitor. |
 | `--version` | — | Prints the version, commit and build date stamped at link time. |
 
 ### `netbox-gitops validate`
@@ -396,7 +396,7 @@ pipeline**. Two things are true of all of them:
 | `RUN_VALIDATE` | `true` | `false` skips `go_validate`. |
 | `RUN_PLAN` | `true` | `false` skips `go_plan`, the merge request's preview of what `go_apply` will do. |
 | `RUN_E2E` | `false` | Exactly `true` enables `e2e`. Needs a Docker-executor runner that can pull the three service images. |
-| `NETBOX_PRUNE` | `true` | Exactly `false` drops `--prune` from `go_plan` and `go_apply`. Otherwise the plan lists, and the apply deletes, every `gitops`-tagged object no longer declared in the YAML. |
+| `NETBOX_PRUNE` | `true` | Exactly `false` drops `--prune` from `go_plan`, `go_plan_full`, `go_apply` and `go_apply_full`. Otherwise the plans list, and `go_apply_full` deletes, every `gitops`-tagged object a merged commit removed from the YAML or `deletions.yaml` lists; one never declared is kept and reported. |
 | `COVERAGE_THRESHOLD` | `65` (from the Makefile) | Minimum total statement coverage. `go_test` runs `make coverage`, which measures `./...` and enforces the bar; setting this variable overrides the Makefile's default. A non-numeric or empty value fails the job rather than disabling the gate. |
 
 ### Collecting facts

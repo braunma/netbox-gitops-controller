@@ -10,8 +10,8 @@
 #   3. a device whose feeds are turned around has its ports moved, and the
 #      others stay;
 #   4. a port cabled to a PDU outlet by hand is left where it is;
-#   5. with the power blocks removed, a full --prune deletes the feeds, the
-#      panel and their cables.
+#   5. with the power blocks removed in a commit, a full --prune deletes the
+#      feeds, the panel and their cables.
 #
 #   NETBOX_URL    base URL, e.g. http://127.0.0.1:8000
 #   NETBOX_TOKEN  API token
@@ -23,6 +23,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 : "${NETBOX_URL:?NETBOX_URL must be set}"
+source "${REPO_ROOT}/tests/e2e/guard.sh"
 : "${NETBOX_TOKEN:?NETBOX_TOKEN must be set}"
 WORK="${E2E_WORK:-$(mktemp -d)}"
 BIN="${WORK}/netbox-gitops"
@@ -54,7 +55,15 @@ id_of() { q "$1" 'r[0]["id"] if len(r) == 1 else ""'; }
 created_id() { python3 -c 'import json,sys; print(json.load(sys.stdin).get("id",""))'; }
 is() { if [ "$2" = "$3" ]; then ok "$1" "$2"; else fail "$1" "got '$2', want '$3'"; fi; }
 
-sync() { local log="$1"; shift; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
+# D13: a prune deletes what a commit removed, so the data directory is a git
+# repository and every sync runs on a commit of what it holds.
+commit_data() {
+  git -C "${DIR}" init -q 2>/dev/null
+  git -C "${DIR}" add -A
+  git -C "${DIR}" -c user.name=e2e -c user.email=e2e@example.invalid -c commit.gpgsign=false \
+    commit -q --allow-empty -m "$1" >/dev/null
+}
+sync() { local log="$1"; shift; commit_data "${log}"; "${BIN}" --data-dir "${DIR}" "$@" >"${WORK}/${log}.log" 2>&1; }
 summary() { grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted, [0-9]+ unchanged' "${WORK}/$1.log" | tail -1; }
 
 converged() { # converged <label>
@@ -78,9 +87,9 @@ cleanup() {
 trap cleanup EXIT
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   local tag; tag="$(id_of "extras/tags/?slug=gitops-state")"
   [ -n "${tag}" ] && del "extras/tags/${tag}"
 }

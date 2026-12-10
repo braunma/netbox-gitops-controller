@@ -3,6 +3,7 @@
 package client
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
@@ -22,6 +23,8 @@ type SyncState struct {
 	// Commit is the full hash of the data directory's commit. Empty means no
 	// sync is on record, or one started and did not finish.
 	Commit string
+	// Pruned is the last pruning run's commit (D13); it outlives an interruption.
+	Pruned string
 	// Settings fingerprints the run settings that decide what gets loaded
 	// (data directory, ignore patterns, libraries). A base loaded under other
 	// settings is not comparable.
@@ -35,11 +38,18 @@ type SyncState struct {
 
 const stateInProgress = "sync in progress or interrupted; the next sync is a full one"
 
-// encode renders the state as the tag's description (NetBox limits it to 200
-// characters).
+// encode renders the state as the tag's description. NetBox limits it to 200
+// characters; the closing note is left out where it does not fit (SHA-256).
 func (s SyncState) encode() string {
-	return fmt.Sprintf("commit=%s settings=%s at=%s (written by netbox-gitops; do not edit)",
-		s.Commit, s.Settings, s.At.UTC().Format(time.RFC3339))
+	d := "commit=" + s.Commit + " settings=" + s.Settings
+	if s.Pruned != "" {
+		d += " pruned=" + s.Pruned
+	}
+	d += " at=" + s.At.UTC().Format(time.RFC3339)
+	if note := " (written by netbox-gitops; do not edit)"; len(d+note) <= 200 {
+		d += note
+	}
+	return d
 }
 
 // decodeSyncState parses a description written by encode. Anything else — a
@@ -54,6 +64,10 @@ func decodeSyncState(description string) SyncState {
 		switch key {
 		case "commit":
 			s.Commit = value
+		case "pruned":
+			if isCommitHash(value) {
+				s.Pruned = value
+			}
 		case "settings":
 			s.Settings = value
 		case "at":
@@ -63,7 +77,7 @@ func decodeSyncState(description string) SyncState {
 		}
 	}
 	if !isCommitHash(s.Commit) {
-		return SyncState{Note: description}
+		return SyncState{Note: description, Pruned: s.Pruned}
 	}
 	return s
 }
@@ -73,7 +87,7 @@ func decodeSyncState(description string) SyncState {
 // change log (the drift detector) tells the sync's own writes from a
 // person's edit of the tag by it.
 func IsSyncStateNote(description string) bool {
-	return description == stateInProgress || decodeSyncState(description).Commit != ""
+	return strings.HasPrefix(description, stateInProgress) || decodeSyncState(description).Commit != ""
 }
 
 func isCommitHash(s string) bool {
@@ -100,18 +114,23 @@ func (c *NetBoxClient) ReadSyncState() (SyncState, error) {
 	}
 	c.stateTagID = utils.GetIDFromObject(tags[0])
 	description, _ := tags[0]["description"].(string)
-	return decodeSyncState(description), nil
+	state := decodeSyncState(description)
+	// A state written before pruned= existed has the base only as commit=;
+	// the in-progress note must carry it all the same.
+	c.statePruned = cmp.Or(state.Pruned, state.Commit)
+	return state, nil
 }
 
 // MarkSyncStarted replaces a recorded commit with the in-progress note, so a
 // sync that writes to NetBox and then fails leaves no claim behind that
-// NetBox matches a commit. It does nothing when no commit is on record, and
-// nothing in a dry run. Call ReadSyncState first.
+// NetBox matches a commit; the last pruning run's commit stays. It does
+// nothing when no commit is on record, and nothing in a dry run. Call
+// ReadSyncState first.
 func (c *NetBoxClient) MarkSyncStarted() error {
 	if c.dryRun || c.stateTagID == 0 {
 		return nil
 	}
-	return c.writeStateTag(stateInProgress)
+	return c.writeStateTag(strings.TrimSuffix(stateInProgress+" pruned="+c.statePruned, " pruned="))
 }
 
 // WriteSyncState records a completed sync. It does nothing in a dry run. The
@@ -143,13 +162,4 @@ func (c *NetBoxClient) writeStateTag(description string) error {
 	}
 	c.stateTagID = utils.GetIDFromObject(tag)
 	return nil
-}
-
-// ReconcileIncomplete reports whether any declared object was skipped this
-// run (a missing reference, a parent only planned): NetBox then does not hold
-// everything the YAML declares.
-func (c *NetBoxClient) ReconcileIncomplete() bool {
-	c.seenMu.Lock()
-	defer c.seenMu.Unlock()
-	return len(c.incomplete) > 0
 }

@@ -31,6 +31,9 @@ type DataLoader struct {
 	// ignorePatterns are matched against each file's basename. Empty means
 	// nothing is skipped.
 	ignorePatterns []string
+	// loaded are the files loaded although they match an ignore pattern
+	// (see LoadIgnoredFile).
+	loaded map[string]bool
 
 	// ignored accumulates the files skipped by those patterns, so a caller can
 	// report them before doing something destructive. Loading is sequential
@@ -59,6 +62,15 @@ func (dl *DataLoader) SetIgnorePatterns(patterns []string) {
 	dl.ignorePatterns = patterns
 }
 
+// LoadIgnoredFile loads the files at paths (as IgnoredFiles names them) even
+// though they match an ignore pattern; the other ignored files stay skipped.
+func (dl *DataLoader) LoadIgnoredFile(paths ...string) {
+	dl.loaded = make(map[string]bool, len(paths))
+	for _, p := range paths {
+		dl.loaded[filepath.Clean(p)] = true
+	}
+}
+
 // ValidateIgnorePatterns reports the first pattern that is not a valid glob,
 // so a typo in configuration fails at startup rather than silently matching
 // nothing.
@@ -73,6 +85,9 @@ func ValidateIgnorePatterns(patterns []string) error {
 
 // isIgnored reports whether a file's basename matches any ignore pattern.
 func (dl *DataLoader) isIgnored(path string) bool {
+	if dl.loaded[filepath.Clean(path)] {
+		return false
+	}
 	base := filepath.Base(path)
 	for _, pattern := range dl.ignorePatterns {
 		// A malformed pattern is rejected by ValidateIgnorePatterns at
@@ -106,9 +121,9 @@ func (dl *DataLoader) filterIgnored(files []string) []string {
 }
 
 // IgnoredFiles returns the files skipped so far by an ignore pattern. It lets
-// the caller warn before a destructive operation: objects declared only in a
-// parked file are invisible to this run, so pruning would treat any that this
-// controller previously created as orphans.
+// the caller warn before a prune: objects declared only in a parked file are
+// invisible to this run, so the prune loads those files for its gate and keeps
+// what they declare as not removed by a commit (D13).
 func (dl *DataLoader) IgnoredFiles() []string {
 	dl.ignoredMu.Lock()
 	defer dl.ignoredMu.Unlock()

@@ -247,7 +247,7 @@ func (v *validator) collectValueChecks() []valueCheck {
 		for _, iface := range device.Interfaces {
 			iref := fmt.Sprintf("device %s interface %s", device.Name, iface.Name)
 			add("dcim", "interfaces", "type", iface.Type, iref)
-			add("dcim", "interfaces", "mode", iface.Mode, iref)
+			add("dcim", "interfaces", "mode", choiceOrNone(iface.Mode), iref)
 			add("dcim", "interfaces", "name", iface.Name, iref)
 			add("dcim", "interfaces", "label", iface.Label, iref)
 			for _, ip := range iface.Addresses() {
@@ -277,7 +277,7 @@ func (v *validator) collectValueChecks() []valueCheck {
 		add("virtualization", "virtual-machines", "name", vm.Name, ref)
 		for _, iface := range vm.Interfaces {
 			iref := fmt.Sprintf("virtual machine %s interface %s", vm.Name, iface.Name)
-			add("virtualization", "interfaces", "mode", iface.Mode, iref)
+			add("virtualization", "interfaces", "mode", choiceOrNone(iface.Mode), iref)
 			add("virtualization", "interfaces", "name", iface.Name, iref)
 			for _, ip := range iface.Addresses() {
 				v.addIPChecks(add, ip, iref)
@@ -559,4 +559,13 @@ func editDistance(a, b string) int {
 		previous, current = current, previous
 	}
 	return previous[len(b)]
+}
+
+// choiceOrNone leaves `mode: none` out of the choice check: it is the sync's
+// word for clearing the mode, not a NetBox choice.
+func choiceOrNone(mode string) string {
+	if mode == models.InterfaceModeNone {
+		return ""
+	}
+	return mode
 }

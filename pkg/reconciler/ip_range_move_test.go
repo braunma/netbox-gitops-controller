@@ -3,6 +3,8 @@
 package reconciler
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
@@ -43,14 +45,18 @@ func TestReconcileIPRangesMovesOverlappingManagedRange(t *testing.T) {
 	}
 }
 
-// Only an unambiguous, managed, undeclared range is moved: an unmanaged one,
-// one another declaration keeps, or two candidates leave the lookup alone.
+// Only an unambiguous, managed, undeclared range is moved: an unmanaged one
+// or one another declaration keeps leaves the lookup alone, and two
+// candidates stop the run before anything is written.
 func TestReconcileIPRangesDoesNotMoveOtherRanges(t *testing.T) {
 	cases := map[string]struct {
 		seed     [][2]string
 		managed  bool
 		declared []*models.IPRange
 		want     int
+		// wantErr: the run stops with an error naming every candidate, and
+		// nothing is written.
+		wantErr bool
 	}{
 		"unmanaged": {
 			seed: [][2]string{{"10.0.0.10/24", "10.0.0.50/24"}}, managed: false,
@@ -58,7 +64,7 @@ func TestReconcileIPRangesDoesNotMoveOtherRanges(t *testing.T) {
 		},
 		"two candidates": {
 			seed: [][2]string{{"10.0.0.10/24", "10.0.0.20/24"}, {"10.0.0.30/24", "10.0.0.40/24"}}, managed: true,
-			declared: []*models.IPRange{{StartAddress: "10.0.0.15/24", EndAddress: "10.0.0.35/24"}}, want: 3,
+			declared: []*models.IPRange{{StartAddress: "10.0.0.15/24", EndAddress: "10.0.0.35/24"}}, want: 2, wantErr: true,
 		},
 		"kept by another declaration": {
 			seed: [][2]string{{"10.0.0.10/24", "10.0.0.50/24"}}, managed: true,
@@ -71,13 +77,25 @@ func TestReconcileIPRangesDoesNotMoveOtherRanges(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			f, c := newFakeNetBox(t)
+			var ids []interface{}
 			for _, s := range tc.seed {
-				seedRange(f, c, s[0], s[1], tc.managed)
+				ids = append(ids, seedRange(f, c, s[0], s[1], tc.managed)["id"])
 			}
 			if err := c.Cache().LoadGlobal(); err != nil {
 				t.Fatal(err)
 			}
-			if err := NewNetworkReconciler(c).ReconcileIPRanges(tc.declared); err != nil {
+			err := NewNetworkReconciler(c).ReconcileIPRanges(tc.declared)
+			switch {
+			case tc.wantErr && err == nil:
+				t.Fatal("ReconcileIPRanges() succeeded, want an error")
+			case tc.wantErr:
+				f.requireMutationCount(t, 0)
+				for _, id := range ids {
+					if want := fmt.Sprintf("(ID %v,", id); !strings.Contains(err.Error(), want) {
+						t.Errorf("error %q does not name candidate %v", err, id)
+					}
+				}
+			case err != nil:
 				t.Fatal(err)
 			}
 			if n := len(f.objects("ipam", "ip-ranges")); n != tc.want {

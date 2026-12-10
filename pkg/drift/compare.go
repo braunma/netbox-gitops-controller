@@ -522,7 +522,7 @@ func (d *detector) unmanaged(k *kind, raw client.Object, user string, at time.Ti
 	note := "exists in NetBox and is not declared; the netbox_export job writes it into the YAML"
 	managed := hasManagedTag(raw)
 	if managed {
-		note = "carries the gitops tag but is not declared: the next pruning sync deletes it, with what was changed on it"
+		note = "carries the gitops tag but is not declared: a pruning sync keeps it until a merge request declares it or lists it in deletions.yaml"
 	}
 	f := Finding{Class: Unmanaged, Kind: k.label, Object: key, User: user, Time: at, Note: note}
 	if managed && d.base != nil && d.base[k.typ][key] != nil {

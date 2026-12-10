@@ -3,6 +3,7 @@
 package reconciler
 
 import (
+	"fmt"
 	"sort"
 	"strings"
 	"testing"
@@ -238,6 +239,41 @@ func TestFeedCablesLeaveOutletsAlone(t *testing.T) {
 	got := feedPorts(t, f)
 	if got["R01-A"] != "" || got["R01-B"] != "PSU2" {
 		t.Fatalf("PSU1 must stay on its outlet and PSU2 go to B, got %v", got)
+	}
+}
+
+// 15e A6: a feed's cable without the managed tag was made by hand and is
+// never changed or deleted by the sync. A device that declares the feed
+// stops the phase before any cable is written, naming the feed, the cable
+// and the device it reaches.
+func TestFeedCablesStopAtAHandMadeCable(t *testing.T) {
+	f, c := newFakeNetBox(t)
+	siteID, rack, _, _ := seedFedRack(t, f, c)
+	seedRackedServer(f, c, "srv-01", siteID, rack)
+	seedRackedServer(f, c, "srv-02", siteID, rack)
+	reconcileFed(t, c, fedDevice("srv-02", "A"))
+	cables := f.objects("dcim", "cables")
+	if len(cables) != 1 {
+		t.Fatalf("setup: %d cables, want 1", len(cables))
+	}
+	handMade := utils.GetIDFromObject(cables[0])
+	f.edit("dcim", "cables", handMade, func(obj client.Object) { obj["tags"] = []interface{}{} })
+
+	f.resetMutations()
+	dr := NewDeviceReconciler(c)
+	dr.SetDeviceTypes([]*models.DeviceType{psuType})
+	err := dr.ReconcileDevices([]*models.DeviceConfig{fedDevice("srv-01", "A"), testDevice("srv-02", inRack("R01", 0))})
+	if err == nil || !strings.Contains(err.Error(), "R01-A") || !strings.Contains(err.Error(), "srv-02") ||
+		!strings.Contains(err.Error(), fmt.Sprint(handMade)) {
+		t.Fatalf("error = %v, want one naming feed R01-A, its cable %d and srv-02", err, handMade)
+	}
+	for _, m := range f.mutationLog() {
+		if strings.Contains(m.path, "cables") {
+			t.Errorf("a cable was written: %+v", m)
+		}
+	}
+	if f.findLockedCopy("dcim", "cables", handMade) == nil {
+		t.Errorf("the hand-made cable was deleted")
 	}
 }
 

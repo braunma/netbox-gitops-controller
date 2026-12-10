@@ -3,10 +3,14 @@
 package reconciler
 
 import (
+	"cmp"
 	"fmt"
+	"maps"
+	"slices"
 	"sort"
 	"strings"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -22,7 +26,12 @@ const (
 // panels this run has applied already, by site and name, so the racks of a
 // site share one request. The site is keyed by its slug, not its ID: in a dry
 // run every new site has ID 0, and each still needs its own panel.
-func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, panels map[string]int) error {
+//
+// feedIDs holds, per declared feed, the feed matchFeeds found for it on the
+// rack (0, or a nil slice, for none): that one is updated by its ID, with its
+// new name and panel, so its cable stays. Any other is looked up by panel and
+// name, as before.
+func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, rackID int, feedIDs []int, panels map[string]int) error {
 	p := rack.Power
 	if p == nil {
 		return nil
@@ -46,7 +55,7 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 		fr.logger.Debug("  %s: %d W per feed at %d V is %d A, which NetBox shows as %d W",
 			rack.Name, p.Watts, p.Voltage, amperage, p.FeedWatts())
 	}
-	for _, feed := range p.Feeds {
+	for i, feed := range p.Feeds {
 		name := models.FeedName(rack.Name, feed)
 		payload := map[string]interface{}{
 			"power_panel": panelID,
@@ -61,8 +70,18 @@ func (fr *FoundationReconciler) reconcileRackPower(rack *models.Rack, siteID, ra
 		// goes back to what the YAML says once the field is removed.
 		payload["phase"] = p.FeedPhase()
 		payload["supply"] = p.FeedSupply()
-		if _, err := fr.client.Apply("dcim", "power-feeds",
-			map[string]interface{}{"power_panel_id": panelID, "name": name}, payload); err != nil {
+		var err error
+		// The rack declares its feeds: the plan says so, for drift to point
+		// at the rack's file.
+		previous := fr.client.Recorder().SetSubject(rack)
+		if i < len(feedIDs) && feedIDs[i] > 0 {
+			_, err = fr.client.ApplyByID("dcim", "power-feeds", feedIDs[i], "", payload)
+		} else {
+			_, err = fr.client.Apply("dcim", "power-feeds",
+				map[string]interface{}{"power_panel_id": panelID, "name": name}, payload)
+		}
+		fr.client.Recorder().SetSubject(previous)
+		if err != nil {
 			return fmt.Errorf("failed to reconcile power feed %s: %w", name, err)
 		}
 	}
@@ -95,6 +114,11 @@ type feedCable struct {
 	want map[int]bool
 	// owner is the device of each port in had.
 	owner map[int]int
+	// handMade: untagged, never changed; where a declaration (who) would, the phase stops.
+	handMade bool
+	who      string
+	// whoDevice is the declaration of who, for the plan and drift.
+	whoDevice *models.DeviceConfig
 }
 
 // reconcileFeedCables cables the power ports of the devices that declare
@@ -132,6 +156,8 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				return nil, fmt.Errorf("failed to read the cable of power feed %s: %w", name, err)
 			}
 			fc.cable = cable
+			managed := dr.client.ManagedTagID()
+			fc.handMade = managed != 0 && !cableHasTag(cable, managed)
 			if hasTermination(cable, "b", typePowerFeed, id) {
 				fc.feedSide = "b"
 			}
@@ -148,6 +174,19 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		order = append(order, id)
 		return fc, nil
 	}
+	// need loads the cable of a feed a declaration (who) needs.
+	need := func(feed client.Object, who string, whoDevice ...*models.DeviceConfig) (*feedCable, error) {
+		fc, err := loadCable(feed)
+		if err == nil && fc.who == "" {
+			fc.who = who
+			if len(whoDevice) > 0 {
+				fc.whoDevice = whoDevice[0]
+			}
+		}
+		return fc, err
+	}
+	// PDU outlet cables to take off once no hand-made feed cable stops the phase.
+	var offOutlets []func() error
 
 	// The ports of wishing devices whose place this run could not decide (the
 	// feed they name is not in NetBox yet): they stay where they are.
@@ -190,7 +229,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 			feedsByRack[rackID] = feeds
 		}
 
-		ports, err := dr.powerPortsOf(wish.deviceID)
+		ports, err := dr.componentsOf("power-ports", wish.deviceID)
 		if err != nil {
 			return fmt.Errorf("failed to list the power ports of %s: %w", device.Name, err)
 		}
@@ -223,7 +262,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 				}
 				continue
 			}
-			target, err := loadCable(feed)
+			target, err := need(feed, device.Name, device)
 			if err != nil {
 				return err
 			}
@@ -246,10 +285,14 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 						// sync's, and is left alone like any other.
 						cable, err := dr.cable(cableID)
 						if managed := dr.client.ManagedTagID(); err == nil && (managed == 0 || cableHasTag(cable, managed)) {
-							if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
-								return fmt.Errorf("failed to take %s %s off outlet %s: %w", device.Name, portName(port), strings.TrimSpace(peerName), err)
-							}
-							dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", device.Name, portName(port), strings.TrimSpace(peerName), feedName)
+							name, port, outlet := device.Name, portName(port), strings.TrimSpace(peerName)
+							offOutlets = append(offOutlets, func() error {
+								if err := dr.client.Delete("dcim", "cables", cableID); err != nil {
+									return fmt.Errorf("failed to take %s %s off outlet %s: %w", name, port, outlet, err)
+								}
+								dr.logger.Info("  - %s %s: off PDU outlet %s, onto feed %s", name, port, outlet, feedName)
+								return nil
+							})
 							moved = true
 						}
 					}
@@ -265,7 +308,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 					if err != nil {
 						return fmt.Errorf("failed to read the power feed %s %s is on: %w", device.Name, portName(port), err)
 					}
-					from, err := loadCable(other)
+					from, err := need(other, device.Name, device)
 					if err != nil {
 						return err
 					}
@@ -288,7 +331,7 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		if err != nil {
 			return fmt.Errorf("failed to read the power feed of power port %d: %w", portID, err)
 		}
-		fc, err := loadCable(feed)
+		fc, err := need(feed, fmt.Sprintf("the PDU cabling of power port %d", portID))
 		if err != nil {
 			return err
 		}
@@ -339,6 +382,20 @@ func (dr *DeviceReconciler) reconcileFeedCables() error {
 		}
 	}
 
+	for _, id := range order {
+		fc, want := cables[id], []int{}
+		for portID := range fc.want {
+			want = append(want, portID)
+		}
+		if fc.handMade && !sameSet(fc.had, want) {
+			return dr.handMadeFeedCable(fc, fc.who)
+		}
+	}
+	for _, off := range offOutlets {
+		if err := off(); err != nil {
+			return err
+		}
+	}
 	// Two passes: a port has one cable, so it must be off its old feed before
 	// it goes onto the new one.
 	for _, id := range order {
@@ -376,11 +433,12 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 			"status":         "connected",
 		}
 		payload = dr.client.Tags().InjectTag(payload, dr.client.ManagedTagID())
-		created, err := dr.client.Create("dcim", "cables", payload)
+		dr.client.Recorder().SetSubject(fc.whoDevice)
+		created, err := dr.client.CreateAs("dcim", "cables", fmt.Sprintf("power feed %s <-> %s", fc.feedName, fc.who), payload)
+		dr.client.Recorder().SetSubject(nil)
 		if err != nil {
 			return fmt.Errorf("failed to cable power feed %s: %w", fc.feedName, err)
 		}
-		dr.client.MarkSeen("dcim", "cables", utils.GetIDFromObject(created))
 		if !dr.client.IsDryRun() {
 			dr.logger.Success("  + power feed %s: cabled to %d power ports", fc.feedName, len(ports))
 		}
@@ -415,6 +473,21 @@ func (dr *DeviceReconciler) applyFeedCable(fc *feedCable, removalsOnly bool) err
 	dr.logger.Info("  ⟳ power feed %s: %d → %d power ports", fc.feedName, len(fc.had), len(ports))
 	fc.had = setOf(ports)
 	return nil
+}
+
+// handMadeFeedCable is the error for a declaration (who) that needs a feed
+// whose cable was made by hand: the sync does not change or delete it.
+func (dr *DeviceReconciler) handMadeFeedCable(fc *feedCable, who string) error {
+	reaches := map[string]bool{}
+	for _, owner := range fc.owner {
+		dev, _ := dr.client.Get("dcim", "devices", owner)
+		reaches[cmp.Or(objectName(dev), fmt.Sprintf("device %d", owner))] = true
+	}
+	return fmt.Errorf("power feed %s: %s declares it, but its cable %d is not tagged %s (made by hand) and reaches [%s];"+
+		" the sync does not change or delete a cable it did not make, and nothing was changed in the power cable phase."+
+		" Recable it by hand, or tag the cable %s to hand it to the sync",
+		fc.feedName, who, utils.GetIDFromObject(fc.cable), constants.ManagedTagSlug,
+		strings.Join(slices.Sorted(maps.Keys(reaches)), ", "), constants.ManagedTagSlug)
 }
 
 // powerCableSkipped notes that a power cable the YAML declares could not be

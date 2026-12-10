@@ -17,6 +17,7 @@ import (
 	"strings"
 
 	"github.com/braunma/netbox-gitops-controller/internal/constants"
+	"github.com/braunma/netbox-gitops-controller/pkg/changeset"
 	"github.com/braunma/netbox-gitops-controller/pkg/loader"
 	"github.com/braunma/netbox-gitops-controller/pkg/models"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
@@ -135,6 +136,7 @@ func Check(ds Dataset, opts Options) []Finding {
 	c.checkVMs()
 	c.checkTenants()
 	c.checkTags()
+	c.checkDeletions()
 
 	c.locate()
 
@@ -591,16 +593,6 @@ func (c *checker) checkDevicePower() {
 // warning on every run; this says so before anything is applied. A PDU or a
 // device whose ports come from modules of an unknown type is not counted.
 func (c *checker) checkPDUCapacity() {
-	moduleTypes := map[string]*models.ModuleType{}
-	for _, mt := range c.ds.ModuleTypes {
-		moduleTypes[utils.Slugify(mt.Manufacturer)+"/"+mt.Slug] = mt
-		if mt.Slug != "" {
-			moduleTypes[mt.Slug] = mt
-		}
-		if mt.Model != "" {
-			moduleTypes[mt.Model] = mt
-		}
-	}
 	demand := map[string]int{}
 	for _, d := range c.ds.Devices {
 		if d.Power == nil || len(d.Power.PDUs) == 0 {
@@ -611,7 +603,7 @@ func (c *checker) checkPDUCapacity() {
 			ports = len(dt.PowerPorts)
 		}
 		for _, m := range d.Modules {
-			if mt := moduleTypes[m.ModuleTypeSlug]; mt != nil {
+			if mt := c.moduleTypeOf(m.ModuleTypeSlug); mt != nil {
 				ports += len(mt.PowerPorts)
 			}
 		}
@@ -752,6 +744,26 @@ func (c *checker) checkInterfaces() {
 	for _, d := range c.ds.Devices {
 		dt := c.deviceTypes[d.DeviceTypeSlug]
 		templates := interfaceTemplates(dt)
+		// The ports an installed module brings are templates too, named as
+		// NetBox names them: {module} becomes the bay's position.
+		for _, m := range d.Modules {
+			mt := c.moduleTypeOf(m.ModuleTypeSlug)
+			if mt == nil {
+				continue
+			}
+			position := m.Name
+			if dt != nil {
+				for _, bay := range dt.ModuleBays {
+					if bay.Name == m.Name && bay.Position != "" {
+						position = bay.Position
+					}
+				}
+			}
+			for _, t := range mt.Interfaces {
+				t.Name = strings.ReplaceAll(t.Name, "{module}", position)
+				templates[t.Name] = t
+			}
+		}
 
 		seen := make(map[string]bool, len(d.Interfaces))
 		for _, iface := range d.Interfaces {
@@ -763,6 +775,11 @@ func (c *checker) checkInterfaces() {
 			seen[iface.Name] = true
 
 			tmpl, inTemplate := templates[iface.Name]
+			if !inTemplate && iface.RenameFrom != "" {
+				// A template port renamed in place keeps its type: it is
+				// not created, the existing port gets the new name.
+				tmpl, inTemplate = templates[iface.RenameFrom]
+			}
 			switch {
 			case !inTemplate && iface.Type == "" && dt != nil:
 				c.add(Error, "untyped-interface", ref,
@@ -1548,6 +1565,17 @@ func (c *checker) checkTenants() {
 	}
 }
 
+// checkDeletions warns about a deletions.yaml entry the data declares: the
+// sync never deletes a declared object, so the entry does nothing (D13).
+func (c *checker) checkDeletions() {
+	declared := changeset.Declared(&c.ds)
+	for _, d := range c.ds.Deletions {
+		if declared[changeset.Key{Kind: d.Kind, Key: d.Key}] {
+			c.add(Warning, "deletion-declared", d.Kind+" "+d.Key, "deletions.yaml lists it, but the YAML declares it; it is not deleted")
+		}
+	}
+}
+
 // checkTags reports a `tags:` entry that names no declared tag, on every
 // kind the sync sends tags for. The sync leaves such a tag off with a
 // warning, so the object silently lacks it.
@@ -1659,6 +1687,17 @@ func (c *checker) checkTags() {
 }
 
 // interfaceTemplates indexes a device type's interface templates by name.
+// moduleTypeOf finds a module type the way a device's module names it: by
+// slug, by model, or as manufacturer/slug.
+func (c *checker) moduleTypeOf(ref string) *models.ModuleType {
+	for _, mt := range c.ds.ModuleTypes {
+		if (mt.Slug != "" && mt.Slug == ref) || (mt.Model != "" && mt.Model == ref) || utils.Slugify(mt.Manufacturer)+"/"+mt.Slug == ref {
+			return mt
+		}
+	}
+	return nil
+}
+
 func interfaceTemplates(dt *models.DeviceType) map[string]models.InterfaceTemplate {
 	templates := make(map[string]models.InterfaceTemplate)
 	if dt == nil {

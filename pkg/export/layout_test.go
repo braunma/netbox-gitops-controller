@@ -252,3 +252,16 @@ func TestHomeIgnoresParkedFiles(t *testing.T) {
 		t.Error("a file that is read counts as parked")
 	}
 }
+
+// Options.Note goes above each exported entry, as drift --write proposes
+// what a prune keeps (D13).
+func TestExportNotesEachEntry(t *testing.T) {
+	res, err := Export(handMade(), Options{Note: "undeclared in NetBox"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	servers := string(fileAt(t, res, "inventory/hardware/active/dc1-box.yaml").Data)
+	if strings.Count(servers, "# undeclared in NetBox\n") != 2 {
+		t.Errorf("want the note above each device:\n%s", servers)
+	}
+}

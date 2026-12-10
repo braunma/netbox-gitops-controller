@@ -1233,3 +1233,41 @@ func TestDevicePDUs(t *testing.T) {
 	pdu.RackSlug = "other-rack"
 	assertCheck(t, Check(ds, Options{}), "pdu-in-another-rack", 1)
 }
+
+// A deletions.yaml entry the YAML declares does nothing: the sync never
+// deletes a declared object.
+func TestDeletionDeclared(t *testing.T) {
+	ds := baseDataset()
+	ds.Devices = []*models.DeviceConfig{server("web-01", 10)}
+	ds.Deletions = []*models.Deletion{{Kind: "dcim/devices", Key: "web-01", ID: 3}, {Kind: "dcim/devices", Key: "old-01", ID: 4}}
+	got := assertCheck(t, Check(ds, Options{}), "deletion-declared", 1)
+	if !strings.Contains(render(got), "web-01") {
+		t.Errorf("finding = %s", render(got))
+	}
+}
+
+// TestModulePortIsATemplate covers a-01: a port the installed module brings
+// is declared without a type and is not untyped, since the module makes it.
+func TestModulePortIsATemplate(t *testing.T) {
+	ds := baseDataset()
+	ds.DeviceTypes[0].ModuleBays = []models.ModuleBayTemplate{{Name: "OCP-1", Position: "1"}}
+	ds.ModuleTypes = []*models.ModuleType{{
+		Model: "NIC 2p", Slug: "scn-nic-2p", Manufacturer: "Dell",
+		Interfaces: []models.InterfaceTemplate{{Name: "scn{module}-p1", Type: "10gbase-x-sfpp"}},
+	}}
+	srv := server("srv-01", 10)
+	srv.Modules = []models.ModuleConfig{{Name: "OCP-1", ModuleTypeSlug: "scn-nic-2p"}}
+	srv.Interfaces = []models.InterfaceConfig{{Name: "scn1-p1", Description: "module port"}}
+	ds.Devices = []*models.DeviceConfig{srv}
+	assertCheck(t, Check(ds, Options{}), "untyped-interface", 0)
+}
+
+// TestRenamedTemplatePortIsTyped covers b-01: a template interface renamed in
+// place with rename_from keeps the template's type.
+func TestRenamedTemplatePortIsTyped(t *testing.T) {
+	ds := baseDataset()
+	srv := server("srv-01", 10)
+	srv.Interfaces = []models.InterfaceConfig{{Name: "eth0-stor", RenameFrom: "eth0"}}
+	ds.Devices = []*models.DeviceConfig{srv}
+	assertCheck(t, Check(ds, Options{}), "untyped-interface", 0)
+}

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
@@ -55,11 +56,21 @@ type syncScope struct {
 	// started is true once the recorded commit was replaced by the
 	// in-progress note.
 	started bool
+	// pruned: this run's prune finished and its commit is the next base.
+	pruned bool
 }
 
 // restricted reports whether the run's scope was set by hand.
 func restricted() bool {
 	return len(onlyPhases) > 0 || siteFilter != "" || deviceFilter != "" || vmFilter != ""
+}
+
+// reportsUndeclared reports whether the run reconciles every declared object,
+// so that a managed object none of them matches is undeclared and may be
+// named as such. A change-based sync and one limited by hand leave declared
+// objects out.
+func (sc *syncScope) reportsUndeclared() bool {
+	return sc.Full && !restricted()
 }
 
 func short(commit string) string {
@@ -525,11 +536,16 @@ func (sc *syncScope) record(c *client.NetBoxClient, logger *utils.Logger) {
 		unrecorded(fmt.Sprintf("the data directory has uncommitted changes (%d file(s), e.g. %s)", len(dirty), dirty[0]))
 		return
 	}
-	if !sc.started && sc.state.Commit == sc.repo.Head && sc.state.Settings == sc.settings {
+	if !sc.started && sc.state.Commit == sc.repo.Head && sc.state.Settings == sc.settings && (!sc.pruned || sc.state.Pruned == sc.repo.Head) {
 		return
 	}
+	// The prune base stays until a pruning run moves it (D13).
+	pruned := cmp.Or(sc.state.Pruned, sc.state.Commit)
+	if sc.pruned {
+		pruned = sc.repo.Head
+	}
 
-	err = c.WriteSyncState(client.SyncState{Commit: sc.repo.Head, Settings: sc.settings, At: time.Now()})
+	err = c.WriteSyncState(client.SyncState{Commit: sc.repo.Head, Pruned: pruned, Settings: sc.settings, At: time.Now()})
 	if err != nil {
 		logger.Warning("Could not record the sync state in NetBox (%v); the next sync is a full one.", err)
 		return

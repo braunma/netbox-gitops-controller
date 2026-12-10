@@ -102,3 +102,26 @@ func TestLoadDatasetDerivesSite(t *testing.T) {
 		t.Errorf("site = %q, derivations = %v", ds.Devices[0].SiteSlug, ds.Derivations)
 	}
 }
+
+// deletions.yaml at the root loads into Deletions; without it there are none,
+// and an entry without a key is an error.
+func TestLoadDatasetReadsDeletions(t *testing.T) {
+	dir := t.TempDir()
+	ds, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{})
+	if err != nil || len(ds.Deletions) != 0 {
+		t.Fatalf("without deletions.yaml: %v, %v", ds.Deletions, err)
+	}
+	writeFile(t, dir, "", "deletions.yaml", "- { kind: dcim/devices, key: old-sw, id: 12 }\n")
+	ds, err = NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{})
+	if err != nil || len(ds.Deletions) != 1 || *ds.Deletions[0] != (models.Deletion{Kind: "dcim/devices", Key: "old-sw", ID: 12}) {
+		t.Fatalf("deletions = %v, err = %v", ds.Deletions, err)
+	}
+	writeFile(t, dir, "", "deletions.yaml", "- { kind: dcim/devices, id: 12 }\n")
+	if _, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{}); err == nil {
+		t.Error("an entry without a key loaded")
+	}
+	writeFile(t, dir, "", "deletions.yaml", "- { kind: dcim/devices, key: old-sw, id: 12 }\n- { kind: dcim/devices, key: other-sw, id: 12 }\n")
+	if _, err := NewDataLoader(dir, utils.NewLogger(false)).LoadDataset(DatasetOptions{}); err == nil || !strings.Contains(err.Error(), "twice") {
+		t.Errorf("one kind and ID listed twice: err = %v, want an error", err)
+	}
+}

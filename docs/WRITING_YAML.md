@@ -164,6 +164,21 @@ that exist. A sync warns `Module type <name> not found, skipping` and leaves
 that module out; when both colliding types are reconciled in the same run it
 also lists the qualified keys to use.
 
+The ports a module brings are the device's like the ports of its device type.
+List one under `interfaces:` by the name NetBox gives it (`{module}` replaced
+by the bay's position, `ocp1-p1`) to set its description, addresses or link;
+it needs no `type`, in the commit that installs the module as well. The sync
+installs the modules before it looks at the ports, and a module it installs
+takes over a port of the same name that exists already. Ports of an installed
+module carry the `gitops` tag and are never pruned on their own; they go with
+their module.
+
+Changing a module's `module_type` installs the module again: NetBox makes a
+module's ports only when the module is installed, so the module is removed,
+with the ports of the old type, its cables and the addresses on them, and the
+new type is installed in the bay. Ports, addresses and links the YAML
+declares on it are set up again in the same run.
+
 ## Step 2: Create Device Instances (Server/Switch)
 
 File: `inventory/hardware/active/servers.yaml`
@@ -239,11 +254,12 @@ device's site (its `site` changes to the device's): NetBox refuses a device
 whose cluster is at another site, so the device is assigned once the cluster
 has moved, in the same run.
 
-One move takes two commits: devices that change site together with a cluster
-they already belong to. NetBox moves neither the cluster nor its devices
-while the other is still at the old site. Take the devices out of the
-cluster (drop `cluster` and remove it in NetBox) in the first commit, and
-move both and name the cluster again in the second.
+Devices that change site together with a cluster they already belong to move
+in one commit as well. NetBox moves neither the cluster nor its devices while
+the other is still at the old site, so each such device leaves the cluster in
+the write that moves it, and gets it back once the cluster has moved, in the
+same run. If the run stops in between, the devices are without their cluster
+until the next sync.
 
 ### Several addresses on one interface
 
@@ -864,6 +880,15 @@ File: `inventory/hardware/active/switches.yaml`
       # mode: "tagged"
       # tagged_vlans: ["Vlan10", "Vlan20"]
 ```
+
+A key the YAML leaves out is left as NetBox has it. To take a port out of its
+VLANs, say so: `tagged_vlans: []` removes every tagged VLAN, and `mode: none`
+takes the port out of 802.1Q altogether, with its untagged and tagged VLANs.
+The same holds for VM interfaces.
+
+The colour of a role or a tag is six hex digits. Quote one
+that is all digits (`color: "009688"`); unquoted it still loads as written,
+and a value that is not a colour is an error of `yamlcheck` and `validate`.
 
 ## Cabling through patch panels
 

@@ -24,6 +24,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 : "${NETBOX_URL:?NETBOX_URL must be set}"
+source "${REPO_ROOT}/tests/e2e/guard.sh"
 : "${NETBOX_TOKEN:?NETBOX_TOKEN must be set}"
 WORK="${E2E_WORK:-$(mktemp -d)}"
 BIN="${WORK}/netbox-gitops"
@@ -99,9 +100,9 @@ trace_far_end() { trace_path "$1" "$2" | awk -F" > " "{print \$NF}"; }
 summary_of() { grep -oE '[0-9]+ created, [0-9]+ updated, [0-9]+ deleted' "$1" | tail -1; }
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
 }
 
 echo "==> building"

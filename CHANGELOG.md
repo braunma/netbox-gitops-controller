@@ -52,6 +52,116 @@ are about to run before applying a sync with pruning enabled.
 
 ### Fixed
 
+- **Second review of the delete-on-review work.** A prefix declared without
+  a VRF that NetBox also holds in a VRF is the one in the global table; the
+  sync no longer stops on it as ambiguous. `drift --write` proposes none of
+  what a prune would keep while the prune base is not known (uncommitted
+  changes, a commit missing from the clone): those may be objects a commit
+  removed. With findings written, the kept objects are planned and exported
+  against the YAML as it is after that write. A port its device type gave a
+  device that a commit removed goes with the device and is no longer reported
+  as kept. `deletions.yaml` rejects one kind and ID listed twice. A failed
+  `git status` is reported as such, not as uncommitted changes. Ignored
+  files that do not load together are told apart by halving, not by one
+  full load per file. A new tenant whose name a tenant of another group
+  has is created: a tenant's name is its second key only within its group,
+  as NetBox keeps it unique (a tenant group's name stays unique across every
+  parent).
+- **Scenario test of the delete-on-review work** (200 devices, five NetBoxes
+  incl. 4.2.6). A removal a change-based sync announced is deleted by the
+  next pruning run: every commit since the last pruning run's commit counts,
+  not only that commit. A power cable with an end on a device a commit
+  removed goes with the device instead of staying with one end, kept for
+  ever; a cable the power cabling took off in the same run is no longer
+  also reported as kept (or, in a dry run, planned twice); and
+  `deletions.yaml` deletes an object whose key cannot be read (a cable with
+  one end) by its ID. The parts of an object deleted through
+  `deletions.yaml` (its interfaces, MAC and IP addresses, services) go with
+  it, not reported as kept; an entry whose ID is wrong deletes nothing and
+  hides none of them. A commit since the last pruning run whose YAML does
+  not load no longer holds the prune base: what only it declared is kept and
+  reported. An ignored file that
+  does not load holds an address it names by host and a cable it names by
+  one end, and such a key is reported as held for that reason. `drift
+  --write` proposes a kept device: the gitops tag the sync then adds to
+  what NetBox made for it no longer rolls the proposal back, and the report
+  shows the proposed objects as written. A prefix
+  declared without a VRF no longer takes over the same CIDR the YAML
+  declares in a VRF; it is created in the global table. Two declarations of
+  a slug-keyed kind (site, role, platform, tenant group, tenant, tag, RIR,
+  cluster type, cluster group, device type) under one slug, or a
+  `rename_from` naming another declaration's slug, stop that kind before
+  any of it is written, as for devices, VLANs and VMs.
+- **Older bugs the scenario test found.** An unquoted colour of digits
+  (`color: 009688`) keeps its digits instead of going out blank and failing
+  the apply, and a colour that is not one is an error of `yamlcheck` and
+  `validate`. The ports an installed module brings get the `gitops` tag like
+  the device type's, are never pruned on their own, and can be listed in the
+  commit that installs the module: modules are installed before the ports
+  are looked at, adopt a port of their name that exists already, and need no
+  `type` on it in `yamlcheck`. A module whose `module_type` changes is
+  installed again, so the device gets the new type's ports. `yamlcheck`
+  takes an interface renamed with `rename_from` from a template interface as
+  typed. `--only devices` loads the device types and racks devices need,
+  so cable paths through panels resolve and racks are found.
+  `tagged_vlans: []` removes the last tagged VLAN, and `mode: none` takes a
+  port out of 802.1Q. A link on a panel's rear port is no longer laid on the
+  front port of the same name. A dry run finds a tenant within a group whose
+  slug it plans back. A prune deletes a subinterface before its interface,
+  and keeps a removed tenant or VLAN that objects in NetBox still carry
+  (reported with them, removal held open) instead of failing with a 409
+  after deleting everything else. A device that moves site with its cluster
+  moves in one sync. On NetBox 4.2 before 4.2.9 a VLAN at a site in a group
+  not scoped to that site is reported before anything is written, by the
+  sync and by `validate`. `drift` reports a MAC address changed by hand on a
+  declared VM interface as a change of its `mac_address`, and names the file,
+  line and device of power ports, feeds and power cables.
+- **A run limited in scope no longer takes another declared device's or VM's
+  object.** With `--device`, `--vm`, `--site` or a change-based sync, a
+  device or VM in scope could find, by serial, asset tag, slot or vmid, the
+  managed object of one the run left out and rename it into itself. The
+  objects under the name or `rename_from` of a declaration out of scope, and
+  those its own identities find, now stay its own.
+- **One untagged object is adopted by one declaration only.** Two
+  declarations whose adopt lookups found the same object (a VLAN by its
+  group and another by its site) both took it and overwrote each other on
+  every sync; the run now stops and names both. A managed object a
+  `rename_from` claimed is not adopted by another declaration either.
+- **`--prune` keeps the base while a removal is not done.** When an object a
+  commit removed was kept (another managed object has its key, it is still
+  referenced, its kind was not pruned in this run), the prune base no longer
+  moves past the removing commit, so the object still counts as removed next
+  run instead of being lost to `deletions.yaml`.
+- **An ignored file that does not load no longer stops commit-based
+  deletion.** Each ignored file is loaded on its own when they do not load
+  together; one that fails is reported, keeps only the removed objects it
+  names, and holds the base until it loads.
+- **`--detailed-exitcode` documents that kept objects exit 2.** An undeclared
+  managed object `--prune` keeps is a difference between the YAML and NetBox;
+  the flag help, CONFIGURATION.md and USAGE.md now say so.
+
+- **A pruning run that cannot tell what was removed no longer moves the base.**
+  When the ignored files did not load, or the YAML at the last pruning run's
+  commit did not load with this controller, `--full --prune` still recorded
+  `pruned=` at HEAD, and what the commits in between removed was never
+  deleted. The base now stays; for a base that does not load, the warning says
+  how to give it up (reset `pruned=` and `commit=` on the state tag, and list
+  what was removed since in `deletions.yaml`).
+- **The base survives an interrupted sync after the upgrade.** A state from
+  before `pruned=` existed holds the base only as `commit=`; the in-progress
+  note left it out, so a sync that failed made the next prune start over and
+  drop the pending removals. The note now carries it.
+- **An interface address without a VRF, removed by a commit, is pruned in
+  whatever VRF it was matched.** The IP match pairs it with the one managed
+  address with its host in any VRF, but the prune compared the VRF-less key
+  with the object's `VRF/address` and kept it for ever. It now counts as
+  removed when no other managed address has that address.
+- **`deletions.yaml` entries need an `id`.** An entry without one loaded, never
+  matched, and was reported as "already gone". The log now also says why an
+  entry was not reached: declared again, its kind not pruned this run, kept
+  by the prune before asking, or no managed object with that ID.
+- **`drift --write` puts every file back when a write fails part way**, as it
+  already did when the written proposal did not prove out.
 - **An IP range whose start or end address changed is moved, not created a
   second time.** NetBox refuses a range that overlaps another one in the same
   VRF (`Defined addresses overlap with range …`), and the old range was only
@@ -69,9 +179,11 @@ are about to run before applying a sync with pruning enabled.
   elsewhere, now gets it after the clusters, like a cluster new in the run,
   and a dry run plans it the same way. That later assignment also kept only
   the `gitops` tag on the device and dropped the tags the YAML gives it, for
-  clusters new in the run too; it now sends them along. One move still takes
-  two syncs: a device that changes site together with a cluster it already
-  belongs to, since NetBox moves neither while the other is at the old site.
+  clusters new in the run too; it now sends them along. A device that changes
+  site together with a cluster it already belongs to leaves the cluster in
+  the same write that moves it, since NetBox moves neither while the other
+  is at the old site, and gets it back once the cluster has moved: one
+  commit and one sync.
 
 - **An ASN's sites are stored on NetBox 4.2.** That release keeps the
   assignment on the site (`asns`) and drops a `sites` sent to the ASN
@@ -231,6 +343,190 @@ are about to run before applying a sync with pruning enabled.
 
 ### Changed
 
+- **Devices are matched by name before the device phase writes anything.**
+  Every device tagged `gitops` is listed once per run, whatever its size, and
+  each declared device is paired with the one of its name at any site (or
+  with the one under its `rename_from`), then updated by ID. A device moved
+  to another site, or renamed and moved in the same run, is updated in one
+  write instead of being created a second time; the special lookup across
+  sites is gone. `--dry-run` plans with the same match.
+  - **Two `gitops`-tagged devices of one name stop the run** before the
+    device phase writes. The error names every such name with the IDs and
+    sites of its devices; delete the ones not meant, or remove the `gitops`
+    tag from them.
+  - **An untagged device is still adopted** when it has the declared name at
+    the declared site: it gets the `gitops` tag, as before. An untagged
+    device of that name at another site is left alone and a new device is
+    created. Two untagged devices of the declared name at the declared site
+    (possible with different tenants) now stop the run; before, the first
+    one NetBox returned was taken. A `rename_from` that names only an
+    untagged device still stops the run, now before the device phase writes:
+    rename it in NetBox by hand, or declare it under its current name first
+    so it is adopted.
+  - A full, unrestricted sync lists the `gitops`-tagged devices the YAML no
+    longer declares in one info line. It deletes nothing; that is still
+    `--prune`'s.
+- **VMs are matched the same way, by name before the first VM is written.**
+  The `gitops`-tagged VMs are listed once per run and each declared VM is
+  paired with the one of its name in any cluster (or under its
+  `rename_from`), then updated by ID. A VM moved to another cluster, or
+  renamed and moved in the same run, is one update; the special lookup across
+  clusters is gone. Two `gitops`-tagged VMs of one name stop the run with
+  their IDs and clusters. An untagged VM is adopted when it has the declared
+  name in the declared cluster (by name alone for a VM without a cluster);
+  one in another cluster is left alone. Two untagged VMs of the declared name
+  there now stop the run instead of the first being taken, and a
+  `rename_from` that names only an untagged VM stops it before the VM phase
+  writes. A full, unrestricted sync lists the undeclared `gitops`-tagged VMs
+  in one info line and deletes nothing.
+- **VLANs are matched the same way, by VID within their group or site,
+  before the first VLAN is written.** A VLAN's key is its group and VID, or
+  its site and VID for a VLAN without a group; `rename_from` still holds the
+  previous VID. The `gitops`-tagged VLANs are listed once per run and each
+  declared VLAN is updated by ID. A VLAN in a group whose site changed is one
+  update, without the special lookup in the group; one without a group stays
+  bound to its site. Two `gitops`-tagged VLANs with one key stop the run
+  with their IDs, groups and sites. A VLAN nothing tagged matches is looked
+  up as before, in its group, then at its site by VID: an untagged one is
+  adopted, and a VLAN that gains a group is found at its site and given the
+  group. A `rename_from` that names only an untagged VLAN stops the run
+  before the VLAN phase writes. A full, unrestricted sync lists the
+  undeclared `gitops`-tagged VLANs in one info line and deletes nothing.
+  The plan names a matched VLAN `name=<vlan name>` instead of
+  `site_id=<id>` or `group_id=<id>`.
+- **IP ranges are matched the same way, by VRF and addresses, before the
+  first range is written.** The `gitops`-tagged ranges are listed once per
+  run instead of once per declared range, and each declared range is updated
+  by ID. The same addresses in two VRFs are two ranges. A range whose
+  addresses changed is still moved in place: among the tagged ranges of its
+  VRF that no declaration has under its addresses, the one it overlaps is
+  the range it was. Two declared ranges overlapping one such range now stop
+  the run before a range is written, as do one declared range overlapping
+  several such ranges (delete or shrink the ones not meant; before, the
+  range was created and NetBox refused it mid-run) and two tagged ranges
+  with the same VRF and addresses. An untagged range with the declared addresses is
+  adopted; an untagged range that only overlaps is left alone (the create
+  is refused by NetBox, as before). A full, unrestricted sync lists the
+  undeclared `gitops`-tagged ranges in one info line and deletes nothing.
+  The plan and the log name a matched range by its declared addresses,
+  `<start>-<end>`, instead of `id=<id>`.
+- **IP addresses are matched by VRF and host, not by host and mask.** A mask
+  changed in the YAML, a VRF changed in the YAML or in NetBox, and an address
+  moved to another interface of the same device or VM update the existing
+  address instead of creating a second one, and so does an address moved to
+  another device or VM. A primary address that moves is released on its old
+  device or VM first, as NetBox requires. For a VRF change, exactly one
+  unclaimed `gitops` address with the same host in another VRF on the same
+  device or VM is taken as the one that moved; two such addresses stop the
+  run before an address is written. An address or prefix whose `vrf` does not resolve is
+  skipped with a warning and its kind is not pruned in that run; before, the
+  VRF was dropped and the address looked up without one.
+- **Cables are identified by the type and ID of both ends.** An interface and
+  a front port with the same ID were taken for each other, so a cable on the
+  wrong port could be kept or deleted. The cables of a run's devices are read
+  in batches of 50 devices instead of two reads per port. A correct cable is
+  now checked like any other object, so a type, colour or length edited in
+  NetBox is set back. A cable on a port with more than one termination on a
+  side is not the declared cable and is replaced, as other blocking cables
+  are. A failed cable read stops that cable instead of counting as "no
+  cable".
+- **A changed slug updates the object instead of stopping the run.** Sites,
+  tags, roles, platforms, tenants, tenant groups, cluster types and groups,
+  RIRs, VLAN groups and device types whose slug changed (in the YAML without
+  `rename_from`, or in NetBox) are found by their name (a device type by
+  manufacturer and model) and updated; the create used to collide with the
+  unique name. Two objects with that name, or one whose slug another entry
+  declares, stop the run before it is written. VLAN groups are keyed by
+  scope and slug, so the same slug in two scopes is two groups.
+- **A rack moved to another site is moved, not created again.** The rack
+  keeps its devices; `rename_from` and a site change in one commit work
+  together. The rack's power feeds are matched on the rack and renamed or
+  moved to the new site's panel in place, so their cables stay. Racks are
+  read in one listing and feeds in batches, so a converged run asks less.
+  Two `gitops` racks with the same name at other sites stop the run before a
+  rack is written.
+- **A device, VM or VLAN renamed in NetBox is renamed back.** When the name
+  (or a VLAN's VID) no longer matches, the sync takes the one unclaimed
+  `gitops` object with the same asset tag, then serial, then rack position
+  (device; refused when the device type, serial or asset tag differ), the
+  same `vmid` in the cluster (VM), or the same name in the group or site
+  (VLAN), and sets it back to the YAML. Before, a second object was created
+  and the edited one was pruned with its interfaces, addresses and cables.
+  Two candidates stop the run. Only fields the YAML declares are used.
+- **`--prune` decides from one record.** Every object the sync writes,
+  finds unchanged or matches is recorded as declared, and every object a
+  declared one points at is kept, by an explicit table of which field refers
+  to which kind (an IPAM role was read as a device role; types, groups,
+  panels, module bays and parents were not followed). A full, unrestricted
+  sync lists the undeclared `gitops` devices, VMs, VLANs, IP ranges, IP
+  addresses and racks in one info line each.
+- **Half-connected and hand-made cables are no longer deleted.** The
+  end-of-run sweep deletes only cables with no end on either side; a cable
+  that lost one end (its other device was deleted in NetBox) is kept unless a
+  commit removed it or `deletions.yaml` lists it. A feed cable without the
+  `gitops` tag is never deleted by rack power: if a declared device needs
+  that feed, the run stops and names the cable.
+- **An address on an interface without a VRF no longer takes another
+  device's address.** It is matched only to an address of its host on the
+  same device or VM, or assigned to nothing; otherwise it is the global
+  table's own address.
+- **BREAKING: one key declared twice, or two declarations swapping names
+  through `rename_from`, stop the run** before anything is written. Before,
+  the second declaration overwrote the first one's object.
+- **Kept objects are in the plan again.** An undeclared managed object that
+  `--prune` keeps is listed in `--output json` (action `keep`, with key, ID
+  and reason), counted in the summary (`N kept`) and makes
+  `--detailed-exitcode` return 2, as a pending delete did before D13. The
+  JSON record of every object now carries its `id`, and objects updated by ID
+  are labelled by their name (`name=<name>`).
+- **`drift --write` proposes kept objects whenever there are any**, not only
+  when someone edited NetBox in the change-log window.
+- **A file parked by renaming it (`_x.yaml`) keeps its objects.** `--prune`
+  no longer counts it as removed by a commit; the run names the files.
+- **Lint warns about a `deletions.yaml` entry the YAML still declares**
+  (`deletion-declared`); `schema/deletion.json` validates the file in editors.
+  The sync state tag `gitops-state` carries a new `pruned=` field.
+- **Pipelines:** `go_plan_full` and `go_apply_full` set `GIT_DEPTH: "0"`; a
+  copied pipeline needs it for `--prune` to delete anything. `make bench`
+  measures requests and time against a NetBox; the e2e scripts refuse a
+  remote NetBox unless `E2E_ALLOW_REMOTE_NETBOX` is set.
+- **A full sync reads in bulk.** Interfaces, ports, module bays, modules,
+  device bays, templates and IP addresses are listed for up to 50 devices,
+  types or hosts per request instead of one request per object, and
+  roles, types, clusters and other global kinds answer lookups from the one
+  listing of them. On a test dataset of 397 devices a converged full run
+  makes 135 requests in 34 s instead of 2,601 in 396 s. What a listing did
+  not read completely is still looked up in NetBox, so a failed or partial
+  listing never makes an existing object look missing.
+- **BREAKING: `--prune` deletes only what a commit removed (D13).** An
+  undeclared `gitops` object is deleted only when the YAML that declared it
+  was removed by a commit since the last pruning run (`pruned=` in the sync
+  state, else `commit=`). An object that was never declared, or whose
+  declaration cannot be traced in the git history, is kept and reported;
+  `drift --write` writes it into the YAML as a proposal for a merge request,
+  and only if the repository then plans nothing new. To delete such an object
+  on purpose, list it in `deletions.yaml` (`kind`, `key`, `id`) in a reviewed
+  merge request; an entry deletes only if ID, key and "managed and
+  undeclared" all agree. Without a git repository, with uncommitted data,
+  on a side branch or with a base that is not in the clone, nothing
+  undeclared is deleted and the run warns. Scripts that used `--prune` on an
+  empty data directory to clean NetBox must delete through the API instead.
+- **BREAKING: two declarations that could both be one moved address stop the run.**
+  When an address leaves its VRF and the same device or VM declares the host
+  in two other VRFs in one commit, it is not clear which of them it moved
+  to; the run now stops before an address is written and says so. Before,
+  the first declaration took the address and the second was created.
+  Declare one of them first, then the other in a later commit.
+- **BREAKING: ambiguous lookups now stop the run.** When the lookup of a declared
+  object (a site, prefix, interface, template or any other type) finds more
+  than one object in NetBox, the run stops with an error that names the
+  object, the lookup and every matching ID, and nothing is written for it.
+  Before, the first object NetBox listed was updated. Delete the objects
+  that are not meant. A device, VM, VLAN or IP range the match finds nothing
+  for is now created without a second lookup, so it can no longer be
+  written over an object another declaration owns: a VLAN without a group
+  whose VID a declared, grouped VLAN holds at the same site is created
+  instead of taking that VLAN over.
 - **A full sync asks NetBox less.** Every device was looked up by name
   several times over (itself, as a parent, as a cable or power peer), one
   request each, and every interface address once. A run over ten or more

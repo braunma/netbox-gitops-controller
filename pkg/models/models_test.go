@@ -384,3 +384,14 @@ func TestServiceValidation(t *testing.T) {
 		}
 	}
 }
+
+// The prune finds a deletions.yaml entry by kind and ID: one without an ID
+// could never match, and would be reported as already gone.
+func TestDeletionNeedsAnID(t *testing.T) {
+	if err := (&Deletion{Kind: "dcim/devices", Key: "old-sw"}).Validate(); err == nil || !strings.Contains(err.Error(), "id") {
+		t.Errorf("an entry without id: %v", err)
+	}
+	if err := (&Deletion{Kind: "dcim/devices", Key: "old-sw", ID: 7}).Validate(); err != nil {
+		t.Errorf("a full entry: %v", err)
+	}
+}

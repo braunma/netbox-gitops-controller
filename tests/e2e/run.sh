@@ -21,6 +21,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 : "${NETBOX_URL:?NETBOX_URL must be set}"
+source "${REPO_ROOT}/tests/e2e/guard.sh"
 : "${NETBOX_TOKEN:?NETBOX_TOKEN must be set}"
 SEEDS="${E2E_SEEDS:-1 2 3}"
 WORK="${E2E_WORK:-$(mktemp -d)}"
@@ -53,12 +54,12 @@ wait_for_netbox() {
 }
 
 # Remove every object this controller manages, so each seed starts clean.
-# Only gitops-tagged objects are touched: an empty data directory declares
-# nothing, so --prune treats all of them as orphans.
+# Only gitops-tagged objects are touched (through the API: under D13 --prune
+# deletes only what a commit removed).
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
 }
 
 log "==> building"

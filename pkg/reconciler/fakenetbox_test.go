@@ -34,7 +34,13 @@ type fakeNetBox struct {
 	// lists counts the GET list requests per path, for tests that pin how
 	// many lookups a reconciler needs.
 	lists map[string]int
-	srv   *httptest.Server
+	// queries holds the query of each GET list request per path, for tests
+	// that tell a listing from a lookup.
+	queries map[string][]string
+	// gets counts the GET-by-ID requests per "app/endpoint", for tests that
+	// pin that a run reads no object one by one.
+	gets map[string]int
+	srv  *httptest.Server
 }
 
 type recordedRequest struct {
@@ -56,6 +62,9 @@ func newFakeNetBox(t *testing.T) (*fakeNetBox, *client.NetBoxClient) {
 	if err != nil {
 		t.Fatalf("NewClient() against fake NetBox: %v", err)
 	}
+	// D13: the tests that prune are about what else keeps an object; every
+	// undeclared one counts as removed by a commit, as every one did before.
+	c.SetPruneDecision(removedByCommit)
 	f.resetMutations()
 	return f, c
 }
@@ -95,11 +104,21 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method != "GET" {
 		f.mutations = append(f.mutations, recordedRequest{r.Method, r.URL.Path, body})
-	} else if !hasID {
+		notePayload(key, body)
+	} else if hasID {
+		if f.gets == nil {
+			f.gets = make(map[string]int)
+		}
+		f.gets[key]++
+	} else {
 		if f.lists == nil {
 			f.lists = make(map[string]int)
 		}
 		f.lists[r.URL.Path]++
+		if f.queries == nil {
+			f.queries = make(map[string][]string)
+		}
+		f.queries[r.URL.Path] = append(f.queries[r.URL.Path], r.URL.RawQuery)
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -124,8 +143,15 @@ func (f *fakeNetBox) handle(w http.ResponseWriter, r *http.Request) {
 		tagSlug := query.Get("tag")
 		notTagSlug := query.Get("tag__n")
 		results := []client.Object{}
+		var cableFilters url.Values
+		if key == "dcim/cables" {
+			query, cableFilters = splitCableFilters(query)
+		}
 		for _, obj := range f.store[key] {
 			if !matchesFilters(obj, query) {
+				continue
+			}
+			if cableFilters != nil && !f.cableMatchesLocked(obj, cableFilters) {
 				continue
 			}
 			if tagSlug != "" && !f.objectHasTagSlugLocked(obj, tagSlug) {
@@ -234,6 +260,17 @@ func matchesFilters(obj client.Object, query url.Values) bool {
 			continue
 		}
 
+		// NetBox matches an address filter without a mask against the host
+		// part of an address, whatever its mask; a repeated filter
+		// (address=a&address=b) matches any of its hosts.
+		if k == "address" && !strings.Contains(want, "/") {
+			got, _ := obj["address"].(string)
+			if !slices.ContainsFunc(vals, func(v string) bool { return rangeAddr(got) == rangeAddr(v) }) {
+				return false
+			}
+			continue
+		}
+
 		if val, ok := obj[k]; ok {
 			got := fmt.Sprintf("%v", val)
 			// Numbers come back from JSON as float64; a large one would
@@ -286,6 +323,65 @@ var terminationStoreKeys = map[string]string{
 	"dcim.rearport":  "dcim/rear-ports",
 	// Power cables: refreshPowerPeersLocked derives their link peers.
 	"dcim.poweroutlet": "dcim/power-outlets",
+}
+
+// cableTerminationFilters are NetBox's cable filters that select by a
+// termination: by the device of any end, or by one typed port.
+var cableTerminationFilters = map[string]string{
+	"device_id":    "",
+	"interface_id": "dcim.interface",
+	"frontport_id": "dcim.frontport",
+	"rearport_id":  "dcim.rearport",
+}
+
+// splitCableFilters takes the termination filters out of a cable query.
+func splitCableFilters(query url.Values) (rest, terms url.Values) {
+	rest, terms = url.Values{}, url.Values{}
+	for k, v := range query {
+		if _, ok := cableTerminationFilters[k]; ok {
+			terms[k] = v
+		} else {
+			rest[k] = v
+		}
+	}
+	return rest, terms
+}
+
+// cableMatchesLocked applies the termination filters to a cable as NetBox
+// does: device_id matches a cable with an end on any of the devices (the
+// device nested in the termination, or the stored port's device), a port
+// filter one with that typed port on either end.
+func (f *fakeNetBox) cableMatchesLocked(cable client.Object, filters url.Values) bool {
+	for k, vals := range filters {
+		portType := cableTerminationFilters[k]
+		found := false
+		for _, side := range []string{"a_terminations", "b_terminations"} {
+			terms, _ := cable[side].([]interface{})
+			for _, term := range terms {
+				tm, _ := term.(map[string]interface{})
+				objType, _ := tm["object_type"].(string)
+				objID := utils.GetIDFromObject(tm["object_id"])
+				if portType != "" {
+					found = found || (objType == portType && slices.Contains(vals, strconv.Itoa(objID)))
+					continue
+				}
+				deviceID := 0
+				if obj, ok := tm["object"].(map[string]interface{}); ok {
+					deviceID = utils.GetIDFromObject(obj["device"])
+				}
+				if deviceID == 0 {
+					if port := f.findLocked(terminationStoreKeys[objType], objID); port != nil {
+						deviceID = utils.GetIDFromObject(port["device"])
+					}
+				}
+				found = found || (deviceID > 0 && slices.Contains(vals, strconv.Itoa(deviceID)))
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }
 
 // setCableRefLocked sets (or clears, when ref is nil) the "cable" field
@@ -451,6 +547,16 @@ func (f *fakeNetBox) resetMutations() {
 	defer f.mu.Unlock()
 	f.mutations = nil
 	f.lists = nil
+	f.queries = nil
+	f.gets = nil
+}
+
+// getCount returns how many GET-by-ID requests hit an endpoint since the
+// last resetMutations.
+func (f *fakeNetBox) getCount(app, endpoint string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.gets[app+"/"+endpoint]
 }
 
 // listCount returns how many GET list requests hit a path since the last
@@ -459,6 +565,14 @@ func (f *fakeNetBox) listCount(path string) int {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.lists[path]
+}
+
+// listQueries returns the query of every GET list request that hit a path
+// since the last resetMutations, in order.
+func (f *fakeNetBox) listQueries(path string) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string{}, f.queries[path]...)
 }
 
 // requireMutationCount fails the test unless exactly n mutating requests

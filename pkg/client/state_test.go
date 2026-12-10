@@ -118,8 +118,10 @@ func TestSyncStateLifecycle(t *testing.T) {
 	if err := c.MarkSyncStarted(); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := c.ReadSyncState(); got.Commit != "" || got.Note != stateInProgress {
-		t.Fatalf("state while a sync runs = %+v, want no commit", got)
+	// A state from before pruned= existed: its commit is the base, and the
+	// in-progress note keeps it, so an interrupted sync does not lose it.
+	if got, _ := c.ReadSyncState(); got.Commit != "" || !strings.HasPrefix(got.Note, stateInProgress) || got.Pruned != testCommit {
+		t.Fatalf("state while a sync runs = %+v, want no commit and pruned=%s", got, testCommit)
 	}
 	// ... and records the new commit by updating the same tag.
 	other := strings.Repeat("a", 40)

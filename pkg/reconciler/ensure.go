@@ -4,7 +4,9 @@ package reconciler
 
 import (
 	"fmt"
+	"strings"
 
+	"github.com/braunma/netbox-gitops-controller/internal/constants"
 	"github.com/braunma/netbox-gitops-controller/pkg/client"
 	"github.com/braunma/netbox-gitops-controller/pkg/utils"
 )
@@ -36,10 +38,251 @@ type ensureSpec struct {
 	// cache for later phases. Registration differs per kind — global,
 	// site-scoped, conditional — so a closure keeps ensure free of flags.
 	register func(id int)
+	// matched says matchObjects has decided which NetBox object this is: id
+	// is its ID, or 0 for an object that is new. A new one is created
+	// without a lookup (lookup then only names it in the plan): the match
+	// has run the type's fallback already, and a second lookup could land
+	// on an object another declaration owns. label names an object applied
+	// by its ID in the log and the plan; "" names it by the payload's name.
+	matched bool
+	id      int
+	label   string
+	// secondary is the kind's second unique key (D12, G-GK), asked only
+	// when lookup and rename_from found nothing; nil for a kind without one.
+	secondary *secondaryKey
+	// narrow, when set, picks among several objects the lookup found the
+	// ones it means (a prefix without a VRF: the one in the global table).
+	narrow func(found []client.Object) []client.Object
+}
+
+// secondaryKey is a second key NetBox keeps unique next to the one an object
+// is looked up by: the name of a slug-keyed kind, the manufacturer and model
+// of a device type. When the slug changed (in the YAML without rename_from,
+// or in the GUI) the slug lookup misses while the object is still there under
+// its name, and creating it again would collide with that name. Found by the
+// secondary key, it is updated back to the YAML instead (D12).
+type secondaryKey struct {
+	// lookup is the filter of the second key, e.g. {"name": "Core"}.
+	lookup map[string]interface{}
+	// what names the key in the log and in errors, e.g. `name "Core"`.
+	what string
+	// claimedBy returns the other declaration of this run whose key the
+	// candidate holds, "" for none. Such a candidate is not taken: it
+	// belongs to that declaration, and taking it would swap two objects.
+	claimedBy func(obj client.Object) string
+	// inScope, when set, narrows both lookups to the declared scope (VLAN
+	// groups: their slug and name are unique within a scope, not
+	// globally). What the primary lookup finds outside the scope is still
+	// taken when nothing is found inside it and no other declaration holds
+	// it: the scope was changed, which an update moves as it always did.
+	inScope func(obj client.Object) bool
+}
+
+// fallback turns a secondary key into the client's fallback for Apply.
+func (k *secondaryKey) fallback(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) client.Fallback {
+	if k == nil {
+		return client.Fallback{}
+	}
+	fb := client.Fallback{
+		Miss: func([]client.Object) (client.Object, error) {
+			return k.miss(c, app, endpoint, spec)
+		},
+	}
+	if k.inScope != nil {
+		fb.Select = func(found []client.Object) []client.Object {
+			if in := filterObjects(found, k.inScope); len(in) > 0 {
+				return in
+			}
+			// Outside the declared scope: the scope changed, unless the
+			// object is another declaration's.
+			return filterObjects(found, func(obj client.Object) bool { return k.claimedBy(obj) == "" })
+		}
+	}
+	return fb
+}
+
+// miss runs the secondary lookup for an object the primary lookup did not
+// find. It returns the one object to update, nil to create, or an error
+// before anything is written for the object.
+func (k *secondaryKey) miss(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (client.Object, error) {
+	candidates, err := k.find(c, app, endpoint)
+	if err != nil {
+		return nil, fmt.Errorf("failed to look up %s %s by %s: %w", spec.kind, spec.name, k.what, err)
+	}
+	switch len(candidates) {
+	case 0:
+		return nil, nil
+	case 1:
+	default:
+		return nil, fmt.Errorf("%s %s: no object has its slug %v, and %d objects have its %s, so it is unclear which one is meant;"+
+			" nothing was changed for it. Correct the YAML or remove the duplicates in NetBox",
+			spec.kind, spec.name, spec.lookup["slug"], len(candidates), k.what)
+	}
+	obj := candidates[0]
+	slug := objectSlug(obj)
+	if other := k.claimedBy(obj); other != "" {
+		return nil, fmt.Errorf("%s %s: no object has its slug %v, and the one with its %s has the slug %q, which %s %s"+
+			" declares; not taking it, nothing was changed for it. Correct the YAML, or use rename_from",
+			spec.kind, spec.name, spec.lookup["slug"], k.what, slug, spec.kind, other)
+	}
+	if !constants.UntaggableEndpoints[endpoint] && !c.HasManagedTag(obj) {
+		return nil, fmt.Errorf("%s %s: no object has its slug %v, and the one with its %s (slug %q) is not managed by this"+
+			" tool (no %q tag); not taking it, nothing was changed for it. Declare it under its slug %q to adopt it,"+
+			" or rename it in NetBox", spec.kind, spec.name, spec.lookup["slug"], k.what, slug, constants.ManagedTagSlug, slug)
+	}
+	c.Logger().Info("  ⟳ %s %s found by its %s (slug %q in NetBox); setting it back to the YAML", spec.kind, spec.name, k.what, slug)
+	return obj, nil
+}
+
+// find runs the secondary lookup, narrowed to the declared scope.
+func (k *secondaryKey) find(c *client.NetBoxClient, app, endpoint string) ([]client.Object, error) {
+	if lookupUnresolved(k.lookup) {
+		// Scoped by an object only planned in this run: nothing under it.
+		return nil, nil
+	}
+	objs, err := c.Filter(app, endpoint, k.lookup)
+	if err != nil {
+		return nil, err
+	}
+	if k.inScope != nil {
+		objs = filterObjects(objs, k.inScope)
+	}
+	return objs, nil
+}
+
+// lookupsSame compares two lookups by value.
+func lookupsSame(a, b map[string]interface{}) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, av := range a {
+		bv, ok := b[key]
+		if !ok || fmt.Sprintf("%v", av) != fmt.Sprintf("%v", bv) {
+			return false
+		}
+	}
+	return true
+}
+
+// filterObjects returns the objects keep holds for.
+func filterObjects(objs []client.Object, keep func(client.Object) bool) []client.Object {
+	var out []client.Object
+	for _, obj := range objs {
+		if keep(obj) {
+			out = append(out, obj)
+		}
+	}
+	return out
+}
+
+// lookupUnresolved reports whether a lookup is scoped by a reference ID of 0,
+// an object only planned in this --dry-run.
+func lookupUnresolved(lookup map[string]interface{}) bool {
+	for key, value := range lookup {
+		if strings.HasSuffix(key, "_id") && fmt.Sprintf("%v", value) == "0" {
+			return true
+		}
+	}
+	return false
+}
+
+// declaredKeys collects, per key, the declaration of this run that holds it:
+// its current slug and its rename_from. claimedByOther then tells a
+// secondary candidate that belongs to another declaration.
+type declaredKeys map[string]string
+
+// add records the keys of one declaration; empty keys are skipped.
+func (d declaredKeys) add(name string, keys ...string) {
+	for _, key := range keys {
+		if key != "" {
+			if _, taken := d[key]; !taken {
+				d[key] = name
+			}
+		}
+	}
+}
+
+// claimedByOther returns the claimedBy of a secondary key whose candidate's
+// key is keyOf(obj): the declaration holding that key, unless it is own.
+func (d declaredKeys) claimedByOther(own string, keyOf func(client.Object) string) func(client.Object) string {
+	return func(obj client.Object) string {
+		key := keyOf(obj)
+		if key == own {
+			return ""
+		}
+		return d[key]
+	}
+}
+
+// objectSlug is the slug of a NetBox object.
+func objectSlug(obj client.Object) string {
+	slug, _ := obj["slug"].(string)
+	return slug
+}
+
+// byName is the secondary key of a kind whose slug and name NetBox both keep
+// unique: the name. declared holds the slugs of this run's declarations of
+// the kind; slug is the object's own.
+func byName(name, slug string, declared declaredKeys) *secondaryKey {
+	return &secondaryKey{
+		lookup:    map[string]interface{}{"name": name},
+		what:      fmt.Sprintf("name %q", name),
+		claimedBy: declared.claimedByOther(slug, objectSlug),
+	}
+}
+
+// declaredOnce stops a kind's reconcile before its first write when two
+// declarations have one key, or a rename_from names the key another
+// declaration has: the second would overwrite the first, or the two would
+// swap their attributes. key and previous give declaration i's key and
+// rename_from key ("" for none); origin the loaded object, for its file.
+func declaredOnce(c *client.NetBoxClient, kind string, n int, key, previous func(int) string, origin func(int) any) error {
+	where := func(i int) string {
+		return key(i) + strings.TrimSuffix(" ("+c.Origin(origin(i))+")", " ()")
+	}
+	first := map[string]int{}
+	var problems []string
+	for i := 0; i < n; i++ {
+		if j, twice := first[key(i)]; twice && key(i) != "" {
+			problems = append(problems, fmt.Sprintf("%s and %s are declared under one key", where(j), where(i)))
+		} else if key(i) != "" {
+			first[key(i)] = i
+		}
+	}
+	for i := 0; i < n; i++ {
+		if prev := previous(i); prev != "" && prev != key(i) {
+			if j, ok := first[prev]; ok {
+				problems = append(problems, fmt.Sprintf("%s has rename_from %s, which %s declares: the two would swap", where(i), prev, where(j)))
+			}
+		}
+	}
+	if len(problems) > 0 {
+		return fmt.Errorf("%s: %s; no %s was written. Remove or rename one of each pair, or rename in two commits",
+			kind, strings.Join(problems, "; "), kind)
+	}
+	return nil
+}
+
+// byNameIn is byName for a kind whose name NetBox keeps unique only within
+// a parent (a tenant within its group, a tenant group within its parent):
+// the name is looked for among the objects whose field holds id (0: none).
+func byNameIn(name, slug string, declared declaredKeys, field string, id int) *secondaryKey {
+	key := byName(name, slug, declared)
+	key.what += " in its " + field
+	key.inScope = func(obj client.Object) bool { return utils.GetIDFromObject(obj[field]) == id }
+	return key
+}
+
+// renamedSlug is the slug a declaration's rename_from names, for declaredKeys.
+func renamedSlug(renameFrom string) string {
+	if previous, ok := client.SlugifiedRename(renameFrom).(string); ok {
+		return previous
+	}
+	return ""
 }
 
 // ensure is the shared tail of the simple reconcilers: rename-aware lookup,
-// apply, cache registration, error wrapping with the object's name. It
+// apply (or, for a matched type, apply by ID or create), cache registration, error wrapping with the object's name. It
 // returns the applied object's ID, which is 0 for an object only planned in
 // --dry-run.
 func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int, error) {
@@ -48,11 +291,31 @@ func ensure(c *client.NetBoxClient, app, endpoint string, spec ensureSpec) (int,
 		defer c.Recorder().SetSubject(previous)
 	}
 	setTags(c, spec.payload, spec.tags, spec.kind, spec.name)
-	lookup, err := c.RenamedLookup(app, endpoint, spec.name, spec.lookup, spec.renameField, spec.renameFrom)
-	if err != nil {
-		return 0, err
+	var obj client.Object
+	var err error
+	switch {
+	case spec.matched && spec.id > 0:
+		obj, err = c.ApplyByID(app, endpoint, spec.id, spec.label, spec.payload)
+	case spec.matched:
+		obj, err = c.CreateNew(app, endpoint, spec.lookup, spec.payload)
+	default:
+		var lookup map[string]interface{}
+		lookup, err = c.RenamedLookup(app, endpoint, spec.name, spec.lookup, spec.renameField, spec.renameFrom)
+		if err != nil {
+			return 0, err
+		}
+		if !lookupsSame(lookup, spec.lookup) {
+			// rename_from found the object under its previous key: applied
+			// exactly as before, without the secondary key.
+			obj, err = c.ApplyWith(app, endpoint, lookup, spec.payload, client.Fallback{Select: spec.narrow})
+		} else {
+			fb := spec.secondary.fallback(c, app, endpoint, spec)
+			if fb.Select == nil {
+				fb.Select = spec.narrow
+			}
+			obj, err = c.ApplyWith(app, endpoint, lookup, spec.payload, fb)
+		}
 	}
-	obj, err := c.Apply(app, endpoint, lookup, spec.payload)
 	if err != nil {
 		return 0, fmt.Errorf("failed to reconcile %s %s: %w", spec.kind, spec.name, err)
 	}
@@ -90,20 +353,31 @@ type reference struct {
 // warns, marks the consuming endpoint's reconcile incomplete, and returns
 // ok=false so the caller skips the object instead of failing the run.
 func resolveRef(c *client.NetBoxClient, ref reference) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID(ref.cacheKind, ref.value); ok {
+	if id, ok := lookupRef(c, ref.cacheKind, ref.app, ref.endpoint, ref.value, "slug", "name"); ok {
 		return id, true
-	}
-	objs, err := c.Filter(ref.app, ref.endpoint, map[string]interface{}{"slug": ref.value})
-	if err != nil || len(objs) == 0 {
-		objs, err = c.Filter(ref.app, ref.endpoint, map[string]interface{}{"name": ref.value})
-	}
-	if err == nil && len(objs) > 0 {
-		if id := utils.GetIDFromObject(objs[0]); id != 0 {
-			return id, true
-		}
 	}
 	c.Logger().Warning("%s %s not found for %s %s, skipping", ref.kind, ref.value, ref.forKind, ref.forName)
 	c.MarkReconcileIncomplete(ref.consumerApp, ref.consumerEndpoint)
+	return 0, false
+}
+
+// lookupRef resolves value among the objects of app/endpoint: from the run's
+// reference names (cacheKind, none for ""), else by each of fields in turn,
+// from the read store or NetBox. A hit found by a field is registered under
+// value.
+func lookupRef(c *client.NetBoxClient, cacheKind, app, endpoint, value string, fields ...string) (int, bool) {
+	if id, ok := c.Cache().GetGlobalID(cacheKind, value); ok && cacheKind != "" {
+		return id, true
+	}
+	for _, field := range fields {
+		objs, err := c.Filter(app, endpoint, map[string]interface{}{field: value})
+		if id := 0; err == nil && len(objs) > 0 {
+			if id = utils.GetIDFromObject(objs[0]); id != 0 && cacheKind != "" {
+				c.Cache().Register(cacheKind, id, value)
+			}
+			return id, id != 0
+		}
+	}
 	return 0, false
 }
 
@@ -167,19 +441,7 @@ func setPlatform(c *client.NetBoxClient, payload map[string]interface{}, platfor
 	if platform == "" {
 		return
 	}
-	id, ok := c.Cache().GetGlobalID("platforms", platform)
-	if !ok {
-		for _, field := range []string{"slug", "name"} {
-			objs, err := c.Filter("dcim", "platforms", map[string]interface{}{field: platform})
-			if err == nil && len(objs) > 0 {
-				if id = utils.GetIDFromObject(objs[0]); id != 0 {
-					c.Cache().Register("platforms", id, platform)
-					ok = true
-					break
-				}
-			}
-		}
-	}
+	id, ok := lookupRef(c, "platforms", "dcim", "platforms", platform, "slug", "name")
 	if !ok {
 		c.Logger().Warning("Platform %s not found for %s %s, leaving unset (define it in definitions/platforms)", platform, forKind, forName)
 		return
@@ -195,18 +457,7 @@ func setPlatform(c *client.NetBoxClient, payload map[string]interface{}, platfor
 // (which holds the clusters registered earlier in this run, with ID 0 for
 // one only planned in --dry-run), else live.
 func lookupClusterID(c *client.NetBoxClient, name string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("clusters", name); ok {
-		return id, true
-	}
-	objs, err := c.Filter("virtualization", "clusters", map[string]interface{}{"name": name})
-	if err != nil || len(objs) == 0 {
-		return 0, false
-	}
-	id := utils.GetIDFromObject(objs[0])
-	if id != 0 {
-		c.Cache().Register("clusters", id, name)
-	}
-	return id, id != 0
+	return lookupRef(c, "clusters", "virtualization", "clusters", name, "name")
 }
 
 // lookupClusterSiteID returns the site NetBox holds a cluster at, or 0 for a
@@ -224,19 +475,7 @@ func lookupClusterSiteID(c *client.NetBoxClient, name string) int {
 // slug and by name. ok is true for a tenant only planned in this --dry-run,
 // with ID 0.
 func resolveTenant(c *client.NetBoxClient, tenant string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("tenants", tenant); ok {
-		return id, true
-	}
-	for _, field := range []string{"slug", "name"} {
-		objs, err := c.Filter("tenancy", "tenants", map[string]interface{}{field: tenant})
-		if err == nil && len(objs) > 0 {
-			if id := utils.GetIDFromObject(objs[0]); id != 0 {
-				c.Cache().Register("tenants", id, tenant)
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	return lookupRef(c, "tenants", "tenancy", "tenants", tenant, "slug", "name")
 }
 
 // setTags resolves an object's declared tags into its payload as tag IDs. A tag
@@ -284,17 +523,5 @@ func setTags(c *client.NetBoxClient, payload map[string]interface{}, slugs []str
 // resolveTag looks a tag up in the run's reference cache, then live by slug and
 // by name. ok is true for a tag only planned in this --dry-run, with ID 0.
 func resolveTag(c *client.NetBoxClient, slug string) (int, bool) {
-	if id, ok := c.Cache().GetGlobalID("tags", slug); ok {
-		return id, true
-	}
-	for _, field := range []string{"slug", "name"} {
-		objs, err := c.Filter("extras", "tags", map[string]interface{}{field: slug})
-		if err == nil && len(objs) > 0 {
-			if id := utils.GetIDFromObject(objs[0]); id != 0 {
-				c.Cache().Register("tags", id, slug)
-				return id, true
-			}
-		}
-	}
-	return 0, false
+	return lookupRef(c, "tags", "extras", "tags", slug, "slug", "name")
 }

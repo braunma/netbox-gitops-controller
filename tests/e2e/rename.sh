@@ -22,6 +22,7 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "${REPO_ROOT}"
 
 : "${NETBOX_URL:?NETBOX_URL must be set}"
+source "${REPO_ROOT}/tests/e2e/guard.sh"
 : "${NETBOX_TOKEN:?NETBOX_TOKEN must be set}"
 WORK="${E2E_WORK:-$(mktemp -d)}"
 BIN="${WORK}/netbox-gitops"
@@ -51,9 +52,9 @@ count() { api "$1/?$2" | python3 -c 'import json,sys; print(json.load(sys.stdin)
 sync() { "${BIN}" --data-dir "${DIR}" --full >"${WORK}/$1.log" 2>&1; }
 
 wipe() {
-  local empty="${WORK}/empty"
-  mkdir -p "${empty}/definitions" "${empty}/inventory"
-  "${BIN}" --data-dir "${empty}" --full --prune >"${WORK}/wipe.log" 2>&1 || true
+  # D13: --prune deletes only what a commit removed and cannot wipe; delete
+  # what carries the managed tag through the API instead.
+  python3 tests/e2e/export_fixture.py wipe-managed >"${WORK}/wipe.log" 2>&1 || true
   # --prune deliberately leaves custom fields alone: deleting one destroys the
   # value it holds on every object that has it. They therefore survive a wipe,
   # and a leftover field under this test's *new* name would make the rename a

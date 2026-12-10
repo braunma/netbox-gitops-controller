@@ -6,9 +6,17 @@ How the controller behaves in the cases that surprise people, and what its error
 
 Every object is matched against NetBox by an **identifying field**. That is what
 makes the sync idempotent — and it is also why editing that field is not an
-ordinary change. The old value stops matching anything, so the object is created
-a *second* time and the original is left behind, still holding every reference
-that pointed at it. Nothing errors; you just quietly end up with two.
+ordinary change: the old value stops matching. The sync then looks for the one
+managed object no declaration has that the YAML still identifies another way (a
+device's asset tag, serial or rack slot; a VM's `vmid` in its cluster; a VLAN's
+name in its group; an address's host; an IP range it overlaps; the name of a
+slug-keyed object) and changes it in place. Two such candidates stop the run
+before anything is written. Where nothing else identifies it, the object is
+created a *second* time and the original stays, still holding every reference
+that pointed at it; `--prune` does not delete it, it is reported as not
+declared. Two declarations of one kind with one identity, and a `rename_from`
+that names another declaration's identity (a swap), also stop the run before
+anything is written.
 
 Declare where the object came from and it is renamed in place instead:
 
@@ -83,18 +91,13 @@ match the **filename only**, not the path — a file inside a directory whose
 name matches a pattern is still loaded. An invalid glob fails at startup rather
 than silently matching nothing.
 
-> **Pruning:** A parked file is invisible to the controller, so `--prune`
-> cannot tell its objects apart from orphans. Two cases, and only you can tell
-> them apart:
->
-> - Objects **another system owns** were never created here, carry no `gitops`
->   tag, and are safe — pruning touches no untagged object except a cable left
->   without terminations.
-> - Objects **this controller previously created** from a file you have now
->   parked still carry the tag and **will be deleted** as orphans.
->
-> A run that both skips files and uses `--prune` warns and lists the skipped
-> files before deleting anything. Preview with `--dry-run --full --prune` first.
+> **Pruning:** A parked file is invisible to the sync, but not to `--prune`:
+> what a parked file declares was not removed by a commit, also when the file
+> was renamed to an ignored name since the last pruning run, so `--prune` keeps
+> those objects (D13) and reports each managed one as `not deleted`. A run that
+> both skips files and uses `--prune` warns once and names the skipped files.
+> If a skipped file does not load, nothing counts as removed by a commit in
+> that run.
 
 ## Front Ports Across NetBox Releases
 
@@ -135,7 +138,7 @@ same order runs every time.
 | 1 | `foundation` | tags → roles → custom fields → platforms → tenant groups → tenants → sites → racks |
 | 2 | `network` | VRFs → VLAN groups → VLANs → prefixes |
 | 2 | `device-types` | module types → device types (each incl. its component templates); manufacturers are created on first use |
-| 3 | `devices` | per device: device → interfaces (with IP address, primary IP, LAG members) → rear ports → front ports → device bays → modules; **then all cables** |
+| 3 | `devices` | per device: device → device bays → modules → interfaces (with IP address, primary IP, LAG members) → rear ports → front ports; **then all cables** |
 | 4 | `virtualization` | cluster types → cluster groups → clusters → VMs → VM interfaces → VM IPs |
 
 Two orderings inside a phase are worth knowing about, because both solve
@@ -164,7 +167,7 @@ image — the reverse order used for `--prune` — by
   * **Components NetBox creates itself get the tag too.** NetBox creates a device's power ports, power outlets, console ports, module bays, device bays and template interfaces from the device type and from installed module types, untagged. The sync adds the tag to them (a full sync does so for devices that already exist), so a managed device shows no object that looks unmanaged. This never makes a prune delete one: power ports, outlets, console ports and bays are not pruned at all, and a port of the device type is kept by every prune whether the YAML lists it or not.
   * **Default behavior:** If you remove a device from the YAML file, it is **not** deleted from NetBox — the tool only creates and updates objects unless you opt into pruning. One exception: a cable that occupies a port a declared `link:` needs is deleted to make room, tagged or not.
   * **A second tag, `gitops-state`,** is the controller's note to itself: its description holds the commit NetBox was last synced to, which is what a [change-based sync](USAGE.md#what-a-sync-looks-at) compares against. It is never attached to an object. Leave it alone; deleting it only makes the next sync a full one.
-  * **Pruning (`--prune`):** Run a full sync with `--prune` (`--full --prune` in a git checkout) to delete orphans — objects that still carry the `gitops` tag but are no longer declared in YAML. Pruning deletes only managed objects, except cables left without terminations; tags themselves are never pruned. Combine with `--dry-run` to preview the deletions before applying them. Pruning is scoped to the phases that run (`--only`) and cannot be combined with `--site`/`--device`/`--vm`. See [Pruning Orphans](USAGE.md#pruning-orphans) for the full semantics.
+  * **Pruning (`--prune`):** Run a full sync with `--prune` (`--full --prune` in a git checkout) to delete what a reviewed commit removed: managed objects (carrying the `gitops` tag) that the commit of the last pruning run declared and the YAML no longer does. Any other undeclared managed object is kept and reported, and without git history nothing counts as removed. Pruning deletes only managed objects, except cables left without terminations; tags themselves are never pruned. Combine with `--dry-run` to preview the deletions before applying them. Pruning is scoped to the phases that run (`--only`) and cannot be combined with `--site`/`--device`/`--vm`. See [Pruning Orphans](USAGE.md#pruning-orphans) for the full semantics.
 
 ## Tenants
 

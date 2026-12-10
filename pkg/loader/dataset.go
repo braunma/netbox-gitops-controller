@@ -55,7 +55,8 @@ type Dataset struct {
 	CustomFields []*models.CustomField
 	// Tags are the tag definitions, so a declared `tags:` entry can be told
 	// apart from a typo.
-	Tags []*models.Tag
+	Tags      []*models.Tag
+	Deletions []*models.Deletion // the entries of deletions.yaml (D13)
 	// CablePaths lists every `link.via` path, expanded, one line per path
 	// with every port along it. The cables themselves are already on the
 	// devices; this is for the log and the checks.
@@ -100,6 +101,24 @@ const (
 	PhaseVirtualization = "virtualization"
 )
 
+// phaseRacks is the foundation phase for the racks: the devices phase reads
+// them too (see readBy).
+const phaseRacks = "racks"
+
+// readBy names, per kind loaded for a phase, the other phase that reads it
+// and so loads it as well when only that one is selected. The devices phase
+// places a device by its rack's YAML slug, takes a port's type from its device
+// or module type, and expands a cable path through a panel from the panel's
+// type; with `--only devices` those used to be missing although they exist in
+// NetBox, and the run failed on every path or dropped every rack position.
+var readBy = map[string]string{
+	PhaseDeviceTypes: PhaseDevices,
+	phaseRacks:       PhaseDevices,
+}
+
+// ownPhase maps a load named by something other than its phase to the phase.
+var ownPhase = map[string]string{phaseRacks: PhaseFoundation}
+
 // Phases lists the sync's phases in the order they run.
 var Phases = []string{PhaseFoundation, PhaseNetwork, PhaseDeviceTypes, PhaseDevices, PhaseVirtualization}
 
@@ -118,7 +137,7 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 	// runs only some phases reads only their files.
 	var errs []error
 	load := func(phase string, fn func() error) {
-		if opts.Phases != nil && !opts.Phases[phase] {
+		if opts.Phases != nil && !opts.Phases[phase] && !opts.Phases[readBy[phase]] && !opts.Phases[ownPhase[phase]] {
 			return
 		}
 		if e := fn(); e != nil {
@@ -134,7 +153,7 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 	load(PhaseFoundation, func() (e error) { ds.TenantGroups, e = dl.LoadTenantGroups("definitions/tenant_groups"); return })
 	load(PhaseFoundation, func() (e error) { ds.Tenants, e = dl.LoadTenants("definitions/tenants"); return })
 	load(PhaseFoundation, func() (e error) { ds.Sites, e = dl.LoadSites("definitions/sites"); return })
-	load(PhaseFoundation, func() (e error) { ds.Racks, e = dl.LoadRacks("definitions/racks"); return })
+	load(phaseRacks, func() (e error) { ds.Racks, e = dl.LoadRacks("definitions/racks"); return })
 
 	load(PhaseNetwork, func() (e error) { ds.VRFs, e = dl.LoadVRFs("definitions/vrfs"); return })
 	load(PhaseNetwork, func() (e error) { ds.VLANGroups, e = dl.LoadVLANGroups("definitions/vlan_groups"); return })
@@ -192,6 +211,22 @@ func (dl *DataLoader) LoadDataset(opts DatasetOptions) (Dataset, error) {
 			ds.VMs = append(ds.VMs, found...)
 			return e
 		})
+	}
+
+	// deletions.yaml, at the root, lists what a merge request deletes (D13).
+	if list, e := declaredFromFile[*models.Deletion](filepath.Join(dl.basePath, "deletions.yaml"), false); !errors.Is(e, fs.ErrNotExist) {
+		errs = append(errs, e)
+		listed := map[string]string{}
+		for _, d := range list {
+			id := fmt.Sprintf("%s ID %d", d.Object.Kind, d.Object.ID)
+			if first, twice := listed[id]; twice {
+				// The prune finds an entry by kind and ID: of two, one would
+				// never be compared.
+				errs = append(errs, fmt.Errorf("deletions.yaml lists %s twice (as %s and as %s); remove one", id, first, d.Object.Key))
+			}
+			listed[id] = d.Object.Key
+			ds.Deletions = append(ds.Deletions, d.Object)
+		}
 	}
 
 	if err := errors.Join(errs...); err != nil {

@@ -139,7 +139,7 @@ derived values resolved. On top of that:
 | An interface created on a declared device | added to that device |
 | A declared object deleted | **needs a decision**: remove it from the YAML to keep it deleted, or let the next full sync create it again |
 | The `gitops` tag removed | reported on its own: the object is no longer pruned and `rename_from` no longer finds it until a sync puts the tag back |
-| An object nobody declares | listed as not declared; the `netbox_export` job writes it |
+| An object nobody declares | listed as not declared; one with the `gitops` tag (what `--prune` keeps) is written into the YAML by `drift --write`, an untagged one by the `netbox_export` job |
 | An object taken out of the YAML (merged, not applied) and changed by hand since | listed; the deletion is the YAML's word and does not hold up the sync |
 | YAML and NetBox both changed a field | conflict: needs a decision |
 | A device type, a module, a front or rear port, power, a service: a value a sync would set back | reported with the file and line that declare it, at stake; change the YAML by hand or let the sync revert it |
@@ -174,6 +174,14 @@ change is written again:
 - A port that exists only through the device type or `defaults.interfaces`
   gets an entry of its own with just the changed field.
 - The change lands in the file the object already lives in.
+
+A managed object the planned prune would keep (D13: undeclared, and no
+commit removed it) is written into the YAML too, through the same renderer as
+`export`, with a comment above it: keep it by committing it, or move it to
+`deletions.yaml` (see USAGE.md, Pruning Orphans) to have the next pruning run
+delete it. It is checked like the findings: unless the repository still loads
+and the plan of a sync after the write is no larger than before, every file
+the write touched is put back as it was.
 
 Every edited file is then **loaded back and checked**: the object must now
 read what NetBox holds, and nothing else in the repository may have changed.

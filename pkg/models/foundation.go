@@ -2,7 +2,10 @@
 
 package models
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
 
 // Site represents a NetBox site
 type Site struct {
@@ -246,4 +249,23 @@ type Tenant struct {
 	RenameFrom  string   `yaml:"rename_from,omitempty" json:"rename_from,omitempty"`
 	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
 	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+}
+
+// Deletion is an entry of deletions.yaml (D13): a prune target ("dcim/devices"),
+// the key the log names, and the ID. It goes while managed, undeclared, of Key.
+type Deletion struct {
+	Kind string `yaml:"kind" json:"kind"`
+	Key  string `yaml:"key" json:"key"`
+	ID   int    `yaml:"id" json:"id"`
+}
+
+// Validate checks required fields of a Deletion.
+func (d *Deletion) Validate() error {
+	errs := requireFields(map[string]string{"kind": d.Kind, "key": d.Key})
+	if d.ID <= 0 {
+		// The prune finds an entry by kind and ID: one without could never
+		// match, and would be reported as already gone.
+		errs = append(errs, fmt.Errorf("id must be the object's NetBox ID (a positive number), got %d", d.ID))
+	}
+	return wrap("deletion", d.Key, errs)
 }

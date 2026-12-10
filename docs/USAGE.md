@@ -102,14 +102,14 @@ What it does not do — and a full sync does:
   * **It does not see drift.** An object outside the groups and devices that
     run is not read from NetBox, so an edit made there by hand stays until a
     full sync.
-  * **It prunes nothing**, even with `--prune`: pruning deletes every managed
+  * **It prunes nothing**, even with `--prune`: pruning looks at every managed
     object a run did not reconcile, which here would be nearly all of them.
-    What is no longer declared is listed, and removed by the next
-    `--full --prune`.
+    What is no longer declared is listed, and deleted by the next
+    `--full --prune` (what a commit removed; see [Pruning Orphans](#pruning-orphans)).
 
 ```bash
 ./netbox-gitops --full            # reconcile everything
-./netbox-gitops --full --prune    # ...and delete what is no longer declared
+./netbox-gitops --full --prune    # ...and delete what a commit removed from the YAML
 ./netbox-gitops --dry-run --full --detailed-exitcode   # drift check: exit 2 = NetBox differs
 ./netbox-gitops --changed-since HEAD~3   # compare against a commit you name
 ./netbox-gitops --dry-run --verbose      # also print everything that was looked at and left alone
@@ -153,7 +153,9 @@ not change-based.
 ## Drift Detection (CI-friendly)
 
 With `--detailed-exitcode` the process exits with code `2` when changes are
-pending (exit `0` means NetBox is in sync with the YAML). Drift is what nobody
+pending, and also when `--prune` keeps a managed object the YAML no longer
+declares (exit `0` means NetBox is in sync with the YAML). A kept object stays
+a difference until `deletions.yaml` lists it or the YAML declares it again. Drift is what nobody
 changed in the YAML, so the check has to be a full plan. A scheduled CI job
 becomes a drift monitor with zero extra infrastructure:
 
@@ -245,11 +247,58 @@ them in.
 ## Pruning Orphans
 
 By default the controller only creates and updates objects. With `--prune` it
-also deletes orphans: objects that still carry the `gitops` managed tag but are
-no longer declared in YAML. Pruning leaves manually created objects (those
-without the tag) alone. Separately from pruning, a cable that occupies a port a
-declared `link:` needs is deleted to make room, with or without `--prune` and
-whether or not it carries the tag.
+also deletes what a reviewed commit removed (D13): a managed object (one that
+carries the `gitops` tag) goes when the commit of the last pruning run declared
+it and the data being synced no longer does. NetBox keeps that commit in the
+`gitops-state` tag (`pruned=`); before any run recorded one, the commit of the
+last sync counts. A change-based sync in between does not move it, so a removal
+it already announced is still deleted by the next pruning run.
+
+Everything else stays, also a managed object no commit ever declared (made with
+the tag by hand, or left over from before the repository). The run reports each
+one as `not deleted: <endpoint> <key> (not removed by a commit; see drift; ID <id>)`.
+`drift` describes them, and `drift --write` writes each into the YAML with a
+comment; keep one by declaring it (commit what `--write` wrote), or delete it
+through a merge request by listing it in `deletions.yaml` at the root of the
+data directory instead:
+
+```yaml
+# deletions.yaml: what a reviewed merge request deletes (D13)
+- { kind: dcim/devices, key: old-sw-01, id: 412 }
+```
+
+`kind` is the NetBox app and the endpoint the run printed after `not deleted:`
+(`devices` is `dcim/devices`), `key` and `id` are the key and NetBox ID it
+printed. A pruning run deletes the entry's object while it is
+managed, undeclared and still has that key; with another key it is kept and
+reported (`key differs`). An entry no prune reached is logged as
+`already gone` (also when that kind was not pruned in the run) or as
+`declared again`; `lint` warns about the latter (`deletion-declared`). Remove
+an entry once its object is gone. Pruning leaves manually
+created objects (those without the tag) alone. Separately from pruning, a
+cable that occupies a port a declared `link:` needs is deleted to make room,
+with or without `--prune` and whether or not it carries the tag.
+
+**Without git history nothing counts as removed**, so `--prune` deletes nothing
+undeclared and says why: the data directory is not in a git repository, NetBox
+holds no commit yet, the data has uncommitted changes, the YAML at that commit
+does not load, or the commit is not in the clone. A CI job that prunes needs
+the full history: set `GIT_DEPTH: 0` (GitLab) or `fetch-depth: 0` (GitHub).
+The base only moves forward: a run whose checked-out commit does not descend
+from it (a side branch, or rewritten history) deletes nothing undeclared,
+warns, and leaves it where it is. A dry run on such a branch compares against
+the point where it left the main line.
+
+A key decides what was removed: a slug or name, a site and name for a rack, a
+VRF and prefix or address, a site, group and VID for a VLAN, the owner's name
+and the part's own for a device or VM part. A removed device or VM takes all its
+parts along. A power panel is its site and name, a power feed its rack and
+name (a rack's `power:` block removed takes its feeds, and the panel once no
+rack names it), a module type its manufacturer and model, and a cable the pair
+of its ends, each the port's type, device and name: a cable goes when its
+`link:` was taken out, also between two ports that stay. Power cables have no
+such key; the sync takes a device off its feeds and outlets itself, and a
+cable left without an end is swept at the end of the run.
 
 ```bash
 # Preview what pruning would delete (no changes applied)
@@ -274,8 +323,8 @@ pruned only when `devices` and `virtualization` both run.
 Only a full sync prunes. A [change-based sync](#what-a-sync-looks-at) given
 `--prune` lists what is no longer declared and leaves it in NetBox: it has
 reconciled only what changed, and pruning deletes whatever a run did not
-reconcile. Outside a git repository every sync is full, so `--prune` alone
-behaves as it always did.
+reconcile. Outside a git repository every sync is full, and `--prune` deletes
+only shells of cables (see above).
 
 The GitLab pipeline in this repository passes `--prune` to all four sync jobs.
 A merge request that removes an object from the YAML shows it under "No longer
@@ -285,7 +334,14 @@ in a scheduled pipeline only with `NETBOX_SCHEDULED_APPLY=true`) deletes it. Set
 
 Pruning runs after all selected phases and deletes endpoints in reverse
 dependency order (device/VM children first, then sites/platforms/tenants
-last) to respect NetBox foreign-key constraints. It is scoped to the phases that
+last) to respect NetBox foreign-key constraints; within one endpoint a
+subinterface goes before the interface it belongs to. A removed tenant, or a
+removed VLAN, that objects in NetBox still carry because the YAML leaves that
+field alone on them is kept and reported with the objects that hold it, and
+its removal stays open (exit 2 with `--detailed-exitcode`): clear it there, or
+give those objects another value in the YAML, and the next pruning run
+deletes it. Anything else NetBox refuses to delete for the same reason is kept
+the same way rather than failing the run. It is scoped to the phases that
 run via `--only`, and cannot be combined with `--site`/`--device`/`--vm` (a
 filtered run would delete the out-of-scope objects the filter excluded). **Tags
 and custom fields are never pruned:** a tag removed from `definitions/extras` stays in NetBox,
@@ -294,7 +350,7 @@ tags too. Delete an unwanted tag by hand in NetBox. Device children
 (interfaces, IP addresses, front/rear ports, modules) are pruned too, and so
 are cables: every cable the controller creates carries the managed tag, a
 cable it finds already wired as declared is adopted (tagged) on the next run,
-and a managed cable no longer declared is pruned like any other object. One
+and a managed cable at a port a commit removed is pruned with it. One
 exception to "only managed objects are deleted": a cable with no terminations
 left — what NetBox keeps when a port or device is deleted — is swept whether
 or not it carries the tag, because nothing can ever reach it again. The

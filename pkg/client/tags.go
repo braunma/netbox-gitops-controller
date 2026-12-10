@@ -92,43 +92,6 @@ func (c *NetBoxClient) ResolveManagedTagForPlan() error {
 	return nil
 }
 
-// GetID retrieves the ID of a tag by slug
-func (tm *TagManager) GetID(slug string) (int, error) {
-	tags, err := tm.client.Filter("extras", "tags", map[string]interface{}{"slug": slug})
-	if err != nil {
-		return 0, fmt.Errorf("failed to filter tags: %w", err)
-	}
-
-	if len(tags) == 0 {
-		return 0, fmt.Errorf("tag %s not found", slug)
-	}
-
-	return utils.GetIDFromObject(tags[0]), nil
-}
-
-// IsManaged checks if an object is managed by gitops
-func (tm *TagManager) IsManaged(obj Object, managedTagID int) bool {
-	tags, ok := obj["tags"].([]interface{})
-	if !ok {
-		return false
-	}
-
-	for _, tag := range tags {
-		if id := utils.GetIDFromObject(tag); id == managedTagID {
-			return true
-		}
-
-		// Check slug as fallback
-		if tagMap, ok := tag.(map[string]interface{}); ok {
-			if slug, ok := tagMap["slug"].(string); ok && slug == constants.ManagedTagSlug {
-				return true
-			}
-		}
-	}
-
-	return false
-}
-
 // InjectTag adds the managed tag to a payload
 func (tm *TagManager) InjectTag(payload map[string]interface{}, tagID int) map[string]interface{} {
 	if tagID == 0 {
@@ -179,17 +142,4 @@ func (tm *TagManager) InjectTag(payload map[string]interface{}, tagID int) map[s
 
 	result["tags"] = tagIDs
 	return result
-}
-
-// ExtractTagIDs extracts tag IDs from a tag list
-func (tm *TagManager) ExtractTagIDs(tags []interface{}) []int {
-	var ids []int
-
-	for _, tag := range tags {
-		if id := utils.GetIDFromObject(tag); id != 0 {
-			ids = append(ids, id)
-		}
-	}
-
-	return ids
 }

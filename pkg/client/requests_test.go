@@ -150,7 +150,7 @@ func TestLoadGlobalConcurrently(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := newTestClient(srv)
-	cm := NewCacheManager(c)
+	cm := c.Cache()
 
 	if err := cm.LoadGlobal(); err != nil {
 		t.Fatal(err)
@@ -178,7 +178,7 @@ func TestLoadGlobalReportsFirstFailureInOrder(t *testing.T) {
 		fmt.Fprint(w, `{"results": [], "next": null}`)
 	}))
 	defer srv.Close()
-	cm := NewCacheManager(newTestClient(srv))
+	cm := newTestClient(srv).Cache()
 	for i := 0; i < 5; i++ {
 		err := cm.LoadGlobal()
 		if err == nil || !strings.Contains(err.Error(), "failed to load clusters") {

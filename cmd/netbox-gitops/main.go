@@ -3,6 +3,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -78,12 +79,12 @@ func main() {
 	rootCmd.PersistentFlags().StringVar(&configFile, "config", defaultConfigFile, "KEY=value file read into the environment; values already exported win over it")
 	rootCmd.PersistentFlags().StringVar(&dataDir, "data-dir", ".", "Base directory for definitions and inventory (e.g., 'example' for test data)")
 	rootCmd.Flags().StringVar(&outputFormat, "output", "text", "Output format: 'text' or 'json' (json prints the plan to stdout and moves logs to stderr)")
-	rootCmd.Flags().BoolVar(&detailedExitcode, "detailed-exitcode", false, "Exit with code 2 when changes are pending (dry-run) or were applied; 0 means in sync")
+	rootCmd.Flags().BoolVar(&detailedExitcode, "detailed-exitcode", false, "Exit with code 2 when changes are pending (dry-run) or were applied, or when --prune kept a managed object the YAML no longer declares; 0 means in sync")
 	rootCmd.Flags().StringSliceVar(&onlyPhases, "only", nil, fmt.Sprintf("Restrict the sync to specific phases (comma-separated or repeated): %s. \"device-types\" covers module types too; \"devices\" covers the modules installed in them", strings.Join(validPhases, ", ")))
 	rootCmd.Flags().StringVar(&siteFilter, "site", "", "Restrict reconciliation to devices and VMs of a single site slug")
 	rootCmd.Flags().StringVar(&deviceFilter, "device", "", "Restrict device reconciliation to a single device name")
 	rootCmd.Flags().StringVar(&vmFilter, "vm", "", "Restrict virtual machine reconciliation to a single VM name")
-	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete gitops-managed objects that are no longer declared in YAML (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
+	rootCmd.Flags().BoolVar(&prune, "prune", false, "Delete the gitops-managed objects a merged commit removed from the YAML or deletions.yaml lists; any other undeclared one is kept and reported (use with --dry-run to preview). Only a full sync deletes; a change-based sync lists what is no longer declared and leaves it")
 	rootCmd.Flags().BoolVar(&fullSync, "full", false, "Reconcile everything the YAML declares, not only what changed since the last completed sync. This is what reverts edits made in NetBox by hand and what --prune needs")
 	rootCmd.Flags().BoolVar(&verboseOutput, "verbose", false, "Print a line for everything the sync looks at, including what is loaded, derived and found unchanged. Without it the output is the scope, the changes, the warnings and the summary")
 	rootCmd.Flags().StringVar(&changedSince, "changed-since", "", "Reconcile only what changed since this commit, instead of the commit NetBox has on record (tag gitops-state)")
@@ -182,10 +183,24 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	c.SetOrigin(func(obj any) string {
+		if o := ds.Origins[obj]; o.Line > 0 {
+			return fmt.Sprintf("%s:%d", o.File, o.Line)
+		}
+		return ds.Origins[obj].File
+	})
+
 	// Fail fast and legibly on a NetBox too old for the API fields used below.
 	if err := c.CheckVersion(); err != nil {
 		logger.Error("Unsupported NetBox version", err)
 		return err
+	}
+	// A VLAN this NetBox cannot hold stops the run before anything is written.
+	if phases["network"] {
+		if err := reconciler.CheckVLANGroupSites(c, ds.VLANs, ds.VLANGroups); err != nil {
+			logger.Error("VLANs this NetBox cannot hold", err)
+			return err
+		}
 	}
 	// Plan with the managed tag the apply will send (a dry run only reads).
 	if err := c.ResolveManagedTagForPlan(); err != nil {
@@ -202,6 +217,9 @@ func runSync(cmd *cobra.Command, args []string) error {
 		return err
 	}
 	scope.report(logger)
+	// What the YAML declares before the scope narrows it: a device or VM out
+	// of scope keeps its NetBox object from the ones in scope.
+	every := ds
 	scope.narrow(phases, &ds)
 	scope.begin(c, logger)
 	skipped := scope.skipReason()
@@ -231,7 +249,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 1: Foundation")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runFoundation(c, ds, logger); err != nil {
+		if err := runFoundation(c, ds, scope.reportsUndeclared(), logger); err != nil {
 			return err
 		}
 	} else {
@@ -247,7 +265,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("═══════════════════════════════════════════════════════")
 
 		if phases["network"] {
-			if err := runNetwork(c, ds, logger); err != nil {
+			if err := runNetwork(c, ds, scope.reportsUndeclared(), logger); err != nil {
 				return err
 			}
 		}
@@ -272,7 +290,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 3: Devices")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		later, err := runDevices(c, ds, logger)
+		later, err := runDevices(c, ds, every.Devices, scope.reportsUndeclared(), logger)
 		if err != nil {
 			return err
 		}
@@ -289,7 +307,7 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Phase 4: Virtualization")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		if err := runVirtualization(c, ds, laterClusters, logger); err != nil {
+		if err := runVirtualization(c, ds, every.VMs, laterClusters, scope.reportsUndeclared(), logger); err != nil {
 			return err
 		}
 	} else {
@@ -297,6 +315,12 @@ func runSync(cmd *cobra.Command, args []string) error {
 		for _, dc := range laterClusters {
 			logger.Warning("Cluster %s of device %s was not assigned: it did not exist yet or is still at another site, and phase 4 creates and moves the clusters", dc.Cluster, dc.Device)
 		}
+	}
+
+	// An IP address is declared in three phases; only when all three ran over
+	// every declaration is one none of them matched undeclared.
+	if scope.reportsUndeclared() && phases["network"] && phases["devices"] && phases["virtualization"] {
+		reconciler.ReportUndeclaredAddresses(c)
 	}
 
 	// =========================================================================
@@ -313,23 +337,27 @@ func runSync(cmd *cobra.Command, args []string) error {
 		logger.Info("Prune: removing orphaned gitops-managed objects")
 		logger.Info("═══════════════════════════════════════════════════════")
 
-		// A parked file's objects were never loaded, so they are not in the
-		// set of objects seen this run. Any of them this controller previously
-		// created still carries the managed tag and would be pruned as an
-		// orphan; objects owned by another system are untagged and are safe.
-		// The operator is the only one who can tell those apart.
 		if ignored := dataLoader.IgnoredFiles(); len(ignored) > 0 {
-			logger.Warning("Pruning with %d ignored file(s) skipped: any managed object declared only in them will be deleted as an orphan", len(ignored))
-			for _, f := range ignored {
-				logger.Warning("  ignored: %s", f)
-			}
-			logger.Warning("  re-run with --include-ignored-files if those objects should be kept")
+			logger.Warning("Pruning with %d ignored file(s) skipped (%s); the objects they declare are kept and reported as not deleted",
+				len(ignored), strings.Join(ignored, ", "))
 		}
 
+		gate, advance := pruneGate(scope.repo, scope.paths, scope.state, &ds, logger)
+		c.SetPruneDecision(gate.Decide)
+		c.SetPruneKept(gate.Kept)
 		if err := c.Prune(pruneTargets(phases)); err != nil {
 			logger.Error("Failed to prune orphaned objects", err)
 			return err
 		}
+		// A removed key this run kept still counts as removed next run only
+		// while the base stays before the commit that removed it.
+		if held := gate.Held(); advance && len(held) > 0 {
+			logger.Warning("Prune: %d object(s) removed by a commit were not deleted this run (%s); the base stays at %s so they still count as removed next run",
+				len(held), strings.Join(held, ", "), short(cmp.Or(scope.state.Pruned, scope.state.Commit)))
+			advance = false
+		}
+		scope.pruned = advance
+		gate.Unmet(logger)
 	}
 
 	// Everything succeeded: note in NetBox which commit it now matches, so
@@ -344,18 +372,18 @@ func runSync(cmd *cobra.Command, args []string) error {
 	logger.Info("═══════════════════════════════════════════════════════")
 	if dryRun {
 		logger.Warning("DRY RUN COMPLETE: No changes applied")
-		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Plan: %d to create, %d to update, %d to delete, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	} else {
 		logger.Success("SYNC COMPLETE: Changes applied successfully")
-		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged",
-			summary.Create, summary.Update, summary.Delete, summary.Unchanged)
+		logger.Info("Summary: %d created, %d updated, %d deleted, %d unchanged, %d kept",
+			summary.Create, summary.Update, summary.Delete, summary.Unchanged, summary.Keep)
 	}
 	logger.Info("NetBox API requests: %d", c.RequestCount())
 	logger.Info("═══════════════════════════════════════════════════════")
 
 	if outputFormat == "json" {
-		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Changes()); err != nil {
+		if err := writePlanJSON(os.Stdout, dryRun, scope.plan(), summary, c.Recorder().Plan()); err != nil {
 			logger.Error("Failed to write JSON plan", err)
 			return err
 		}
@@ -369,8 +397,12 @@ func runSync(cmd *cobra.Command, args []string) error {
 }
 
 // runFoundation reconciles tags, roles, sites and racks.
-func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+//
+// reportUndeclared lists the managed racks the YAML does not declare; only a
+// run that reconciles every declared rack may say that.
+func runFoundation(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) error {
 	foundationReconciler := reconciler.NewFoundationReconciler(c)
+	foundationReconciler.ReportUndeclared(reportUndeclared)
 
 	if err := foundationReconciler.ReconcileTags(ds.Tags); err != nil {
 		logger.Error("Failed to reconcile tags", err)
@@ -419,9 +451,12 @@ func runFoundation(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logg
 }
 
 // runNetwork reconciles VRFs, VLAN groups, VLANs, prefixes and the IP
-// addresses that sit on no interface.
-func runNetwork(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) error {
+// addresses that sit on no interface. reportUndeclared lists the managed
+// VLANs the YAML does not declare; only a run over every declared VLAN may
+// set it.
+func runNetwork(c *client.NetBoxClient, ds loader.Dataset, reportUndeclared bool, logger *utils.Logger) error {
 	networkReconciler := reconciler.NewNetworkReconciler(c)
+	networkReconciler.ReportUndeclared(reportUndeclared)
 
 	// Registries and route targets first: aggregates and ASNs are allocated
 	// from an RIR, and VRFs import and export route targets.
@@ -625,7 +660,10 @@ func resolveDeviceTypeLibrary() string {
 
 // runDevices loads the device inventory, applies the --site/--device
 // filters, loads the required site caches and reconciles the devices.
-func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
+// reportUndeclared lists the managed devices the YAML does not declare; only
+// a run over every declared device may ask for it. everyDevice is every
+// device the YAML declares, also those the scope leaves out.
+func runDevices(c *client.NetBoxClient, ds loader.Dataset, everyDevice []*models.DeviceConfig, reportUndeclared bool, logger *utils.Logger) ([]reconciler.DeviceCluster, error) {
 	allDevices := ds.Devices
 	logger.Debug("Loaded %d devices from inventory", len(allDevices))
 
@@ -661,7 +699,10 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 
 	deviceReconciler := reconciler.NewDeviceReconciler(c)
 	deviceReconciler.SetDeviceTypes(ds.DeviceTypes)
+	deviceReconciler.SetModuleTypes(ds.ModuleTypes)
 	deviceReconciler.SetClusters(ds.Clusters)
+	deviceReconciler.ReportUndeclared(reportUndeclared)
+	deviceReconciler.SetOutOfScope(outOfScope(everyDevice, allDevices))
 	if err := deviceReconciler.ReconcileDevices(allDevices); err != nil {
 		logger.Error("Failed to reconcile devices", err)
 		return nil, err
@@ -673,8 +714,12 @@ func runDevices(c *client.NetBoxClient, ds loader.Dataset, logger *utils.Logger)
 // runVirtualization reconciles cluster types, cluster groups and clusters,
 // then assigns the devices whose cluster did not exist yet, or was still at
 // another site, in the device phase (laterClusters), then the virtual machines.
-func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters []reconciler.DeviceCluster, logger *utils.Logger) error {
+// reportUndeclared lists the managed VMs the YAML does not declare; only a run
+// over every declared VM may set it. everyVM is every VM the YAML declares,
+// also those the scope leaves out.
+func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, everyVM []*models.VMConfig, laterClusters []reconciler.DeviceCluster, reportUndeclared bool, logger *utils.Logger) error {
 	virtReconciler := reconciler.NewVirtualizationReconciler(c)
+	virtReconciler.ReportUndeclared(reportUndeclared)
 
 	if err := virtReconciler.ReconcileClusterTypes(ds.ClusterTypes); err != nil {
 		logger.Error("Failed to reconcile cluster types", err)
@@ -730,6 +775,7 @@ func runVirtualization(c *client.NetBoxClient, ds loader.Dataset, laterClusters 
 		}
 	}
 
+	virtReconciler.SetOutOfScope(outOfScope(everyVM, vms))
 	if err := virtReconciler.ReconcileVMs(vms); err != nil {
 		logger.Error("Failed to reconcile virtual machines", err)
 		return err
@@ -805,9 +851,9 @@ func parseOnly(values []string) (map[string]bool, error) {
 // Cables come first in the devices phase: a managed cable the run did not
 // claim is an orphan like any other object. They come once more at the very
 // end, for what the run's own deletions leave behind: NetBox removes a
-// deleted port's terminations but keeps the cable object, with no ends, and
-// such a cable can never be reached again, so it is swept whether or not it
-// carries the tag.
+// deleted port's terminations but keeps the cable object. One left with no
+// ends can never be reached again, so it is swept whether or not it carries
+// the tag; one with an end left is decided like any undeclared cable.
 func pruneTargets(phases map[string]bool) []client.PruneTarget {
 	var targets []client.PruneTarget
 	unterminated := map[string]interface{}{"unterminated": "true"}
@@ -961,4 +1007,19 @@ func resolveDataDir(dir string, explicit bool, logger *utils.Logger) (string, er
 	}
 
 	return "", fmt.Errorf("no valid data directory found: checked '%s' and '%s'", dir, examplePath)
+}
+
+// outOfScope returns the declarations of every that are not in scope.
+func outOfScope[T comparable](every, scope []T) []T {
+	in := make(map[T]bool, len(scope))
+	for _, d := range scope {
+		in[d] = true
+	}
+	var out []T
+	for _, d := range every {
+		if !in[d] {
+			out = append(out, d)
+		}
+	}
+	return out
 }

@@ -63,6 +63,7 @@ var Kinds = []Kind{
 	{"cluster-type", reflect.TypeOf(models.ClusterType{}), []string{"definitions/virtualization/cluster_types"}, []string{"items", "devices"}},
 	{"cluster-group", reflect.TypeOf(models.ClusterGroup{}), []string{"definitions/virtualization/cluster_groups"}, []string{"items", "devices"}},
 	{"cluster", reflect.TypeOf(models.Cluster{}), []string{"definitions/virtualization/clusters"}, []string{"items", "devices"}},
+	{"deletion", reflect.TypeOf(models.Deletion{}), []string{"deletions.yaml"}, []string{"items", "devices"}},
 }
 
 // KindForPath returns the kind whose folder a data-directory-relative path
